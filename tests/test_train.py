@@ -222,3 +222,10 @@ def test_negatives_that_are_really_edges_never_reach_the_loss(inputs_dir, tmp_pa
     train(_config(inputs_dir, tmp_path / "run", batch_size=16, max_batches_per_epoch=2))
     row = json.loads((tmp_path / "run" / "metrics.jsonl").read_text().splitlines()[0])
     assert row["scored_examples"] == 32 and row["negatives_dropped_as_true"] == 128
+
+
+def test_peak_gpu_memory_is_reported_only_on_cuda(inputs_dir, tmp_path):
+    """The metric exists to size the batch on the H100; on CPU there is nothing to report."""
+    train(_config(inputs_dir, tmp_path / "run", batch_size=16, max_batches_per_epoch=1))
+    row = json.loads((tmp_path / "run" / "metrics.jsonl").read_text().splitlines()[0])
+    assert ("peak_gpu_gb" in row) == (pick_device("auto").type == "cuda")

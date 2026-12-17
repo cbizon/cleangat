@@ -78,8 +78,10 @@ def test_known_true_candidates_are_filtered_out(inputs_dir):
 
 
 def test_metrics_to_dict_is_json_serializable():
-    metrics = RankingMetrics(0.5, 0.4, 0.6, 0.9, 10, 100, {0: 0.5})
-    assert json.loads(json.dumps(metrics.to_dict()))["per_relation_mrr"] == {"0": 0.5}
+    metrics = RankingMetrics(0.5, 0.4, 0.6, 0.9, 10, 100, 80.0, {0: 0.5}, {0: 80.0})
+    restored = json.loads(json.dumps(metrics.to_dict()))
+    assert restored["per_relation_mrr"] == {"0": 0.5}
+    assert restored["per_relation_effective_candidates"] == {"0": 80.0}
 
 
 def test_evaluate_checkpoint_and_cli(inputs_dir, tmp_path, capsys):
@@ -101,3 +103,42 @@ def test_evaluate_checkpoint_and_cli(inputs_dir, tmp_path, capsys):
     saved = json.loads(report.read_text())
     assert saved["split"] == "valid" and saved["num_triples"] == 5
     assert "mrr" in capsys.readouterr().out
+
+
+def test_effective_candidates_count_the_rivals_that_survive_the_filter(inputs_dir):
+    """A near-complete relation keeps few rivals, so its MRR is not comparable with others'."""
+    inputs, _, model, pools, known = _setup(inputs_dir)
+    metrics = ranking_metrics(
+        model, torch.randn(inputs.num_nodes, 8), inputs.triples["test"], pools, known,
+        np.random.default_rng(0), num_candidates=20,
+    )
+    assert 0 < metrics.effective_candidates <= 19
+    assert set(metrics.per_relation_effective_candidates) == set(metrics.per_relation_mrr)
+    assert all(0 <= v <= 19 for v in metrics.per_relation_effective_candidates.values())
+
+
+def test_a_complete_relation_leaves_no_rivals(inputs_dir):
+    """Every candidate is a true edge, so the filter removes all of them."""
+    inputs, _, model, pools, known = _setup(inputs_dir)
+    train_triples = inputs.triples["train"]
+    complete = KnownTriples.from_triples(
+        [Triples(np.repeat(np.unique(train_triples.src), 1), np.zeros(len(np.unique(train_triples.src)), dtype=np.int64),
+                 np.repeat(np.unique(train_triples.src), 1))], inputs.num_nodes, inputs.num_relations)
+    everything = KnownTriples(
+        np.unique(np.concatenate([complete.keys, _all_keys(inputs)])), inputs.num_nodes, inputs.num_relations
+    )
+    metrics = ranking_metrics(
+        model, torch.randn(inputs.num_nodes, 8), train_triples.take(np.arange(16)), pools, everything,
+        np.random.default_rng(0), num_candidates=10,
+    )
+    assert metrics.effective_candidates < 9
+
+
+def _all_keys(inputs):
+    from cleangat.graph_data import triple_keys
+
+    pools_src = np.unique(inputs.triples["train"].src)
+    pools_dst = np.unique(inputs.triples["train"].dst)
+    src = np.repeat(pools_src, len(pools_dst))
+    dst = np.tile(pools_dst, len(pools_src))
+    return triple_keys(src, np.zeros(len(src), dtype=np.int64), dst, inputs.num_nodes, inputs.num_relations)

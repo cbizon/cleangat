@@ -14,6 +14,13 @@ published numbers that rank against every entity.
 
 Ties, which happen because 3,968 nodes share identical text embeddings, are
 broken uniformly at random rather than optimistically.
+
+``effective_candidates`` is how many rivals actually survive the filter. It
+matters because some relations are nearly complete between the nodes they
+connect: for ``affects:transport:increased``, 83% of drawn candidates are
+themselves true edges, so filtering leaves ~34 rivals out of 200 and its MRR
+is not comparable with a relation that keeps all 199. Read a per-relation MRR
+next to its effective candidate count, never on its own.
 """
 
 from dataclasses import dataclass, field
@@ -36,7 +43,9 @@ class RankingMetrics:
     auroc: float
     num_triples: int
     num_candidates: int
+    effective_candidates: float = 0.0
     per_relation_mrr: dict[int, float] = field(default_factory=dict)
+    per_relation_effective_candidates: dict[int, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -46,7 +55,11 @@ class RankingMetrics:
             "auroc": self.auroc,
             "num_triples": self.num_triples,
             "num_candidates": self.num_candidates,
+            "effective_candidates": self.effective_candidates,
             "per_relation_mrr": {str(k): v for k, v in sorted(self.per_relation_mrr.items())},
+            "per_relation_effective_candidates": {
+                str(k): v for k, v in sorted(self.per_relation_effective_candidates.items())
+            },
         }
 
 
@@ -72,7 +85,7 @@ def ranking_metrics(
     """Filtered MRR, Hits@1/10 and AUROC over both subject and object ranking."""
     model.eval()
     device = embeddings.device
-    all_ranks, all_rels = [], []
+    all_ranks, all_rels, all_rivals = [], [], []
     for start in range(0, len(triples), batch_size):
         stop = min(start + batch_size, len(triples))
         src, rel, dst = (a[start:stop] for a in (triples.src, triples.rel, triples.dst))
@@ -102,13 +115,14 @@ def ranking_metrics(
 
             all_ranks.append(_ranks_from_scores(scores, rng))
             all_rels.append(rel)
+            all_rivals.append((num_candidates - 1) - is_true[:, 1:].sum(axis=1))
 
     ranks = np.concatenate(all_ranks).astype(np.float64)
     rels = np.concatenate(all_rels)
+    rivals = np.concatenate(all_rivals).astype(np.float64)
     reciprocal = 1.0 / ranks
-    per_relation = {
-        int(r): float(reciprocal[rels == r].mean()) for r in np.unique(rels)
-    }
+    per_relation = {int(r): float(reciprocal[rels == r].mean()) for r in np.unique(rels)}
+    per_relation_rivals = {int(r): float(rivals[rels == r].mean()) for r in np.unique(rels)}
     return RankingMetrics(
         mrr=float(reciprocal.mean()),
         hits_at_1=float((ranks <= 1).mean()),
@@ -116,7 +130,9 @@ def ranking_metrics(
         auroc=float(1.0 - (ranks - 1).mean() / (num_candidates - 1)),
         num_triples=len(triples),
         num_candidates=num_candidates,
+        effective_candidates=float(rivals.mean()),
         per_relation_mrr=per_relation,
+        per_relation_effective_candidates=per_relation_rivals,
     )
 
 

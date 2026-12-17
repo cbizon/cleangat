@@ -213,6 +213,15 @@ test edges is far too expensive. They compare our own runs and checkpoints
 with each other, and should not be read against published numbers that rank
 against every entity.
 
+`effective_candidates` says how many rivals survive the filter, overall and
+per relation. Read a per-relation MRR next to it, never on its own: in a
+relation that is nearly complete between the nodes it connects, almost every
+drawn candidate is a true edge and gets filtered out, so the target has few
+rivals left and its MRR is high whatever the model knows. On the ASHE smoke
+run, 20 batches in, `affects:transport:increased` already showed MRR 0.78
+against about 0.03 for most relations, and it is the same relation where 83%
+of corruptions land on a real edge. That is the metric, not the model.
+
 ## Running on ASHE
 
 Manifests are in `k8s/ashe/`, modeled on `protoroborotor`'s. See the vault
@@ -237,6 +246,8 @@ oc logs -f job/cleangat-train
   pods at 8Gi together, so the staging pod has to go before the job runs.
 - `backoffLimit: 2` with per-epoch checkpoints, because a pod has died here
   once for no traceable reason.
+- `peak_gpu_gb` in `metrics.jsonl` is the epoch's peak allocation, for
+  sizing the batch against the H100's 80 GB.
 - `train-job-ablation.yml` is the same run with `--no-residual
   --no-layernorm`; `extract-job.yml` writes one checkpoint's activations.
   `smoke-job.yml` runs 20 batches and one evaluation pass, which is enough to

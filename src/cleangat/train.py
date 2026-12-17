@@ -178,6 +178,8 @@ def train_epoch(
     batches = range(0, len(order), config.batch_size)
     if config.max_batches_per_epoch is not None:
         batches = list(batches)[: config.max_batches_per_epoch]
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     total_loss, total_examples, dropped, started = 0.0, 0, 0, time.time()
     for start in batches:
         positives = train.take(order[start : start + config.batch_size])
@@ -202,12 +204,16 @@ def train_epoch(
         optimizer.step()
         total_loss += loss.item() * len(target)
         total_examples += len(target)
-    return {
+    summary = {
         "loss": total_loss / max(total_examples, 1),
         "scored_examples": total_examples,
         "negatives_dropped_as_true": dropped,
         "seconds": round(time.time() - started, 1),
     }
+    if device.type == "cuda":
+        # How much headroom is left for a bigger batch, and how close an OOM is.
+        summary["peak_gpu_gb"] = round(torch.cuda.max_memory_allocated(device) / 1e9, 2)
+    return summary
 
 
 def evaluate_split(
