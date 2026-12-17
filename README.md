@@ -219,7 +219,7 @@ Manifests are in `k8s/ashe/`, modeled on `protoroborotor`'s. See the vault
 note "ASHE OpenShift - access and VNN training jobs" for login and quota.
 
 ```bash
-k8s/ashe/login.sh          # no-op when the session is still good
+oc login --web            # when the session has expired
 
 oc apply -f k8s/ashe/pvc.yml
 oc apply -f k8s/ashe/staging-pod.yml
@@ -243,13 +243,13 @@ oc logs -f job/cleangat-train
   test Kueue admission, H100 scheduling, the PVC paths, CUDA, and the
   full-neighborhood forward pass.
 
-ASHE tokens expire, and the login goes through CILogon and UNC SSO, so the
-browser step can't be scripted away. `login.sh` does the rest: it checks
-whether the session is still valid, and if it isn't, runs `oc login --web`,
-which opens the OAuth flow directly and writes the token to `~/.kube/config`.
-No console navigation, no copy-paste, and the token never passes through the
-clipboard or a shell argument. Read it back with `oc whoami -t` when something
-needs it raw; treat `~/.kube/config` as a secret either way.
+ASHE tokens expire. `oc login --web` opens the OAuth flow in a browser and
+writes the token to `~/.kube/config` itself: no console navigation, no copy-
+paste, and the token never passes through the clipboard or a shell argument.
+It needs no arguments once the ASHE context is in `~/.kube/config`. Read the
+token back with `oc whoami -t` when something needs it raw, rather than
+keeping a second copy; treat `~/.kube/config` as a secret either way. A
+dropped VPN shows up as `no such host` on the API server.
 
 For genuinely unattended runs (a cron job, CI), the alternative is a
 ServiceAccount token, which doesn't expire with your SSO session. That needs
