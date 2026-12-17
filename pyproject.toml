@@ -1,0 +1,25 @@
+[project]
+name = "cleangat"
+version = "0.1.0"
+description = "Mechanistic interpretability of a GAT link predictor on ROBOKOP"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "orjson>=3.10",
+]
+
+[project.scripts]
+build-robokop-graph = "cleangat.robokop_filter:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
