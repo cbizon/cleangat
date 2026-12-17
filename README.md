@@ -55,3 +55,39 @@ Differences from the original code:
   counted it.
 - An unknown node id, duplicate node, or unparseable affinity stops the build
   with an error instead of being skipped.
+
+## Building the GAT inputs
+
+`build-gat-inputs` turns the filtered graph into arrays, and `embed-node-text`
+adds SapBERT features. Both run locally: ASHE pods have no internet, so the
+job only loads tensors.
+
+```bash
+uv run build-gat-inputs \
+    --graph-dir data/robokop_baseline_1.0.5_mf1_subclass_reduced \
+    --output-dir data/gat_inputs_mf1_subclass_reduced \
+    --biolink-model ~/Projects/biolink/biolink-model/biolink-model.yaml
+
+uv run embed-node-text --inputs-dir data/gat_inputs_mf1_subclass_reduced
+```
+
+Files, all in node order:
+
+| File | What it holds |
+|---|---|
+| `nodes.tsv` | index, id, primary type, name |
+| `node_text.jsonl` | the text embedded per node: name, then description if any |
+| `node_categories.npy` | uint8 multi-hot over the 50 biolink categories |
+| `text_embeddings.npy` | float16, nodes x 768, SapBERT `[CLS]` |
+| `edges.npz` | `src`, `dst`, `edge_type`, `split` (0 train, 1 valid, 2 test) |
+| `edge_types.json`, `categories.json`, `provenance.json`, `text_embeddings.json` | names, counts and settings |
+
+- **Edge type** is the predicate plus its object aspect and direction
+  qualifiers, e.g. `affects:activity:decreased`. That gives 207 types.
+  Records with the same (subject, type, object) collapse to one edge.
+- **Primary type** is the deepest non-mixin biolink class, except that a node
+  carrying Gene stays a Gene, since Babel merges genes with their protein
+  products. It is for reporting; the model reads the multi-hot.
+- **Splits** are over unordered node pairs, so every edge between two nodes
+  lands in the same split. Otherwise a held-out `treats` edge could be read off
+  a training `applied_to_treat` edge between the same pair.

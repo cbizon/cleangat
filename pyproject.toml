@@ -6,11 +6,16 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",
     "orjson>=3.10",
+    "pyyaml>=6.0.5",
     "scipy>=1.18.1",
+    "torch>=2.16.0",
+    "transformers>=5.27.1",
 ]
 
 [project.scripts]
 build-robokop-graph = "cleangat.robokop_filter:main"
+build-gat-inputs = "cleangat.gat_inputs:main"
+embed-node-text = "cleangat.text_embeddings:main"
 
 [dependency-groups]
 dev = [
