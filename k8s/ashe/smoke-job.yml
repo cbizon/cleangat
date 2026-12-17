@@ -1,0 +1,45 @@
+# Short smoke run: 20 batches and one evaluation pass, then a checkpoint.
+# Validates Kueue admission, H100 scheduling, image startup, the PVC paths,
+# CUDA, and the full-neighborhood forward pass, which is the step most likely
+# to run out of GPU memory. Minutes, not hours. Delete the Job when it is done.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-smoke
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.train
+        - --inputs-dir=/workspace/data/inputs
+        - --output-dir=/workspace/data/runs/smoke
+        - --epochs=1
+        - --max-batches-per-epoch=20
+        - --eval-every=1
+        - --eval-triples=2000
+        - --eval-candidates=200
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        resources:
+          requests: {cpu: '3', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '3', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage
