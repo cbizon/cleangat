@@ -1,0 +1,173 @@
+"""Filtered ranking metrics from precomputed node embeddings.
+
+For each held-out triple ``(s, r, o)`` the true object is ranked against
+``num_candidates - 1`` other objects drawn from the training objects of ``r``
+(so candidates have plausible types and realistic popularity), and the same is
+done for the subject. Candidates that are themselves known true triples, in
+any split, are replaced by the true node's own score minus infinity, i.e.
+filtered out of the ranking in the usual way.
+
+Ranking against all 316,952 nodes for every one of 369,619 test edges is far
+too expensive, so these are sampled ranks: comparable between our own runs and
+checkpoints, lower than a full-graph MRR would be, and not comparable with
+published numbers that rank against every entity.
+
+Ties, which happen because 3,968 nodes share identical text embeddings, are
+broken uniformly at random rather than optimistically.
+"""
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from cleangat.graph_data import KnownTriples, RelationPools, Triples
+from cleangat.model import GATLinkPredictor
+
+DEFAULT_NUM_CANDIDATES = 1000
+
+
+@dataclass
+class RankingMetrics:
+    mrr: float
+    hits_at_1: float
+    hits_at_10: float
+    auroc: float
+    num_triples: int
+    num_candidates: int
+    per_relation_mrr: dict[int, float] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "mrr": self.mrr,
+            "hits_at_1": self.hits_at_1,
+            "hits_at_10": self.hits_at_10,
+            "auroc": self.auroc,
+            "num_triples": self.num_triples,
+            "num_candidates": self.num_candidates,
+            "per_relation_mrr": {str(k): v for k, v in sorted(self.per_relation_mrr.items())},
+        }
+
+
+def _ranks_from_scores(scores: torch.Tensor, rng: np.random.Generator) -> np.ndarray:
+    """Rank of column 0 (the true node) among each row's candidates, ties broken at random."""
+    true_score = scores[:, :1]
+    greater = (scores[:, 1:] > true_score).sum(dim=1).cpu().numpy()
+    ties = (scores[:, 1:] == true_score).sum(dim=1).cpu().numpy()
+    return 1 + greater + (rng.random(len(greater)) * (ties + 1)).astype(np.int64)
+
+
+@torch.no_grad()
+def ranking_metrics(
+    model: GATLinkPredictor,
+    embeddings: torch.Tensor,
+    triples: Triples,
+    pools: RelationPools,
+    known: KnownTriples,
+    rng: np.random.Generator,
+    num_candidates: int = DEFAULT_NUM_CANDIDATES,
+    batch_size: int = 256,
+) -> RankingMetrics:
+    """Filtered MRR, Hits@1/10 and AUROC over both subject and object ranking."""
+    model.eval()
+    device = embeddings.device
+    all_ranks, all_rels = [], []
+    for start in range(0, len(triples), batch_size):
+        stop = min(start + batch_size, len(triples))
+        src, rel, dst = (a[start:stop] for a in (triples.src, triples.rel, triples.dst))
+        width = stop - start
+        for corrupt_object in (True, False):
+            # column 0 is the true node, the rest are sampled candidates
+            rel_rep = np.repeat(rel, num_candidates - 1)
+            side = np.full(len(rel_rep), 1 if corrupt_object else 0)
+            candidates = pools.draw(rel_rep, side, rng).reshape(width, num_candidates - 1)
+            true_node = (dst if corrupt_object else src)[:, None]
+            nodes = np.concatenate([true_node, candidates], axis=1)
+            fixed = (src if corrupt_object else dst)[:, None].repeat(num_candidates, axis=1)
+            cand_src, cand_dst = (fixed, nodes) if corrupt_object else (nodes, fixed)
+            rel_full = rel[:, None].repeat(num_candidates, axis=1)
+
+            h_src = embeddings[torch.as_tensor(cand_src.ravel(), device=device)]
+            h_dst = embeddings[torch.as_tensor(cand_dst.ravel(), device=device)]
+            scores = model.score(h_src, h_dst, torch.as_tensor(rel_full.ravel(), device=device)).view(width, num_candidates)
+
+            # Filter: a candidate that is itself a known true triple must not outrank the target.
+            is_true = known.contains(cand_src.ravel(), rel_full.ravel(), cand_dst.ravel()).reshape(width, num_candidates)
+            is_true[:, 0] = False
+            # A candidate drawn equal to the true node is a duplicate of column 0, not a rival.
+            is_true |= nodes == true_node
+            is_true[:, 0] = False
+            scores = scores.masked_fill(torch.as_tensor(is_true, device=device), float("-inf"))
+
+            all_ranks.append(_ranks_from_scores(scores, rng))
+            all_rels.append(rel)
+
+    ranks = np.concatenate(all_ranks).astype(np.float64)
+    rels = np.concatenate(all_rels)
+    reciprocal = 1.0 / ranks
+    per_relation = {
+        int(r): float(reciprocal[rels == r].mean()) for r in np.unique(rels)
+    }
+    return RankingMetrics(
+        mrr=float(reciprocal.mean()),
+        hits_at_1=float((ranks <= 1).mean()),
+        hits_at_10=float((ranks <= 10).mean()),
+        auroc=float(1.0 - (ranks - 1).mean() / (num_candidates - 1)),
+        num_triples=len(triples),
+        num_candidates=num_candidates,
+        per_relation_mrr=per_relation,
+    )
+
+
+def evaluate_checkpoint(
+    inputs_dir: "Path", checkpoint_path: "Path", split: str, device: "torch.device", num_candidates: int, seed: int, limit: int | None
+) -> dict:
+    """Full-neighborhood embeddings from a checkpoint, then ranking metrics on one split."""
+    from cleangat.extract import load_model
+    from cleangat.graph_data import build_message_graph, load_inputs
+    from cleangat.inference import full_forward
+
+    inputs = load_inputs(inputs_dir)
+    graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
+    model, saved = load_model(checkpoint_path, device)
+    pools = RelationPools.from_train(inputs.triples["train"], inputs.num_relations)
+    known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
+    text = torch.from_numpy(inputs.text).to(device)
+    categories = torch.from_numpy(inputs.categories).to(device)
+    embeddings = full_forward(model, text, categories, graph, device)
+    rng = np.random.default_rng(seed)
+    triples = inputs.triples[split]
+    if limit is not None and limit < len(triples):
+        triples = triples.take(rng.choice(len(triples), size=limit, replace=False))
+    metrics = ranking_metrics(model, embeddings, triples, pools, known, rng, num_candidates=num_candidates)
+    return {"checkpoint": str(checkpoint_path), "epoch": saved.get("epoch"), "split": split, **metrics.to_dict()}
+
+
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+    import json
+    from pathlib import Path
+
+    from cleangat.train import pick_device
+
+    parser = argparse.ArgumentParser(description="Rank a checkpoint on a held-out split")
+    parser.add_argument("--inputs-dir", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--split", default="test", choices=["valid", "test"])
+    parser.add_argument("--num-candidates", type=int, default=DEFAULT_NUM_CANDIDATES)
+    parser.add_argument("--limit", type=int, default=None, help="evaluate a random sample of this many triples")
+    parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", default="auto")
+    args = parser.parse_args(argv)
+    result = evaluate_checkpoint(
+        args.inputs_dir, args.checkpoint, args.split, pick_device(args.device), args.num_candidates, args.seed, args.limit
+    )
+    if args.output:
+        args.output.write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps({k: v for k, v in result.items() if k != "per_relation_mrr"}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

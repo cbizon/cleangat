@@ -1,0 +1,14 @@
+# Holds the cleangat code, the GAT input arrays, checkpoints and extracted activations.
+# ASHE pods can't reach GitHub or PyPI, so both code and data are copied in with oc cp.
+# Sizing: inputs ~650Mi, each checkpoint ~17Mi, each checkpoint's activations ~1.7Gi.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cleangat-storage
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 40Gi
+  storageClassName: basic

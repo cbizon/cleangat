@@ -1,0 +1,224 @@
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from cleangat import train as train_module
+from cleangat.graph_data import KnownTriples, RelationPools, Triples, build_message_graph, load_inputs, pair_keys
+from cleangat.model import GATLinkPredictor
+from cleangat.train import (
+    TrainConfig,
+    check_resumable,
+    encode_batch,
+    latest_checkpoint,
+    main,
+    pick_device,
+    sample_negatives,
+    train,
+)
+
+
+def _config(inputs_dir, output_dir, **overrides):
+    base = dict(
+        inputs_dir=inputs_dir, output_dir=output_dir, epochs=1, batch_size=64, hidden=8, heads=2, layers=2,
+        fanouts=[3, 2], eval_every=0, eval_triples=20, eval_candidates=10, max_block_edges=50, device="cpu",
+    )
+    return TrainConfig(**(base | overrides))
+
+
+def test_pick_device_honours_an_explicit_name():
+    assert pick_device("cpu") == torch.device("cpu")
+
+
+def test_pick_device_auto_returns_something_usable():
+    assert pick_device("auto").type in {"cpu", "cuda", "mps"}
+
+
+def test_negatives_corrupt_one_end_and_keep_the_relation():
+    positives = Triples(np.array([0, 1]), np.array([0, 0]), np.array([5, 6]))
+    pools = RelationPools.from_train(Triples(np.arange(20) % 5, np.zeros(20, dtype=np.int64), np.arange(20) + 30), 1)
+    known = KnownTriples.from_triples([positives], num_nodes=100, num_relations=1)
+    negatives, unusable = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0))
+    assert len(negatives) == 8 and not unusable.any()
+    assert negatives.rel.tolist() == [0] * 8
+    for i, (s, d) in enumerate(zip(negatives.src, negatives.dst)):
+        original_src, original_dst = positives.src[i // 4], positives.dst[i // 4]
+        assert (s == original_src) != (d == original_dst) or (s != original_src and d != original_dst) is False
+
+
+def test_negatives_avoid_known_true_triples():
+    """Every corruption that lands on a real edge is redrawn, so none of the negatives is true."""
+    rng = np.random.default_rng(0)
+    heads, tails = rng.integers(0, 20, 40), rng.integers(20, 40, 40)  # sparse in a 20x20 space
+    train_triples = Triples(heads, np.zeros(40, dtype=np.int64), tails)
+    pools = RelationPools.from_train(train_triples, 1)
+    known = KnownTriples.from_triples([train_triples], num_nodes=100, num_relations=1)
+    positives = train_triples.take(np.arange(10))
+    negatives, unusable = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0))
+    assert not unusable.any()
+    assert not known.contains(negatives.src, negatives.rel, negatives.dst).any()
+
+
+def test_negatives_that_stay_true_are_counted_not_hidden():
+    """A relation with one subject and one object has no false triple to find; say so, don't hide it."""
+    only = Triples(np.array([0]), np.array([0]), np.array([1]))
+    pools = RelationPools.from_train(only, 1)
+    known = KnownTriples.from_triples([only], num_nodes=2, num_relations=1)
+    negatives, unusable = sample_negatives(only, pools, known, num_negatives=2, rng=np.random.default_rng(0))
+    assert unusable.all() and len(negatives) == 2
+
+
+def test_negatives_draw_both_sides():
+    positives = Triples(np.zeros(50, dtype=np.int64), np.zeros(50, dtype=np.int64), np.full(50, 99))
+    pools = RelationPools.from_train(Triples(np.arange(60), np.zeros(60, dtype=np.int64), np.arange(60) + 100), 1)
+    known = KnownTriples.from_triples([positives], num_nodes=200, num_relations=1)
+    negatives, _ = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0))
+    assert (negatives.src != 0).any() and (negatives.dst != 99).any()
+
+
+def test_encode_batch_hides_every_scored_pair(inputs_dir, monkeypatch):
+    """Positives and negatives alike lose their edges, so neither presence nor absence leaks the label."""
+    inputs = load_inputs(inputs_dir)
+    graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
+    model = GATLinkPredictor(_config(inputs_dir, inputs_dir).model_config(inputs.feature_dim, inputs.num_relations))
+    scored = inputs.triples["train"].take(np.arange(16))
+
+    captured = {}
+    original = train_module.sample_subgraph
+
+    def spy(graph_arg, seeds, fanouts, rng, exclude_pairs=None):
+        captured["subgraph"] = original(graph_arg, seeds, fanouts, rng, exclude_pairs=exclude_pairs)
+        return captured["subgraph"]
+
+    monkeypatch.setattr(train_module, "sample_subgraph", spy)
+    encode_batch(
+        model, torch.from_numpy(inputs.text), torch.from_numpy(inputs.categories), graph, scored,
+        [10, 10], np.random.default_rng(0), torch.device("cpu"),
+    )
+    subgraph = captured["subgraph"]
+    real = subgraph.edge_type != graph.self_loop_type
+    present = pair_keys(subgraph.nodes[subgraph.src[real]], subgraph.nodes[subgraph.dst[real]], graph.num_nodes)
+    assert not np.isin(present, pair_keys(scored.src, scored.dst, graph.num_nodes)).any()
+
+
+def test_encode_batch_returns_rows_for_each_scored_triple(inputs_dir):
+    inputs = load_inputs(inputs_dir)
+    graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
+    config = _config(inputs_dir, inputs_dir)
+    model = GATLinkPredictor(config.model_config(inputs.feature_dim, inputs.num_relations))
+    scored = inputs.triples["train"].take(np.arange(12))
+    h_src, h_dst, rel = encode_batch(
+        model, torch.from_numpy(inputs.text), torch.from_numpy(inputs.categories), graph, scored,
+        config.fanouts, np.random.default_rng(0), torch.device("cpu"),
+    )
+    assert h_src.shape == (12, config.hidden) and h_dst.shape == (12, config.hidden)
+    assert rel.tolist() == scored.rel.tolist()
+
+
+def test_train_writes_checkpoints_config_and_metrics(inputs_dir, tmp_path):
+    output = tmp_path / "run"
+    train(_config(inputs_dir, output, epochs=2, eval_every=1))
+    assert sorted(p.name for p in output.glob("*.pt")) == ["checkpoint_epoch_0001.pt", "checkpoint_epoch_0002.pt"]
+    assert json.loads((output / "config.json").read_text())["batch_size"] == 64
+    rows = [json.loads(line) for line in (output / "metrics.jsonl").read_text().splitlines()]
+    assert [r["epoch"] for r in rows] == [1, 2]
+    assert all("mrr" in r["valid"] for r in rows)
+    # Corruptions that stay true are dropped from the loss, and the count is reported.
+    assert all(r["negatives_dropped_as_true"] >= 0 for r in rows)
+
+
+def test_training_reduces_the_loss(inputs_dir, tmp_path):
+    train(_config(inputs_dir, tmp_path / "run", epochs=6, learning_rate=0.01))
+    losses = [json.loads(line)["loss"] for line in (tmp_path / "run" / "metrics.jsonl").read_text().splitlines()]
+    assert losses[-1] < losses[0]
+
+
+def test_training_resumes_from_the_last_checkpoint(inputs_dir, tmp_path, capsys):
+    output = tmp_path / "run"
+    train(_config(inputs_dir, output, epochs=2))
+    first = torch.load(output / "checkpoint_epoch_0002.pt", map_location="cpu", weights_only=False)
+    train(_config(inputs_dir, output, epochs=4))
+    assert "Resuming from checkpoint_epoch_0002.pt at epoch 2" in capsys.readouterr().out
+    rows = [json.loads(line) for line in (output / "metrics.jsonl").read_text().splitlines()]
+    assert [r["epoch"] for r in rows] == [1, 2, 3, 4]
+    resumed = torch.load(output / "checkpoint_epoch_0003.pt", map_location="cpu", weights_only=False)
+    assert resumed["epoch"] == 3
+    assert not torch.equal(first["model_state"]["input_proj.weight"], resumed["model_state"]["input_proj.weight"])
+
+
+def test_resuming_with_a_changed_config_is_an_error(inputs_dir, tmp_path):
+    output = tmp_path / "run"
+    train(_config(inputs_dir, output, epochs=1))
+    with pytest.raises(ValueError, match="does not match"):
+        train(_config(inputs_dir, output, epochs=2, hidden=16))
+
+
+def test_resuming_may_change_only_the_run_length_and_device(inputs_dir, tmp_path):
+    output = tmp_path / "run"
+    train(_config(inputs_dir, output, epochs=1, checkpoint_every=1))
+    saved = torch.load(output / "checkpoint_epoch_0001.pt", map_location="cpu", weights_only=False)
+    check_resumable(saved, _config(inputs_dir, output, epochs=99, device="cpu", eval_every=3))
+
+
+def test_latest_checkpoint_picks_the_highest_epoch(tmp_path):
+    assert latest_checkpoint(tmp_path) is None
+    for epoch in (2, 10, 7):
+        (tmp_path / f"checkpoint_epoch_{epoch:04d}.pt").touch()
+    assert latest_checkpoint(tmp_path).name == "checkpoint_epoch_0010.pt"
+
+
+def test_max_batches_per_epoch_shortens_an_epoch(inputs_dir, tmp_path):
+    train(_config(inputs_dir, tmp_path / "run", batch_size=8, max_batches_per_epoch=2))
+    row = json.loads((tmp_path / "run" / "metrics.jsonl").read_text().splitlines()[0])
+    # two batches of 8 positives plus 4 negatives each, less any negative that was really true
+    assert row["scored_examples"] == 2 * 8 * 5 - row["negatives_dropped_as_true"]
+
+
+def test_cli_runs_a_short_job(inputs_dir, tmp_path):
+    output = tmp_path / "run"
+    main([
+        "--inputs-dir", str(inputs_dir), "--output-dir", str(output), "--epochs", "1", "--batch-size", "32",
+        "--hidden", "8", "--heads", "2", "--layers", "2", "--fanouts", "3", "2", "--eval-every", "0",
+        "--max-block-edges", "50", "--device", "cpu",
+    ])
+    assert (output / "checkpoint_epoch_0001.pt").exists()
+
+
+def test_cli_rejects_a_fanout_per_layer_mismatch(inputs_dir, tmp_path):
+    with pytest.raises(ValueError, match="one fanout per layer"):
+        main([
+            "--inputs-dir", str(inputs_dir), "--output-dir", str(tmp_path / "run"),
+            "--layers", "3", "--fanouts", "3", "2", "--device", "cpu",
+        ])
+
+
+def test_cli_flags_turn_off_residuals_and_layernorm(inputs_dir, tmp_path):
+    output = tmp_path / "run"
+    main([
+        "--inputs-dir", str(inputs_dir), "--output-dir", str(output), "--epochs", "1", "--batch-size", "32",
+        "--hidden", "8", "--heads", "2", "--layers", "2", "--fanouts", "3", "2", "--eval-every", "0",
+        "--no-residual", "--no-layernorm", "--max-block-edges", "50", "--device", "cpu",
+    ])
+    saved = torch.load(output / "checkpoint_epoch_0001.pt", map_location="cpu", weights_only=False)
+    assert saved["model_config"]["residual"] is False and saved["model_config"]["layernorm"] is False
+    assert not any(key.startswith("norms.") for key in saved["model_state"])
+
+
+def test_negatives_that_are_really_edges_never_reach_the_loss(inputs_dir, tmp_path, monkeypatch):
+    """With every corruption marked true, only the positives are scored."""
+    monkeypatch.setattr(
+        train_module,
+        "sample_negatives",
+        lambda positives, pools, known, num_negatives, rng: (
+            Triples(
+                np.repeat(positives.src, num_negatives),
+                np.repeat(positives.rel, num_negatives),
+                np.repeat(positives.dst, num_negatives),
+            ),
+            np.ones(len(positives) * num_negatives, dtype=bool),
+        ),
+    )
+    train(_config(inputs_dir, tmp_path / "run", batch_size=16, max_batches_per_epoch=2))
+    row = json.loads((tmp_path / "run" / "metrics.jsonl").read_text().splitlines()[0])
+    assert row["scored_examples"] == 32 and row["negatives_dropped_as_true"] == 128

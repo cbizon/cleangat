@@ -8,20 +8,35 @@ dependencies = [
     "orjson>=3.10",
     "pyyaml>=6.0.5",
     "scipy>=1.18.1",
-    "torch>=2.16.0",
-    "transformers>=5.27.1",
 ]
 
 [project.scripts]
 build-robokop-graph = "cleangat.robokop_filter:main"
 build-gat-inputs = "cleangat.gat_inputs:main"
 embed-node-text = "cleangat.text_embeddings:main"
+train-gat = "cleangat.train:main"
+evaluate-gat = "cleangat.evaluate:main"
+extract-activations = "cleangat.extract:main"
 
 [dependency-groups]
 dev = [
     "pytest>=8",
     "pytest-cov>=5",
 ]
+# SapBERT embedding (run locally). transformers 5 needs torch >= 2.6.
+embed = [
+    "torch>=2.16.0",
+    "transformers>=5.27.1",
+]
+# GAT training, pinned to the ASHE container (nvcr.io/nvidia/pyg:24.05-py3).
+train = [
+    "torch==2.4.1",
+    "torch-geometric==2.6.1",
+]
+
+[tool.uv]
+default-groups = ["dev", "train"]
+conflicts = [[{ group = "embed" }, { group = "train" }]]
 
 [build-system]
 requires = ["hatchling"]

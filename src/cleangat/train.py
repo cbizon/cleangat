@@ -1,0 +1,348 @@
+"""Mini-batch training of the GAT link predictor.
+
+Each batch:
+  1. Take ``batch_size`` training triples as positives.
+  2. Make up to ``num_negatives`` negatives per positive by corrupting the subject
+     or the object (half each) with a node drawn from the training edges of
+     the same relation in the same role, so candidates keep plausible types
+     and realistic popularity. Uniform negatives would be separable on node
+     category alone, and uniform-over-nodes negatives would make a hub a rare
+     negative but a common positive, which is exactly the popularity shortcut
+     this experiment wants to be able to see. A corruption that lands on a
+     real edge is redrawn, and one still true after that is left out of the
+     loss rather than trained on as a wrong label.
+  3. Sample a subgraph around every scored endpoint, dropping message edges
+     between any scored pair. Both positive and negative pairs are dropped:
+     cutting only the positive ones would leave "these two are connected" as
+     a signal that a pair is negative.
+  4. Score with the final-layer embeddings and take binary cross-entropy.
+
+Checkpoints hold model, optimizer, epoch and RNG state, so a restart resumes
+where it left off. A checkpoint whose config differs from the current one is
+an error rather than something to work around.
+"""
+
+import argparse
+import json
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, RankingMetrics, ranking_metrics
+from cleangat.graph_data import GraphInputs, KnownTriples, MessageGraph, RelationPools, Triples, build_message_graph, load_inputs
+from cleangat.inference import DEFAULT_MAX_BLOCK_EDGES, full_forward
+from cleangat.model import GATLinkPredictor, ModelConfig, node_features
+from cleangat.sampler import sample_subgraph
+
+CHECKPOINT_NAME = "checkpoint_epoch_{epoch:04d}.pt"
+
+
+@dataclass
+class TrainConfig:
+    inputs_dir: Path
+    output_dir: Path
+    epochs: int = 20
+    batch_size: int = 4096
+    num_negatives: int = 4
+    fanouts: list[int] = field(default_factory=lambda: [15, 10, 5])
+    hidden: int = 256
+    heads: int = 4
+    layers: int = 3
+    residual: bool = True
+    layernorm: bool = True
+    learning_rate: float = 1e-3
+    weight_decay: float = 0.0
+    checkpoint_every: int = 1
+    eval_every: int = 1
+    eval_triples: int = 20_000
+    eval_candidates: int = DEFAULT_NUM_CANDIDATES
+    max_block_edges: int = DEFAULT_MAX_BLOCK_EDGES
+    seed: int = 0
+    device: str = "auto"
+    max_batches_per_epoch: int | None = None
+
+    def to_dict(self) -> dict:
+        out = asdict(self)
+        out["inputs_dir"], out["output_dir"] = str(self.inputs_dir), str(self.output_dir)
+        return out
+
+    def model_config(self, in_dim: int, num_relations: int) -> ModelConfig:
+        return ModelConfig(
+            in_dim=in_dim,
+            num_relations=num_relations,
+            hidden=self.hidden,
+            heads=self.heads,
+            layers=self.layers,
+            residual=self.residual,
+            layernorm=self.layernorm,
+        )
+
+
+def pick_device(name: str = "auto") -> torch.device:
+    if name != "auto":
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+DEFAULT_MAX_ROUNDS = 16
+
+
+def sample_negatives(
+    positives: Triples,
+    pools: RelationPools,
+    known: KnownTriples,
+    num_negatives: int,
+    rng: np.random.Generator,
+    max_rounds: int = DEFAULT_MAX_ROUNDS,
+) -> tuple[Triples, np.ndarray]:
+    """Corrupt each positive ``num_negatives`` times; returns the negatives and which are still true.
+
+    A corrupted triple that is itself a known edge is redrawn, which clears
+    about 43% of the remaining collisions per round. Some relations are
+    nearly complete between the nodes they connect, so a false triple can be
+    rare or absent there: 83% of draws for ``affects:transport:increased``
+    land on a real edge. The caller drops the ones still true from the loss
+    rather than training on a wrong label, and the count is reported.
+    """
+    src = np.repeat(positives.src, num_negatives)
+    rel = np.repeat(positives.rel, num_negatives)
+    dst = np.repeat(positives.dst, num_negatives)
+    side = (rng.random(len(src)) < 0.5).astype(np.int64)  # 0 corrupts the subject, 1 the object
+    todo = np.arange(len(src))
+    for _ in range(max_rounds):
+        drawn = pools.draw(rel[todo], side[todo], rng)
+        corrupt_subject = side[todo] == 0
+        src[todo] = np.where(corrupt_subject, drawn, src[todo])
+        dst[todo] = np.where(corrupt_subject, dst[todo], drawn)
+        still_true = known.contains(src[todo], rel[todo], dst[todo])
+        todo = todo[still_true]
+        if not len(todo):
+            break
+    unusable = np.zeros(len(src), dtype=bool)
+    unusable[todo] = True
+    return Triples(src, rel, dst), unusable
+
+
+def encode_batch(
+    model: GATLinkPredictor,
+    text: torch.Tensor,
+    categories: torch.Tensor,
+    graph: MessageGraph,
+    scored: Triples,
+    fanouts: list[int],
+    rng: np.random.Generator,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Embed a batch's subgraph; returns (h_src, h_dst, rel) for the scored triples."""
+    seeds = np.unique(np.concatenate([scored.src, scored.dst]))
+    exclude = np.stack([scored.src, scored.dst])
+    subgraph = sample_subgraph(graph, seeds, fanouts, rng, exclude_pairs=exclude)
+    nodes = torch.as_tensor(subgraph.nodes, device=device)
+    x = node_features(text, categories, index=nodes, dtype=model.input_proj.weight.dtype)
+    h = model.encode(
+        x,
+        torch.as_tensor(subgraph.src, device=device),
+        torch.as_tensor(subgraph.dst, device=device),
+        torch.as_tensor(subgraph.edge_type, device=device),
+    )
+    local_src = torch.as_tensor(np.searchsorted(seeds, scored.src), device=device)
+    local_dst = torch.as_tensor(np.searchsorted(seeds, scored.dst), device=device)
+    return h[local_src], h[local_dst], torch.as_tensor(scored.rel, device=device)
+
+
+def train_epoch(
+    model: GATLinkPredictor,
+    optimizer: torch.optim.Optimizer,
+    inputs: GraphInputs,
+    tensors: tuple[torch.Tensor, torch.Tensor],
+    graph: MessageGraph,
+    pools: RelationPools,
+    known: KnownTriples,
+    config: TrainConfig,
+    rng: np.random.Generator,
+    device: torch.device,
+) -> dict:
+    """One pass over the training triples in a random order."""
+    model.train()
+    text, categories = tensors
+    train = inputs.triples["train"]
+    order = rng.permutation(len(train))
+    batches = range(0, len(order), config.batch_size)
+    if config.max_batches_per_epoch is not None:
+        batches = list(batches)[: config.max_batches_per_epoch]
+    total_loss, total_examples, dropped, started = 0.0, 0, 0, time.time()
+    for start in batches:
+        positives = train.take(order[start : start + config.batch_size])
+        negatives, unusable = sample_negatives(positives, pools, known, config.num_negatives, rng)
+        dropped += int(unusable.sum())
+        scored = Triples(
+            np.concatenate([positives.src, negatives.src]),
+            np.concatenate([positives.rel, negatives.rel]),
+            np.concatenate([positives.dst, negatives.dst]),
+        )
+        h_src, h_dst, rel = encode_batch(model, text, categories, graph, scored, config.fanouts, rng, device)
+        logits = model.score(h_src, h_dst, rel)
+        target = torch.zeros(len(scored), device=device)
+        target[: len(positives)] = 1.0
+        # A "negative" that is really a known edge is a wrong label: leave it out.
+        keep = torch.ones(len(scored), dtype=torch.bool, device=device)
+        keep[len(positives) :] = torch.as_tensor(~unusable, device=device)
+        logits, target = logits[keep], target[keep]
+        loss = F.binary_cross_entropy_with_logits(logits, target)
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        optimizer.step()
+        total_loss += loss.item() * len(target)
+        total_examples += len(target)
+    return {
+        "loss": total_loss / max(total_examples, 1),
+        "scored_examples": total_examples,
+        "negatives_dropped_as_true": dropped,
+        "seconds": round(time.time() - started, 1),
+    }
+
+
+def evaluate_split(
+    model: GATLinkPredictor,
+    tensors: tuple[torch.Tensor, torch.Tensor],
+    graph: MessageGraph,
+    triples: Triples,
+    pools: RelationPools,
+    known: KnownTriples,
+    config: TrainConfig,
+    rng: np.random.Generator,
+    device: torch.device,
+    limit: int | None = None,
+) -> RankingMetrics:
+    """Full-neighborhood embeddings, then sampled filtered ranking."""
+    text, categories = tensors
+    embeddings = full_forward(model, text, categories, graph, device, max_block_edges=config.max_block_edges)
+    if limit is not None and limit < len(triples):
+        triples = triples.take(rng.choice(len(triples), size=limit, replace=False))
+    return ranking_metrics(model, embeddings, triples, pools, known, rng, num_candidates=config.eval_candidates)
+
+
+def save_checkpoint(path: Path, model: GATLinkPredictor, optimizer: torch.optim.Optimizer, epoch: int, config: TrainConfig, rng: np.random.Generator) -> None:
+    torch.save(
+        {
+            "epoch": epoch,
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+            "model_config": model.config.to_dict(),
+            "train_config": config.to_dict(),
+            "numpy_rng_state": rng.bit_generator.state,
+            "torch_rng_state": torch.get_rng_state(),
+        },
+        path,
+    )
+
+
+def latest_checkpoint(output_dir: Path) -> Path | None:
+    found = sorted(output_dir.glob("checkpoint_epoch_*.pt"))
+    return found[-1] if found else None
+
+
+IGNORED_ON_RESUME = {"epochs", "checkpoint_every", "eval_every", "device", "output_dir", "max_block_edges"}
+
+
+def check_resumable(saved: dict, current: TrainConfig) -> None:
+    """Stop if the saved run differs from this one in anything that changes the model or data."""
+    differences = {
+        key: (value, saved["train_config"].get(key))
+        for key, value in current.to_dict().items()
+        if key not in IGNORED_ON_RESUME and saved["train_config"].get(key) != value
+    }
+    if differences:
+        raise ValueError(f"Checkpoint config does not match this run (current, saved): {differences}")
+
+
+def train(config: TrainConfig) -> dict:
+    device = pick_device(config.device)
+    config.output_dir.mkdir(parents=True, exist_ok=True)
+    inputs = load_inputs(config.inputs_dir)
+    graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
+    pools = RelationPools.from_train(inputs.triples["train"], inputs.num_relations)
+    known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
+    text = torch.from_numpy(inputs.text).to(device)
+    categories = torch.from_numpy(inputs.categories).to(device)
+    tensors = (text, categories)
+
+    torch.manual_seed(config.seed)
+    model = GATLinkPredictor(config.model_config(inputs.feature_dim, inputs.num_relations)).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
+    rng = np.random.default_rng(config.seed)
+
+    start_epoch = 0
+    resume_from = latest_checkpoint(config.output_dir)
+    if resume_from is not None:
+        saved = torch.load(resume_from, map_location=device, weights_only=False)
+        check_resumable(saved, config)
+        model.load_state_dict(saved["model_state"])
+        optimizer.load_state_dict(saved["optimizer_state"])
+        rng.bit_generator.state = saved["numpy_rng_state"]
+        torch.set_rng_state(saved["torch_rng_state"])
+        start_epoch = saved["epoch"]
+        print(f"Resuming from {resume_from.name} at epoch {start_epoch}", flush=True)
+
+    log_path = config.output_dir / "metrics.jsonl"
+    (config.output_dir / "config.json").write_text(json.dumps(config.to_dict(), indent=2) + "\n")
+    summary = {}
+    for epoch in range(start_epoch + 1, config.epochs + 1):
+        summary = {"epoch": epoch, **train_epoch(model, optimizer, inputs, tensors, graph, pools, known, config, rng, device)}
+        if config.eval_every and epoch % config.eval_every == 0:
+            metrics = evaluate_split(
+                model, tensors, graph, inputs.triples["valid"], pools, known, config, rng, device, limit=config.eval_triples
+            )
+            summary["valid"] = metrics.to_dict()
+        with open(log_path, "a") as log:
+            log.write(json.dumps(summary) + "\n")
+        print(json.dumps({k: v for k, v in summary.items() if k != "valid"} | {"valid_mrr": summary.get("valid", {}).get("mrr")}), flush=True)
+        if config.checkpoint_every and epoch % config.checkpoint_every == 0:
+            save_checkpoint(config.output_dir / CHECKPOINT_NAME.format(epoch=epoch), model, optimizer, epoch, config, rng)
+    return summary
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    defaults = TrainConfig(inputs_dir=Path("."), output_dir=Path("."))
+    parser.add_argument("--inputs-dir", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--epochs", type=int, default=defaults.epochs)
+    parser.add_argument("--batch-size", type=int, default=defaults.batch_size)
+    parser.add_argument("--num-negatives", type=int, default=defaults.num_negatives)
+    parser.add_argument("--fanouts", type=int, nargs="+", default=defaults.fanouts)
+    parser.add_argument("--hidden", type=int, default=defaults.hidden)
+    parser.add_argument("--heads", type=int, default=defaults.heads)
+    parser.add_argument("--layers", type=int, default=defaults.layers)
+    parser.add_argument("--no-residual", dest="residual", action="store_false")
+    parser.add_argument("--no-layernorm", dest="layernorm", action="store_false")
+    parser.add_argument("--learning-rate", type=float, default=defaults.learning_rate)
+    parser.add_argument("--weight-decay", type=float, default=defaults.weight_decay)
+    parser.add_argument("--checkpoint-every", type=int, default=defaults.checkpoint_every)
+    parser.add_argument("--eval-every", type=int, default=defaults.eval_every)
+    parser.add_argument("--eval-triples", type=int, default=defaults.eval_triples)
+    parser.add_argument("--eval-candidates", type=int, default=defaults.eval_candidates)
+    parser.add_argument("--max-block-edges", type=int, default=defaults.max_block_edges)
+    parser.add_argument("--seed", type=int, default=defaults.seed)
+    parser.add_argument("--device", default=defaults.device)
+    parser.add_argument("--max-batches-per-epoch", type=int, default=None)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Train the GAT link predictor")
+    add_arguments(parser)
+    args = parser.parse_args(argv)
+    if len(args.fanouts) != args.layers:
+        raise ValueError(f"Need one fanout per layer: {args.layers} layers but fanouts {args.fanouts}")
+    train(TrainConfig(**vars(args)))
+
+
+if __name__ == "__main__":
+    main()

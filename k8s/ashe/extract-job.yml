@@ -1,0 +1,39 @@
+# Unit activations for one checkpoint: every (layer, channel) at every node.
+# Set --checkpoint to the epoch you want; one run writes ~1.7Gi to the PVC.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-extract
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.extract
+        - --inputs-dir=/workspace/data/inputs
+        - --checkpoint=/workspace/data/runs/residual_layernorm/checkpoint_epoch_0020.pt
+        - --output-dir=/workspace/data/activations/residual_layernorm_epoch_0020
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        resources:
+          requests: {cpu: '2', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '2', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

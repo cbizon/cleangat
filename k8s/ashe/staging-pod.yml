@@ -1,0 +1,25 @@
+# Helper pod for oc cp / oc exec against the PVC.
+# Delete it before submitting a job: the PVC is ReadWriteOnce, and the bizon
+# namespace caps memory at 8Gi across all pods.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cleangat-staging
+spec:
+  restartPolicy: Never
+  containers:
+  - name: staging
+    image: nvcr.io/nvidia/pyg:24.05-py3
+    command: ["sleep", "infinity"]
+    env:
+    - {name: HOME, value: /tmp}
+    resources:
+      requests: {cpu: 250m, memory: 1Gi, ephemeral-storage: 100Mi}
+      limits: {cpu: 500m, memory: 1Gi, ephemeral-storage: 500Mi}
+    volumeMounts:
+    - mountPath: /workspace/data
+      name: storage
+  volumes:
+  - name: storage
+    persistentVolumeClaim:
+      claimName: cleangat-storage

@@ -1,0 +1,168 @@
+"""GAT link predictor whose layers read edge types.
+
+Layer (TypedGATv2Conv), for a message edge j -> i of type t, per head:
+  - attention logit: ``a . LeakyReLU(W_src x_j + W_dst x_i + E_att[t])``
+  - message: ``W_src x_j + E_msg[t]``
+  - output: attention-weighted sum of messages (softmax over i's incoming
+    edges), heads concatenated, plus a bias.
+PyG's GATv2Conv uses edge features only in the attention logit. Adding the
+type to the message lets a channel tell an inhibitor neighbor from an agonist
+neighbor directly, not only through which head attends to it.
+
+Encoder, with ``residual`` and ``layernorm`` as flags so the two variants
+differ in nothing else:
+  - ``h_0 = W_in [SapBERT ; category multi-hot]`` (linear, both variants)
+  - per layer: ``z = conv(h)``; ``z = LayerNorm(z)`` if layernorm;
+    ``h = h + ELU(z)`` if residual, else ``h = ELU(z)``.
+The unit read out for interpretability is ``z`` (before ELU, after LayerNorm
+when it's on): the layer's own computation, from which ELU(z) is exact.
+ELU rather than ReLU, so negative values reach the next layer and a
+channel's negative pole means something to the model.
+
+Scorer: an MLP over ``[h_s ; h_o ; relation embedding]``; asymmetric, and it
+scores the forward edge types only.
+"""
+
+from dataclasses import asdict, dataclass
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+from torch_geometric.utils import softmax
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    in_dim: int
+    num_relations: int  # forward edge types R; layers see 2R + 1 message types
+    hidden: int = 256
+    heads: int = 4
+    layers: int = 3
+    residual: bool = True
+    layernorm: bool = True
+    rel_dim: int = 32
+    scorer_hidden: int = 256
+
+    def __post_init__(self):
+        if self.hidden % self.heads:
+            raise ValueError(f"hidden ({self.hidden}) must be divisible by heads ({self.heads})")
+
+    @property
+    def num_message_types(self) -> int:
+        return 2 * self.num_relations + 1
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class TypedGATv2Conv(nn.Module):
+    def __init__(self, dim: int, heads: int, num_edge_types: int, negative_slope: float = 0.2):
+        super().__init__()
+        self.heads, self.head_dim = heads, dim // heads
+        self.negative_slope = negative_slope
+        self.lin_src = nn.Linear(dim, dim, bias=False)
+        self.lin_dst = nn.Linear(dim, dim, bias=False)
+        self.type_att = nn.Embedding(num_edge_types, dim)
+        self.type_msg = nn.Embedding(num_edge_types, dim)
+        self.att = nn.Parameter(torch.empty(heads, self.head_dim))
+        self.bias = nn.Parameter(torch.zeros(dim))
+        nn.init.xavier_uniform_(self.lin_src.weight)
+        nn.init.xavier_uniform_(self.lin_dst.weight)
+        nn.init.normal_(self.type_att.weight, std=0.1)
+        nn.init.normal_(self.type_msg.weight, std=0.1)
+        nn.init.xavier_uniform_(self.att)
+
+    def project_src(self, x_src: torch.Tensor) -> torch.Tensor:
+        """``W_src x`` for every source node; reusable across destination blocks."""
+        return self.lin_src(x_src)
+
+    def forward(
+        self,
+        x_src: torch.Tensor,
+        x_dst: torch.Tensor,
+        src: torch.Tensor,
+        dst: torch.Tensor,
+        edge_type: torch.Tensor,
+        return_attention: bool = False,
+        src_projected: torch.Tensor | None = None,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        """Aggregate messages into the ``len(x_dst)`` destination nodes.
+
+        ``src`` indexes ``x_src`` and ``dst`` indexes ``x_dst``. Passing the
+        same tensor for both is the usual whole-graph case; full-graph
+        inference passes a block of destinations to bound memory, and reuses
+        one ``src_projected`` (``project_src(x_src)``) across its blocks.
+        """
+        heads, head_dim = self.heads, self.head_dim
+        h_src = self.project_src(x_src) if src_projected is None else src_projected
+        h_dst = self.lin_dst(x_dst)
+        message = h_src[src] + self.type_msg(edge_type)
+        gate = F.leaky_relu(h_src[src] + h_dst[dst] + self.type_att(edge_type), self.negative_slope)
+        logits = (gate.view(-1, heads, head_dim) * self.att).sum(-1)
+        alpha = softmax(logits, dst, num_nodes=x_dst.shape[0])
+        weighted = message.view(-1, heads, head_dim) * alpha.unsqueeze(-1)
+        out = torch.zeros(x_dst.shape[0], heads, head_dim, dtype=weighted.dtype, device=weighted.device)
+        out.index_add_(0, dst, weighted)
+        out = out.view(x_dst.shape[0], -1) + self.bias
+        return (out, alpha) if return_attention else out
+
+
+class GATLinkPredictor(nn.Module):
+    def __init__(self, config: ModelConfig):
+        super().__init__()
+        self.config = config
+        self.input_proj = nn.Linear(config.in_dim, config.hidden)
+        self.convs = nn.ModuleList(
+            TypedGATv2Conv(config.hidden, config.heads, config.num_message_types) for _ in range(config.layers)
+        )
+        self.norms = nn.ModuleList(nn.LayerNorm(config.hidden) for _ in range(config.layers)) if config.layernorm else None
+        self.rel_emb = nn.Embedding(config.num_relations, config.rel_dim)
+        self.scorer = nn.Sequential(
+            nn.Linear(2 * config.hidden + config.rel_dim, config.scorer_hidden),
+            nn.ELU(),
+            nn.Linear(config.scorer_hidden, 1),
+        )
+
+    def pre_activation(self, layer: int, conv_out: torch.Tensor) -> torch.Tensor:
+        """The unit values ``z`` for ``layer`` (0-based) from its conv output."""
+        return self.norms[layer](conv_out) if self.norms is not None else conv_out
+
+    def update(self, h: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+        """Next hidden state from the current one and this layer's ``z``."""
+        a = F.elu(z)
+        return h + a if self.config.residual else a
+
+    def encode(
+        self,
+        x: torch.Tensor,
+        src: torch.Tensor,
+        dst: torch.Tensor,
+        edge_type: torch.Tensor,
+        record: list[torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """Final-layer embeddings for every node of a (sub)graph.
+
+        If ``record`` is a list, it receives ``h_0`` and then ``z`` for each layer.
+        """
+        h = self.input_proj(x)
+        if record is not None:
+            record.append(h)
+        for layer, conv in enumerate(self.convs):
+            z = self.pre_activation(layer, conv(h, h, src, dst, edge_type))
+            if record is not None:
+                record.append(z)
+            h = self.update(h, z)
+        return h
+
+    def score(self, h_src: torch.Tensor, h_dst: torch.Tensor, rel: torch.Tensor) -> torch.Tensor:
+        """Logit that ``src -rel-> dst`` is a true edge."""
+        return self.scorer(torch.cat([h_src, h_dst, self.rel_emb(rel)], dim=-1)).squeeze(-1)
+
+
+def node_features(
+    text: torch.Tensor, categories: torch.Tensor, index: torch.Tensor | None = None, dtype: torch.dtype = torch.float32
+) -> torch.Tensor:
+    """[SapBERT ; category multi-hot] rows, optionally for ``index`` only."""
+    if index is not None:
+        text, categories = text[index], categories[index]
+    return torch.cat([text.to(dtype), categories.to(dtype)], dim=-1)

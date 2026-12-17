@@ -1,0 +1,103 @@
+import json
+
+import numpy as np
+import torch
+
+from cleangat.evaluate import RankingMetrics, _ranks_from_scores, evaluate_checkpoint, main, ranking_metrics
+from cleangat.graph_data import KnownTriples, RelationPools, Triples, build_message_graph, load_inputs
+from cleangat.model import GATLinkPredictor, ModelConfig
+from cleangat.train import TrainConfig, train
+
+
+def test_ranks_count_only_better_candidates():
+    scores = torch.tensor([[5.0, 1.0, 2.0], [1.0, 7.0, 9.0]])
+    assert _ranks_from_scores(scores, np.random.default_rng(0)).tolist() == [1, 3]
+
+
+def test_ties_are_broken_at_random_not_optimistically():
+    """3,968 nodes share a text embedding, so exact ties are real and must not all rank first."""
+    scores = torch.tensor([[1.0, 1.0, 1.0]] * 400)
+    ranks = _ranks_from_scores(scores, np.random.default_rng(0))
+    assert set(ranks.tolist()) == {1, 2, 3}
+    assert 1.8 < ranks.mean() < 2.2
+
+
+def _setup(inputs_dir, hidden=8):
+    inputs = load_inputs(inputs_dir)
+    graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
+    model = GATLinkPredictor(ModelConfig(in_dim=inputs.feature_dim, num_relations=inputs.num_relations, hidden=hidden, heads=2, layers=2))
+    pools = RelationPools.from_train(inputs.triples["train"], inputs.num_relations)
+    known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
+    return inputs, graph, model, pools, known
+
+
+def test_metrics_are_in_range_and_consistent(inputs_dir):
+    inputs, _, model, pools, known = _setup(inputs_dir)
+    embeddings = torch.randn(inputs.num_nodes, 8)
+    metrics = ranking_metrics(model, embeddings, inputs.triples["test"], pools, known, np.random.default_rng(0), num_candidates=20)
+    assert 0 < metrics.mrr <= 1 and 0 <= metrics.hits_at_1 <= metrics.hits_at_10 <= 1
+    assert 0 <= metrics.auroc <= 1
+    assert metrics.num_triples == len(inputs.triples["test"]) and metrics.num_candidates == 20
+    assert set(metrics.per_relation_mrr) <= set(range(inputs.num_relations))
+
+
+def test_an_untrained_model_scores_near_chance(inputs_dir):
+    inputs, _, model, pools, known = _setup(inputs_dir)
+    metrics = ranking_metrics(
+        model, torch.randn(inputs.num_nodes, 8), inputs.triples["test"], pools, known, np.random.default_rng(0), num_candidates=50
+    )
+    assert 0.3 < metrics.auroc < 0.7
+
+
+def test_an_oracle_scorer_ranks_the_true_node_first(inputs_dir):
+    """Checks the ranking plumbing: a scorer that knows the held-out triples gets MRR 1."""
+    inputs, _, model, pools, known = _setup(inputs_dir)
+    test = inputs.triples["test"]
+    embeddings = torch.arange(inputs.num_nodes, dtype=torch.float32)[:, None].repeat(1, 8)
+    answers = set(zip(test.src.tolist(), test.rel.tolist(), test.dst.tolist()))
+
+    class Oracle(GATLinkPredictor):
+        def score(self, h_src, h_dst, rel):
+            triples = zip(h_src[:, 0].tolist(), rel.tolist(), h_dst[:, 0].tolist())
+            return torch.tensor([float((int(s), int(r), int(d)) in answers) for s, r, d in triples])
+
+    metrics = ranking_metrics(Oracle(model.config), embeddings, test, pools, known, np.random.default_rng(0), num_candidates=20)
+    assert metrics.mrr == 1.0 and metrics.hits_at_1 == 1.0
+
+
+def test_known_true_candidates_are_filtered_out(inputs_dir):
+    """A candidate that is a true edge elsewhere must not push the target down the ranking."""
+    inputs, _, model, pools, known = _setup(inputs_dir)
+    train = inputs.triples["train"]
+    chosen = train.take(np.arange(min(32, len(train))))
+    embeddings = torch.zeros(inputs.num_nodes, 8)
+    metrics = ranking_metrics(model, embeddings, chosen, pools, known, np.random.default_rng(0), num_candidates=30)
+    # Every score is identical, so without filtering the expected rank would be mid-pack;
+    # filtering removes the training edges that share a subject, lifting MRR above that.
+    assert metrics.mrr > 1 / 30
+
+
+def test_metrics_to_dict_is_json_serializable():
+    metrics = RankingMetrics(0.5, 0.4, 0.6, 0.9, 10, 100, {0: 0.5})
+    assert json.loads(json.dumps(metrics.to_dict()))["per_relation_mrr"] == {"0": 0.5}
+
+
+def test_evaluate_checkpoint_and_cli(inputs_dir, tmp_path, capsys):
+    output = tmp_path / "run"
+    config = TrainConfig(
+        inputs_dir=inputs_dir, output_dir=output, epochs=1, batch_size=64, hidden=8, heads=2, layers=2,
+        fanouts=[3, 2], eval_every=0, eval_triples=20, eval_candidates=10, max_block_edges=50, device="cpu",
+    )
+    train(config)
+    checkpoint = output / "checkpoint_epoch_0001.pt"
+    result = evaluate_checkpoint(inputs_dir, checkpoint, "test", torch.device("cpu"), num_candidates=10, seed=0, limit=None)
+    assert result["epoch"] == 1 and result["split"] == "test" and 0 < result["mrr"] <= 1
+
+    report = tmp_path / "test_metrics.json"
+    main([
+        "--inputs-dir", str(inputs_dir), "--checkpoint", str(checkpoint), "--split", "valid",
+        "--num-candidates", "10", "--limit", "5", "--output", str(report), "--device", "cpu",
+    ])
+    saved = json.loads(report.read_text())
+    assert saved["split"] == "valid" and saved["num_triples"] == 5
+    assert "mrr" in capsys.readouterr().out

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Copy the code and the GAT input arrays onto the ASHE PVC through the staging pod.
+# Pods can't reach GitHub or PyPI, so everything the job runs has to arrive this way.
+#
+#   oc apply -f k8s/ashe/pvc.yml
+#   oc apply -f k8s/ashe/staging-pod.yml
+#   oc wait --for=condition=Ready pod/cleangat-staging --timeout=300s
+#   k8s/ashe/stage.sh data/gat_inputs_mf1_subclass_reduced
+#   oc delete pod cleangat-staging --wait=true     # ReadWriteOnce, and the 8Gi cap
+set -euo pipefail
+
+INPUTS_DIR=${1:?usage: stage.sh <gat inputs dir>}
+POD=${POD:-cleangat-staging}
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+
+oc exec "$POD" -- mkdir -p /workspace/data/cleangat /workspace/data/inputs
+
+# COPYFILE_DISABLE stops macOS tar from adding ._* AppleDouble files.
+COPYFILE_DISABLE=1 tar --no-xattrs --exclude=__pycache__ -cf - -C "$ROOT" src |
+  oc exec -i "$POD" -- tar -xf - -C /workspace/data/cleangat
+
+# Only what the job reads: no JSON is parsed on ASHE. nodes.tsv is hashed into
+# the activation manifest, so the labeling work can tell which graph it came from.
+for file in text_embeddings.npy node_categories.npy edges.npz nodes.tsv; do
+  oc cp "$INPUTS_DIR/$file" "$POD:/workspace/data/inputs/$file"
+done
+
+oc exec "$POD" -- ls -lh /workspace/data/inputs /workspace/data/cleangat/src/cleangat

@@ -7,10 +7,25 @@ under `docs/`.
 
 ## Setup
 
+Two dependency groups, because they can't share an environment: `transformers`
+needs torch >= 2.6, and the ASHE container
+(`nvcr.io/nvidia/pyg:24.05-py3`) has torch 2.4, which PyG 2.6 is built for.
+
 ```bash
-uv sync
+uv sync          # train: torch 2.4.1 + PyG 2.6.1, the container's versions
 uv run pytest
 ```
+
+The SapBERT step runs in the other group, locally only:
+
+```bash
+uv sync --no-group train --group embed
+uv run embed-node-text --inputs-dir data/gat_inputs_mf1_subclass_reduced
+uv sync          # back to the training environment
+```
+
+`pytest` skips `tests/test_text_embeddings.py` when `transformers` is absent,
+so both environments give a green run.
 
 ## Building the graph
 
@@ -91,3 +106,153 @@ Files, all in node order:
 - **Splits** are over unordered node pairs, so every edge between two nodes
   lands in the same split. Otherwise a held-out `treats` edge could be read off
   a training `applied_to_treat` edge between the same pair.
+
+## The model
+
+`train-gat` trains a GAT link predictor; `extract-activations` writes the unit
+activations that the channel-labeling work reads.
+
+```bash
+uv run train-gat \
+    --inputs-dir data/gat_inputs_mf1_subclass_reduced \
+    --output-dir runs/residual_layernorm
+
+uv run extract-activations \
+    --inputs-dir data/gat_inputs_mf1_subclass_reduced \
+    --checkpoint runs/residual_layernorm/checkpoint_epoch_0020.pt \
+    --output-dir activations/residual_layernorm_epoch_0020
+
+uv run evaluate-gat \
+    --inputs-dir data/gat_inputs_mf1_subclass_reduced \
+    --checkpoint runs/residual_layernorm/checkpoint_epoch_0020.pt --split test
+```
+
+### Architecture
+
+3 layers x 256 channels, 4 heads x 64. Inputs are the SapBERT vectors
+concatenated with the category multi-hot (818 dims), through one linear
+projection to 256.
+
+- **Edge types are read by the layers, not just by attention.** PyG's
+  `GATv2Conv` puts an edge feature in the attention logit only. Ours adds a
+  type embedding to the message as well, so a channel can tell an inhibitor
+  neighbor from an agonist neighbor directly, rather than only through which
+  head attends to it. `affects:activity:increased` and
+  `affects:activity:decreased` are different types, and that distinction is
+  the kind of thing the labeling work is looking for.
+- **Edges are bidirectional, with the reverse direction as its own type.**
+  207 forward types, 207 reverse, and one self-loop type: 415. One-way edges
+  would mean a disease never hears from the drugs that treat it, and sharing
+  a type between the two directions would throw the direction away.
+- **Residuals and LayerNorm are flags** (`--no-residual`, `--no-layernorm`).
+  The input projection runs either way, so the two variants differ in nothing
+  else. Rerunning without them is one of the experiment's goals.
+- **ELU, not ReLU.** A channel's negative pole has to mean something to the
+  model, and ReLU would discard it before the next layer.
+- **The scorer** is an MLP over `[h_src ; h_dst ; relation embedding]`:
+  asymmetric, per relation, and over the 207 forward types only.
+
+### Units
+
+The value written per unit is `z`: the layer's output after LayerNorm when it
+is on, before the ELU. `ELU(z)` follows exactly from it, so reading before the
+nonlinearity loses nothing and keeps the negative pole readable. Layer 0 is
+the input projection, kept for attribution but not part of the 3 x 256 = 768
+units to label.
+
+Activations come from full neighborhoods, never sampled, so a unit is a
+deterministic function of the graph. The same pass produces the embeddings
+that evaluation scores. It is blocked by destination node, since the messages
+for all 13.3M message edges at once would be ~13 GB per layer.
+
+Per checkpoint, about 1.5 GB:
+
+| File | What it holds |
+|---|---|
+| `layer_{0..3}.npy` | float32 (channels, nodes), channel-major: one channel across all nodes is a single 1.3 MB contiguous read |
+| `final_embeddings.npy` | float32 (nodes, hidden), what the scorer reads |
+| `top_nodes.npz` | per unit, the most positive and most negative nodes with their values |
+| `channel_stats.npz` | per channel mean, std, min, max, quantiles, fraction positive |
+| `manifest.json` | checkpoint, epoch, model config, where the activation is read, and a SHA-256 of `nodes.tsv` |
+
+### Training
+
+Mini-batch over sampled neighborhoods: full-batch message passing would need
+~50 GB on the H100 for messages alone. 4,096 positives per batch with fanouts
+15/10/5 samples about 1.06M message edges over ~144k nodes, because the hubs
+are shared.
+
+- **Negatives** corrupt the subject or object (half each), 4 per positive,
+  with a node drawn from the training edges of the same relation in the same
+  role. That keeps node types plausible and makes a hub as common a negative
+  as it is a positive, so popularity alone can't carry the score — the
+  shortcut this experiment wants to be able to see.
+- A corruption that lands on a real edge is redrawn, up to 16 times. Some
+  relations are nearly complete between the nodes they connect (83% of draws
+  for `affects:transport:increased` hit a real edge), so about 1.6% of
+  negatives are still true after that. Those are **left out of the loss**
+  rather than trained on as a wrong label, and the count is reported as
+  `negatives_dropped_as_true`.
+- **Message edges between any scored pair are dropped from the batch's
+  subgraph**, for negatives as well as positives. Cutting only the positives
+  would leave "these two are connected" as a signal that a pair is negative.
+  Valid and test edges are never in the message graph at all.
+- **Checkpoints** every epoch, holding model, optimizer, epoch and RNG state.
+  A restart resumes from the newest one; a checkpoint whose config differs
+  from the current run is an error, not something to work around.
+
+### Evaluation
+
+Filtered MRR, Hits@1, Hits@10 and AUROC, ranking each held-out triple's
+subject and object against 1,000 candidates drawn the same way negatives are,
+with known true triples filtered out and ties broken at random. Per-relation
+MRR too, since `actively_involved_in` and `expressed_in` dominate the counts.
+
+These are **sampled** ranks: ranking against all 316,952 nodes for 369,619
+test edges is far too expensive. They compare our own runs and checkpoints
+with each other, and should not be read against published numbers that rank
+against every entity.
+
+## Running on ASHE
+
+Manifests are in `k8s/ashe/`, modeled on `protoroborotor`'s. See the vault
+note "ASHE OpenShift - access and VNN training jobs" for login and quota.
+
+```bash
+source .env
+oc login --token="$(security find-generic-password -s ashe-token -w)" --server="$ASHE_API_SERVER"
+oc project bizon
+
+oc apply -f k8s/ashe/pvc.yml
+oc apply -f k8s/ashe/staging-pod.yml
+oc wait --for=condition=Ready pod/cleangat-staging --timeout=300s
+k8s/ashe/stage.sh data/gat_inputs_mf1_subclass_reduced
+oc delete pod cleangat-staging --wait=true      # ReadWriteOnce, and the 8Gi cap
+
+oc apply -f k8s/ashe/train-job.yml
+oc logs -f job/cleangat-train
+```
+
+- The job loads `.npy` and `.npz` only. No JSON parsing, no downloads, no
+  internet. `nodes.tsv` is copied over but only hashed, for the manifest.
+- Host memory stays near 1 GB of arrays plus torch; the namespace caps all
+  pods at 8Gi together, so the staging pod has to go before the job runs.
+- `backoffLimit: 2` with per-epoch checkpoints, because a pod has died here
+  once for no traceable reason.
+- `train-job-ablation.yml` is the same run with `--no-residual
+  --no-layernorm`; `extract-job.yml` writes one checkpoint's activations.
+
+## Caveats to carry forward
+
+- 3,968 nodes share an identical text embedding (duplicate text), so they
+  differ only by category at layer 0 and will cluster in early-layer top
+  lists. Ranking ties are broken at random partly because of this.
+- 36,642 texts hit the 64-token cap; all are long descriptions.
+- `subclass_of` is 290k of the 7.4M edges after the transitive reduction.
+- 19,237 edges in the graph are genuine self-loops (a node related to
+  itself). They become typed message edges, separate from the untyped
+  self-loop every node gets.
+- 76 nodes have no training edge. They still get an embedding, from their own
+  features through the self-loop.
+- Comparing attribution graphs with the existing TracIn explanations is step
+  3 of the design and isn't started; TracIn ran on a different slice.

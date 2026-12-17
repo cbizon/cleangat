@@ -1,0 +1,53 @@
+# The same run without residuals and LayerNorm: the architecture comparison the
+# experiment is for. Everything else, seed included, is identical.
+# Expects /workspace/data/cleangat/src (code) and /workspace/data/inputs (arrays).
+#
+# backoffLimit 2 because a pod has died here for no traceable reason before;
+# training resumes from the newest checkpoint, so a retry picks up where it stopped.
+# Memory request covers the arrays (~1Gi) plus torch overhead; the namespace
+# caps all pods at 8Gi together, so delete the staging pod first.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-train-ablation
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.train
+        - --inputs-dir=/workspace/data/inputs
+        - --output-dir=/workspace/data/runs/plain
+        - --epochs=20
+        - --batch-size=4096
+        - --fanouts=15
+        - "10"
+        - "5"
+        - --checkpoint-every=1
+        - --eval-every=1
+        - --no-residual
+        - --no-layernorm
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        resources:
+          requests: {cpu: '3', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '3', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

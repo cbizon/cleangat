@@ -4,6 +4,10 @@ import numpy as np
 import pytest
 import torch
 
+# SapBERT embedding runs in the "embed" dependency group (torch >= 2.6); the
+# "train" group pins the container's torch 2.4, where transformers won't import.
+pytest.importorskip("transformers", reason="run with: uv sync --no-group train --group embed")
+
 from cleangat.text_embeddings import build_text_embeddings, embed_texts, pick_device, read_node_texts
 
 
