@@ -17,6 +17,12 @@ Edge rules:
   - BindingDB ``affects`` edges with affinity below 7.
   - ``subclass_of`` between two NCIT terms.
 
+Next, ``subclass_of`` edges implied by a longer ``subclass_of`` path are
+dropped (a transitive reduction). Ubergraph supplies mostly the closure, which
+links every class straight to each of its ancestors up to the roots. Edges
+inside a subclass cycle (e.g. HP and MP terms marked as subclasses of each
+other) are kept, since a reduction is not unique there.
+
 Then nodes with at most two distinct neighbors are removed repeatedly until
 none remain (the 3-core). Parallel edges collapse to one neighbor and a
 self-loop does not count as a neighbor.
@@ -40,8 +46,11 @@ from typing import IO
 
 import numpy as np
 import orjson
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 
 HUMAN_TAXON = "NCBITaxon:9606"
+SUBCLASS_OF = "biolink:subclass_of"
 MIN_BINDINGDB_AFFINITY = 7.0
 LOW_DEGREE_THRESHOLD = 2
 
@@ -220,6 +229,53 @@ def scan_edges(edges_path: Path, nodes: NodeScan) -> EdgeScan:
     )
 
 
+def _boolean_matrix(rows: np.ndarray, cols: np.ndarray, size: int) -> csr_matrix:
+    matrix = csr_matrix((np.ones(len(rows), dtype=np.float32), (rows, cols)), shape=(size, size))
+    matrix.sum_duplicates()
+    matrix.data[:] = 1
+    return matrix
+
+
+def transitively_implied(src: np.ndarray, dst: np.ndarray) -> tuple[np.ndarray, dict]:
+    """Mark edges u -> v that are implied by a longer path from u to v.
+
+    Strongly connected components are condensed first and edges inside one are
+    never marked. Between components, an edge is implied when the condensed
+    graph has a path of two or more steps along it. Returns the mask and
+    counts for provenance.
+    """
+    if len(src) == 0:
+        return np.zeros(0, dtype=bool), {"components_with_cycles": 0, "nodes_in_cycles": 0, "closure_squarings": 0}
+    nodes, compact = np.unique(np.concatenate([src, dst]), return_inverse=True)
+    s, d = compact[: len(src)], compact[len(src) :]
+    n_components, label = connected_components(
+        _boolean_matrix(s, d, len(nodes)), directed=True, connection="strong"
+    )
+    between = label[s] != label[d]
+    a, b = label[s][between], label[d][between]
+    implied = np.zeros(len(src), dtype=bool)
+    squarings = 0
+    if len(a):
+        step = _boolean_matrix(a, b, n_components)
+        reach = step  # reach[x, y]: a path of one or more steps leads from x to y
+        while True:
+            longer = reach + reach @ reach
+            longer.data[:] = 1
+            squarings += 1
+            if longer.nnz == reach.nnz:
+                break
+            reach = longer
+        two_or_more = step @ reach
+        implied[between] = np.asarray(two_or_more[a, b]).ravel() > 0
+    component_sizes = np.bincount(label, minlength=n_components)
+    stats = {
+        "components_with_cycles": int((component_sizes > 1).sum()),
+        "nodes_in_cycles": int(component_sizes[component_sizes > 1].sum()),
+        "closure_squarings": squarings,
+    }
+    return implied, stats
+
+
 def prune_low_degree(
     src: np.ndarray, dst: np.ndarray, n_nodes: int, threshold: int = LOW_DEGREE_THRESHOLD
 ) -> tuple[np.ndarray, int]:
@@ -286,8 +342,20 @@ def build_graph(input_dir: Path, output_dir: Path, threshold: int = LOW_DEGREE_T
     print(f"Edges: {edges.total_edges:,}; after rules: {len(edges.src):,}", flush=True)
 
     start = time.monotonic()
-    alive, rounds = prune_low_degree(edges.src, edges.dst, len(nodes.index), threshold)
-    kept = alive[edges.src] & alive[edges.dst]
+    is_subclass = np.zeros(len(edges.src), dtype=bool)
+    if SUBCLASS_OF in edges.predicates:
+        is_subclass = edges.predicate_code == edges.predicates.index(SUBCLASS_OF)
+    redundant = np.zeros(len(edges.src), dtype=bool)
+    implied, reduction_stats = transitively_implied(edges.src[is_subclass], edges.dst[is_subclass])
+    redundant[is_subclass] = implied
+    timings["subclass_reduction"] = time.monotonic() - start
+    print(f"Subclass reduction: {int(redundant.sum()):,} of {int(is_subclass.sum()):,} subclass_of edges implied", flush=True)
+
+    start = time.monotonic()
+    # An implied edge u -> v has another path from u to v, so no node loses its last edge here.
+    reduced = ~redundant
+    alive, rounds = prune_low_degree(edges.src[reduced], edges.dst[reduced], len(nodes.index), threshold)
+    kept = reduced & alive[edges.src] & alive[edges.dst]
     timings["prune"] = time.monotonic() - start
     print(f"Pruning: {rounds} rounds; {int(alive.sum()):,} nodes and {int(kept.sum()):,} edges remain", flush=True)
 
@@ -303,7 +371,7 @@ def build_graph(input_dir: Path, output_dir: Path, threshold: int = LOW_DEGREE_T
     nodes_with_edges[edges.dst] = True
     predicate_counts = np.bincount(edges.predicate_code[kept], minlength=len(edges.predicates))
     provenance = {
-        "filter": "multi_filter_1 (reimplemented)",
+        "filter": "multi_filter_1 (reimplemented) + subclass_of transitive reduction",
         "input_dir": str(input_dir),
         "input_graph": _graph_metadata(input_dir),
         "parameters": {
@@ -318,9 +386,12 @@ def build_graph(input_dir: Path, output_dir: Path, threshold: int = LOW_DEGREE_T
         "edges_dropped_by_rule": dict(edges.drop_counts.most_common()),
         "edges_after_rules": len(edges.src),
         "nodes_after_rules": int(nodes_with_edges.sum()),
+        "subclass_edges_after_rules": int(is_subclass.sum()),
+        "subclass_edges_removed_as_implied": int(redundant.sum()),
+        "subclass_reduction": reduction_stats,
         "prune_rounds": rounds,
         "nodes_removed_by_pruning": int(nodes_with_edges.sum() - alive.sum()),
-        "edges_removed_by_pruning": int(len(edges.src) - kept.sum()),
+        "edges_removed_by_pruning": int(reduced.sum() - kept.sum()),
         "output_nodes": node_count,
         "output_edges": edge_count,
         "predicate_counts": {

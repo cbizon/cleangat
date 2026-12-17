@@ -12,6 +12,7 @@ from cleangat.robokop_filter import (
     node_exclusion_reason,
     prune_low_degree,
     read_lines,
+    transitively_implied,
 )
 
 HUMAN = "NCBITaxon:9606"
@@ -190,6 +191,69 @@ def test_node_with_three_neighbors_survives():
     assert alive.all()
 
 
+# --- subclass reduction -------------------------------------------------------
+
+
+def implied(pairs):
+    src = np.array([p[0] for p in pairs], dtype=np.int64)
+    dst = np.array([p[1] for p in pairs], dtype=np.int64)
+    mask, stats = transitively_implied(src, dst)
+    return mask.tolist(), stats
+
+
+def test_closure_edge_is_implied():
+    mask, _ = implied([(0, 1), (1, 2), (0, 2)])
+    assert mask == [False, False, True]
+
+
+def test_long_path_implies_edge_without_intermediate_shortcuts():
+    # 0 -> 1 -> 2 -> 3 -> 4 with only the skip 0 -> 4.
+    mask, _ = implied([(0, 1), (1, 2), (2, 3), (3, 4), (0, 4)])
+    assert mask == [False] * 4 + [True]
+
+
+def test_diamond_keeps_both_branches():
+    mask, _ = implied([(0, 1), (0, 2), (1, 3), (2, 3), (0, 3)])
+    assert mask == [False, False, False, False, True]
+
+
+def test_full_closure_reduces_to_chain():
+    chain = [(i, j) for i in range(6) for j in range(i + 1, 6)]
+    mask, _ = implied(chain)
+    kept = [pair for pair, drop in zip(chain, mask) if not drop]
+    assert kept == [(i, i + 1) for i in range(5)]
+
+
+def test_sparse_node_ids():
+    mask, _ = implied([(100, 5_000_000), (5_000_000, 7), (100, 7)])
+    assert mask == [False, False, True]
+
+
+def test_cycle_edges_are_kept_and_shared_parent_is_not_implied():
+    # 0 and 1 are subclasses of each other (like an HP/MP pair); both point to 2.
+    mask, stats = implied([(0, 1), (1, 0), (0, 2), (1, 2)])
+    assert mask == [False] * 4
+    assert stats["components_with_cycles"] == 1
+    assert stats["nodes_in_cycles"] == 2
+
+
+def test_path_through_a_cycle_implies_edge():
+    # 0 -> {1 <-> 2} -> 3, plus the skip 0 -> 3.
+    mask, _ = implied([(0, 1), (1, 2), (2, 1), (2, 3), (0, 3)])
+    assert mask == [False, False, False, False, True]
+
+
+def test_pure_cycle_and_self_loop_are_kept():
+    mask, _ = implied([(0, 1), (1, 0), (2, 2)])
+    assert mask == [False, False, False]
+
+
+def test_no_edges():
+    mask, stats = implied([])
+    assert mask == []
+    assert stats["closure_squarings"] == 0
+
+
 # --- end to end ---------------------------------------------------------------
 
 
@@ -215,6 +279,10 @@ def kgx_dir(tmp_path):
         edge("CHEBI:3", "CHEBI:2", agent_type="text_mining_agent"),
         edge("CHEBI:3", "NCBIGene:1", agent_type="text_mining_agent"),
         edge("CHEBI:4", "CHEBI:1"),
+        # A subclass chain with its closure edge, which the reduction drops.
+        edge("CHEBI:1", "CHEBI:2", predicate="biolink:subclass_of"),
+        edge("CHEBI:2", "NCBIGene:1", predicate="biolink:subclass_of"),
+        edge("CHEBI:1", "NCBIGene:1", predicate="biolink:subclass_of"),
     ]
     write_jsonl_gz(tmp_path / "nodes.jsonl.gz", nodes)
     write_jsonl_gz(tmp_path / "edges.jsonl.gz", edges)
@@ -229,7 +297,7 @@ def test_build_graph(kgx_dir, tmp_path):
     node_ids = [n["id"] for n in read_jsonl_gz(out / "nodes.jsonl.gz")]
     assert node_ids == ["NCBIGene:1", "NCBIGene:2", "CHEBI:1", "CHEBI:2"]
     out_edges = read_jsonl_gz(out / "edges.jsonl.gz")
-    assert len(out_edges) == 7
+    assert len(out_edges) == 9
     assert {(e["subject"], e["object"]) for e in out_edges} >= {("CHEBI:1", "CHEBI:1")}
 
     assert provenance["input_graph"] == {"name": "ROBOKOP Baseline", "version": "1.0.5"}
@@ -245,13 +313,20 @@ def test_build_graph(kgx_dir, tmp_path):
         "node:organism_taxon": 1,
         "node:no_taxon_gene_protein": 1,
     }
-    assert provenance["edges_after_rules"] == 8
+    assert provenance["edges_after_rules"] == 11
     assert provenance["nodes_after_rules"] == 5
+    assert provenance["subclass_edges_after_rules"] == 3
+    assert provenance["subclass_edges_removed_as_implied"] == 1
+    assert ("CHEBI:1", "NCBIGene:1") not in {(e["subject"], e["object"]) for e in out_edges}
     assert provenance["nodes_removed_by_pruning"] == 1
     assert provenance["edges_removed_by_pruning"] == 1
     assert provenance["output_nodes"] == 4
-    assert provenance["output_edges"] == 7
-    assert provenance["predicate_counts"] == {"biolink:related_to": 6, "biolink:interacts_with": 1}
+    assert provenance["output_edges"] == 9
+    assert provenance["predicate_counts"] == {
+        "biolink:related_to": 6,
+        "biolink:subclass_of": 2,
+        "biolink:interacts_with": 1,
+    }
     assert json.loads((out / "provenance.json").read_text()) == provenance
 
 
@@ -297,4 +372,4 @@ def test_read_lines_plain_file(tmp_path):
 
 def test_cli(kgx_dir, tmp_path, capsys):
     main(["--input-dir", str(kgx_dir), "--output-dir", str(tmp_path / "out")])
-    assert "Wrote 4 nodes and 7 edges" in capsys.readouterr().out
+    assert "Wrote 4 nodes and 9 edges" in capsys.readouterr().out
