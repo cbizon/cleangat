@@ -219,9 +219,7 @@ Manifests are in `k8s/ashe/`, modeled on `protoroborotor`'s. See the vault
 note "ASHE OpenShift - access and VNN training jobs" for login and quota.
 
 ```bash
-source .env
-oc login --token="$(security find-generic-password -s ashe-token -w)" --server="$ASHE_API_SERVER"
-oc project bizon
+k8s/ashe/login.sh          # no-op when the session is still good
 
 oc apply -f k8s/ashe/pvc.yml
 oc apply -f k8s/ashe/staging-pod.yml
@@ -241,6 +239,23 @@ oc logs -f job/cleangat-train
   once for no traceable reason.
 - `train-job-ablation.yml` is the same run with `--no-residual
   --no-layernorm`; `extract-job.yml` writes one checkpoint's activations.
+  `smoke-job.yml` runs 20 batches and one evaluation pass, which is enough to
+  test Kueue admission, H100 scheduling, the PVC paths, CUDA, and the
+  full-neighborhood forward pass.
+
+ASHE tokens expire, and the login goes through CILogon and UNC SSO, so the
+browser step can't be scripted away. `login.sh` does the rest: it checks
+whether the session is still valid, and if it isn't, runs `oc login --web`,
+which opens the OAuth flow directly and writes the token to `~/.kube/config`.
+No console navigation, no copy-paste, and the token never passes through the
+clipboard or a shell argument. Read it back with `oc whoami -t` when something
+needs it raw; treat `~/.kube/config` as a secret either way.
+
+For genuinely unattended runs (a cron job, CI), the alternative is a
+ServiceAccount token, which doesn't expire with your SSO session. That needs
+rights to create a ServiceAccount and RoleBinding in the namespace, and it
+leaves a standing credential on a cluster built for sensitive data, so ask
+ACIS before setting one up.
 
 ## Caveats to carry forward
 
