@@ -31,7 +31,8 @@ spec:
         - --output-dir=/workspace/data/runs/plain
         - --epochs=20
         - --batch-size=4096
-        - --fanouts=15
+        - --fanouts
+        - "15"
         - "10"
         - "5"
         - --checkpoint-every=1

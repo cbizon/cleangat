@@ -1,0 +1,99 @@
+"""The ASHE manifests have to agree with the CLIs they invoke.
+
+A job whose arguments don't parse fails seven seconds in, after a pull, a
+volume attach and a Kueue admission, and `oc create --dry-run=server` accepts
+it regardless. `--fanouts=15` followed by two more list items cost one such
+round trip: argparse takes only the value after the `=` and treats the rest as
+stray positionals.
+"""
+
+import argparse
+from pathlib import Path
+
+import pytest
+import yaml
+
+from cleangat import train
+
+MANIFEST_DIR = Path(__file__).resolve().parent.parent / "k8s" / "ashe"
+
+
+def job_manifests():
+    for path in sorted(MANIFEST_DIR.glob("*.yml")):
+        document = yaml.safe_load(path.read_text())
+        if document["kind"] == "Job":
+            yield path.name, document
+
+
+def command_parts(document):
+    command = document["spec"]["template"]["spec"]["containers"][0]["command"]
+    assert command[:3] == ["python", "-u", "-m"], command[:3]
+    return command[3], command[4:]
+
+
+@pytest.mark.parametrize("name,document", list(job_manifests()), ids=lambda value: value if isinstance(value, str) else "")
+def test_job_arguments_parse(name, document):
+    module, argv = command_parts(document)
+    if module == "cleangat.train":
+        parser = argparse.ArgumentParser()
+        train.add_arguments(parser)
+        args = parser.parse_args(argv)
+        assert len(args.fanouts) == args.layers, f"{name}: {args.layers} layers but fanouts {args.fanouts}"
+        assert args.inputs_dir.is_absolute() and args.output_dir.is_absolute()
+    elif module == "cleangat.extract":
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--inputs-dir", type=Path, required=True)
+        parser.add_argument("--checkpoint", type=Path, required=True)
+        parser.add_argument("--output-dir", type=Path, required=True)
+        parser.add_argument("--top-k", type=int)
+        parser.add_argument("--max-block-edges", type=int)
+        parser.add_argument("--device")
+        args = parser.parse_args(argv)
+        assert args.checkpoint.name.startswith("checkpoint_epoch_")
+    else:
+        pytest.fail(f"{name} runs {module}, which this test doesn't know how to check")
+
+
+@pytest.mark.parametrize("name,document", list(job_manifests()), ids=lambda value: value if isinstance(value, str) else "")
+def test_jobs_meet_the_ashe_requirements(name, document):
+    assert document["spec"]["suspend"] is True, f"{name}: Kueue needs the job to start suspended"
+    assert document["metadata"]["labels"]["kueue.x-k8s.io/queue-name"] == "h100-userqueue"
+    container = document["spec"]["template"]["spec"]["containers"][0]
+    requests, limits = container["resources"]["requests"], container["resources"]["limits"]
+    assert requests["nvidia.com/gpu"] == 1 and limits["nvidia.com/gpu"] == 1
+    # Pods run as an arbitrary UID, so nothing may try to write to /.
+    assert {"name": "HOME", "value": "/tmp"} in container["env"]
+    # The namespace caps memory at 8Gi and ephemeral storage at 2Gi requested, 4Gi limit.
+    assert _gibibytes(requests["memory"]) <= 8 and _gibibytes(limits["memory"]) <= 8
+    assert _gibibytes(requests["ephemeral-storage"]) <= 2 and _gibibytes(limits["ephemeral-storage"]) <= 4
+    assert int(requests["cpu"]) <= 4
+
+
+def _gibibytes(value: str) -> float:
+    for suffix, scale in (("Gi", 1), ("Mi", 1 / 1024)):
+        if value.endswith(suffix):
+            return float(value[: -len(suffix)]) * scale
+    raise ValueError(f"Unhandled quantity {value}")
+
+
+def test_the_output_directories_are_distinct():
+    """Resuming is keyed on the output directory, and a config mismatch there is an error."""
+    outputs = []
+    for _, document in job_manifests():
+        module, argv = command_parts(document)
+        if module == "cleangat.train":
+            outputs.extend(a.split("=", 1)[1] for a in argv if a.startswith("--output-dir="))
+    assert len(outputs) == len(set(outputs)), f"two training jobs share an output directory: {outputs}"
+
+
+def test_the_ablation_turns_off_both_flags():
+    document = dict(job_manifests())["train-job-ablation.yml"]
+    _, argv = command_parts(document)
+    assert "--no-residual" in argv and "--no-layernorm" in argv
+
+
+def test_the_staging_pod_requests_no_gpu():
+    document = yaml.safe_load((MANIFEST_DIR / "staging-pod.yml").read_text())
+    container = document["spec"]["containers"][0]
+    assert "nvidia.com/gpu" not in container["resources"]["requests"]
+    assert {"name": "HOME", "value": "/tmp"} in container["env"]
