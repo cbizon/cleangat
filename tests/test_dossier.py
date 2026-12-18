@@ -239,3 +239,15 @@ def test_precision_at_top_breaks_ties_fairly(inputs_dir, activations):
     assert out["tied_at_cut"] == 12
     # ordering ties by index would put the strongest last and score 0; a fair draw does not
     assert out["precision_at_top"] > 0.0
+
+
+def test_check_warns_about_a_rule_that_names_nothing(inputs_dir, activations):
+    """A rule matching no node reported a precision, which reads like a result."""
+    ctx = load_context(inputs_dir, activations, None)
+    # no node is both a Gene and a Disease, so this rule matches nothing
+    label = {"positive": {"text": "nothing", "rule": {"and": [{"type": "Gene"}, {"type": "Disease"}]}}}
+    result = check(ctx, 1, 0, label)
+    assert any("names no node" in w for w in result["sign_warnings"])
+    assert "WARNING" in dossier.brief(result)
+    real = {"positive": {"text": "genes", "rule": {"type": "Gene"}}}
+    assert not any("names no node" in w for w in check(ctx, 1, 0, real)["sign_warnings"])

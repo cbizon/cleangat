@@ -242,8 +242,13 @@ A pole's terms must together make **one** claim a biologist would recognise.
 If your terms are really unrelated things, do not join them with "plus" in
 the text: mark that pole `mixed`, say what each term picks out, and say in
 `evidence` that they are unrelated. A high fit built from unrelated terms is
-not an explanation. Check each term's carried R² too: a term carrying under
-about 0.01 is decoration, so drop it and say so.
+not an explanation. Prune terms on precision, not on carried R². Three labellers found
+that dropping every term under 0.01 R² would have cost them real precision,
+because node type already supplies much of what such a term carries while
+the term still picks the right nodes. A term that adds little R² and has
+good precision is worth keeping; one with high R² and precision at the base
+rate is a mass shift, not a detector, so say that in the text if you keep
+it.
 
 **verdict**, for the unit as a whole, and **pole_verdicts** for each pole
 (`null` for a pole you did not label), from the same list:

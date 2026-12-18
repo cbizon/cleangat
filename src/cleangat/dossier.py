@@ -364,6 +364,12 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
         flags = np.any([evaluate(t, ctx.facts) != 0 for t in terms(label[pole])], axis=0)
         weights = [prediction.coefficients[f"{pole}[{i}]"] for i in range(len(terms(label[pole])))]
         # the commonest mistake by far: a term written for one pole that fits pulling the other way
+        for i, term in enumerate(terms(label[pole])):
+            if not (evaluate(term, ctx.facts) != 0)[fit].any():
+                out["sign_warnings"].append(
+                    f"{pole} term[{i}] names no node at all: check the edge name and direction "
+                    "against `label-tool vocab`, and the dossier's neighbour lines, which can "
+                    "describe a pattern this rule language spells differently")
         for i, weight in enumerate(weights):
             if weight * sign < 0:
                 out["sign_warnings"].append(
