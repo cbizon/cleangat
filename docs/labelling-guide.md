@@ -88,6 +88,15 @@ random, however well it fits. Recall is easy to get: any rule covering a
 large block of near-identical nodes will have high recall and a high R².
 A rule that names 40,000 nodes to catch 200 has not explained the unit.
 
+**Two caveats on the other numbers.** "Touches N% of the top 200" counts
+nodes where a rule is nonzero and ignores the sign of its fitted
+coefficient, so a rule that works by absence reads low although it is doing
+its job, and a `degree` or `depth` term is nonzero everywhere and reads
+100%. And a term's carried R² understates near-collinear terms badly: one
+label added +0.103 while no single term carried more than +0.009. Where a
+pole has more than one term, `check` also reports each term's own precision
+and recall, so a sharp term is not hidden by a broad one beside it.
+
 **Read the "gets right / gets wrong" line.** It names what the nodes your rule
 gets right have in common that the ones it gets wrong do not. If a word is in
 nearly all the hits and few of the misses, your rule is really about that
@@ -109,8 +118,13 @@ Three more commands, same arguments as `check` minus `--label`:
 - `label-tool suggest --unit L:C [--label FILE]` ranks single terms by the
   R² they would add to node type (or to your label), on the fitting half:
   neighbour counts overall and within the unit's commonest types, source
-  prefixes, degree and depth. It is a screen, not a label. Use a suggested
-  term only if you can say in the text what it means, and prefer one rule a
+  prefixes, degree and depth. Each line also gives the pole the term points
+  to, how many nodes it names, and its precision and recall, because the
+  ranking is by R² alone and R² favours a graded count over a large
+  redundant series. **Read the precision column before taking a term**: a
+  term naming 8,000 nodes at 18% is a worse account than one naming 5,000 at
+  27%, whatever their R². It is a screen, not a label. Use a suggested term
+  only if you can say in the text what it means, and prefer one rule a
   biologist would recognise over three that each add a little.
 - `label-tool lookup TEXT` finds nodes by id or by text in their name, to
   get an id for `descendant_of` or check that one exists.

@@ -382,6 +382,26 @@ def _name_tokens(name: str) -> set[str]:
     return {w for w in TOKEN.split(name.lower()) if len(w) >= 4}
 
 
+def strongest_mask(ctx: Context, z: np.ndarray, sign: int, quantile: float = HIGH_QUANTILE) -> tuple[np.ndarray, float]:
+    """The fitting nodes in the top ``quantile`` on one side, and the realized share they are."""
+    fit_nodes = np.flatnonzero(ctx.fit)
+    cut = max(1, int(len(fit_nodes) * quantile))
+    high = np.zeros(len(z), bool)
+    high[fit_nodes[np.argsort(-sign * z[fit_nodes])[:cut]]] = True
+    return high, cut / len(fit_nodes)
+
+
+def selection_accuracy(ctx: Context, high: np.ndarray, flagged: np.ndarray) -> dict:
+    """Precision and recall of a boolean selection of nodes against ``high``."""
+    flagged = flagged & ctx.fit
+    n = int(flagged.sum())
+    return {
+        "names": n,
+        "precision": float(high[flagged].mean()) if n else 0.0,
+        "recall": float(flagged[high & ctx.fit].mean()),
+    }
+
+
 def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: float = HIGH_QUANTILE) -> dict:
     """Precision and recall of a pole's rule against the unit's strongest nodes.
 
@@ -397,11 +417,9 @@ def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: 
     the rule says.
     """
     fit = ctx.fit
-    fit_nodes = np.flatnonzero(fit)
-    cut = max(1, int(len(fit_nodes) * quantile))
-    high = np.zeros(len(z), bool)
-    high[fit_nodes[np.argsort(-sign * z[fit_nodes])[:cut]]] = True
-    flagged = (np.any([evaluate(t, ctx.facts) != 0 for t in terms(pole)], axis=0)) & fit
+    high, base = strongest_mask(ctx, z, sign, quantile)
+    parts = [evaluate(t, ctx.facts) != 0 for t in terms(pole)]
+    flagged = np.any(parts, axis=0) & fit
     n = int(flagged.sum())
     hits, misses = flagged & high, flagged & ~high
     names = ctx.facts.nodes.names
@@ -422,7 +440,9 @@ def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: 
         "nodes_the_rule_touches": n,
         "precision": float(high[flagged].mean()) if n else 0.0,
         "recall": float(flagged[high & fit].mean()),
-        "base_rate": cut / len(fit_nodes),  # the realized share called strongest, which precision is read against
+        "base_rate": base,  # the realized share called strongest, which precision is read against
+        # per term as well: a sharp term's precision is otherwise hidden by a broad one it sits beside
+        "per_term": [selection_accuracy(ctx, high, part) for part in parts] if len(parts) > 1 else [],
         "hits_share": shared[:3],
     }
 
@@ -471,10 +491,28 @@ def suggest(ctx: Context, z: np.ndarray, label: dict | None = None, top: int = 1
     rf = residual[fit]
     rss = float(rf @ rf)
 
-    def gain(x: np.ndarray) -> float:
+    high_pos, _ = strongest_mask(ctx, z, +1)
+    high_neg, _ = strongest_mask(ctx, z, -1)
+
+    def gain(x: np.ndarray) -> tuple[float, int]:
+        """R^2 the term would add, and which pole it points to."""
         xf = x[fit] - x[fit].mean()
         sxx = float(xf @ xf)
-        return 0.0 if sxx <= 1e-12 else float((xf @ rf) ** 2 / sxx) / total
+        if sxx <= 1e-12:
+            return 0.0, 1
+        cov = float(xf @ rf)
+        return cov ** 2 / sxx / total, (1 if cov >= 0 else -1)
+
+    def scored(expr, x: np.ndarray) -> dict:
+        """A candidate with both numbers: the R^2 it adds and how precisely it names the pole it points to.
+
+        Ranking on R^2 alone promotes a graded count over a large redundant
+        series, which fits well and names almost nothing: precision is what
+        separates those from a real selector.
+        """
+        added, sign = gain(x)
+        accuracy = selection_accuracy(ctx, high_pos if sign > 0 else high_neg, x != 0)
+        return {"term": expr, "added_r2": added, "pole": "positive" if sign > 0 else "negative", **accuracy}
 
     found = []
     nodes = ctx.facts.nodes
@@ -493,15 +531,15 @@ def suggest(ctx: Context, z: np.ndarray, label: dict | None = None, top: int = 1
             count = {"log1p": {"count": ctx.facts.describe_column(int(column))}}
             expr = count if t is None else {"mul": [{"type": nodes.type_names[t]}, count]}
             values = np.asarray(rows_all[:, column].todense()).ravel() * mask
-            found.append({"term": expr, "added_r2": gain(values)})
+            found.append(scored(expr, values))
         if t is not None:
             for name, values in (("degree", np.log1p(ctx.facts.degree)), ("depth", ctx.facts.hierarchy.depth.astype(np.float64))):
                 inner = {"log1p": {"degree": {}}} if name == "degree" else {"depth": {}}
-                found.append({"term": {"mul": [{"type": nodes.type_names[t]}, inner]}, "added_r2": gain(values * mask)})
+                found.append(scored({"mul": [{"type": nodes.type_names[t]}, inner]}, values * mask))
     prefixes, counts = np.unique(nodes.prefixes[fit], return_counts=True)
     for prefix, n in zip(prefixes, counts):
         if n >= 50:
-            found.append({"term": {"prefix": str(prefix)}, "added_r2": gain((nodes.prefixes == prefix).astype(np.float64))})
+            found.append(scored({"prefix": str(prefix)}, (nodes.prefixes == prefix).astype(np.float64)))
     found.sort(key=lambda f: -f["added_r2"])
     seen, out = set(), []
     for f in found:
@@ -602,6 +640,8 @@ def brief(result: dict) -> str:
         lines.append(f"{pole}: names {stats['nodes_the_rule_touches']} nodes; "
                      f"precision {stats['precision']:.1%} against a {stats['base_rate']:.0%} base rate, "
                      f"recall {stats['recall']:.1%}; touches {stats['share_of_top_200_the_rule_touches']:.0%} of the top 200")
+        for i, t in enumerate(stats["per_term"]):
+            lines.append(f"  term[{i}] alone: names {t['names']}, precision {t['precision']:.1%}, recall {t['recall']:.1%}")
         for w in stats["hits_share"]:
             lines.append(f"  '{w['word']}' is in {w['in_hits']:.0%} of the nodes it gets right "
                          f"and {w['in_misses']:.0%} of the ones it gets wrong")
@@ -664,7 +704,8 @@ def main(argv: list[str] | None = None) -> None:
         layer, channel = (int(x) for x in args.unit.split(":"))
         base = json.loads(args.label.read_text()) if args.label else None
         for row in suggest(ctx, ctx.z(layer, channel), base):
-            print(f"{row['added_r2']:+.3f}  {json.dumps(row['term'])}")
+            print(f"R2 {row['added_r2']:+.3f}  {row['pole']:8s} precision {row['precision']:5.1%} "
+                  f"recall {row['recall']:5.1%}  names {row['names']:6d}  {json.dumps(row['term'])}")
         return
     if args.command == "check":
         layer, channel = (int(x) for x in args.unit.split(":"))

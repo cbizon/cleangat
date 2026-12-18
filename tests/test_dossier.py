@@ -114,6 +114,9 @@ def test_term_contributions_and_suggest(inputs_dir, activations):
     rows = dossier.suggest(ctx, z, top=5)
     assert 0 < len(rows) <= 5 and rows == sorted(rows, key=lambda r: -r["added_r2"])
     assert all(r["added_r2"] >= 0 for r in rows)
+    # every candidate says which pole it points to and how precisely it names it
+    assert all(r["pole"] in ("positive", "negative") for r in rows)
+    assert all(0.0 <= r["precision"] <= 1.0 and 0.0 <= r["recall"] <= 1.0 and r["names"] >= 0 for r in rows)
     # a suggested term, added as a label, adds about what was promised
     best = rows[0]
     got = check(ctx, 2, 3, {"positive": {"text": "t", "rule": best["term"]}})["added_by_label"]
