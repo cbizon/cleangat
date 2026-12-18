@@ -27,9 +27,10 @@ git -C "$ROOT" diff --quiet || COMMIT="$COMMIT-dirty"
 echo "$COMMIT" | oc exec -i "$POD" -- sh -c 'cat > /workspace/data/cleangat/COMMIT'
 echo "staged code at $COMMIT"
 
-# Only what the job reads: no JSON is parsed on ASHE. nodes.tsv is hashed into
-# the activation manifest, so the labeling work can tell which graph it came from.
-for file in text_embeddings.npy node_categories.npy edges.npz nodes.tsv; do
+# Only what the jobs read. nodes.tsv is hashed into the activation manifest, so
+# the labeling work can tell which graph it came from; it, categories.json and
+# edge_types.json also hold the names that label rules refer to, for scoring.
+for file in text_embeddings.npy node_categories.npy edges.npz nodes.tsv categories.json edge_types.json; do
   oc cp "$INPUTS_DIR/$file" "$POD:/workspace/data/inputs/$file"
 done
 

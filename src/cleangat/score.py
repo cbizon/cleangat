@@ -24,6 +24,7 @@ Two tests per label, each against node type, which labels get for free:
 import argparse
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -54,41 +55,53 @@ def type_values(facts: GraphFacts, z: np.ndarray, fit: np.ndarray) -> np.ndarray
     return design @ coef
 
 
-def held_out_scores(labels: list[dict], facts: GraphFacts, activations_dir: Path, fit: np.ndarray) -> tuple[list[dict], dict]:
-    """Held-out R^2 for each label, and the label and type predictions for the replacement test."""
-    records, predictions = [], {}
+def held_out_scores(
+    labels: list[dict], facts: GraphFacts, activations_dir: Path, fit: np.ndarray,
+    sink: Callable[[int, int, str, np.ndarray], None] | None = None,
+) -> list[dict]:
+    """Held-out R^2 for each label.
+
+    ``sink(layer, channel, mode, values)`` receives the label's prediction
+    (mode ``label``) and the per-type fit (mode ``type``) for each unit, so a
+    caller can write them straight into replacement matrices. Holding them
+    all would take ~5 MB a unit, too much for 768 units in an ASHE pod.
+    """
+    records = []
     for label in labels:
         layer, channel = label["layer"], label["channel"]
         z = np.asarray(np.load(activations_dir / f"layer_{layer}.npy", mmap_mode="r")[channel], dtype=np.float64)
         p = predict(label, facts, z, fit)
-        predictions[(layer, channel)] = {"label": p.values, "type": type_values(facts, z, fit)}
+        if sink is not None:
+            sink(layer, channel, "label", p.values)
+            sink(layer, channel, "type", type_values(facts, z, fit))
         records.append({
             "layer": layer, "channel": channel,
             "verdict": label.get("verdict"), "pole_verdicts": label.get("pole_verdicts"), "confidence": label.get("confidence"),
             "held_out_r2": p.held_out_r2, "type_only_r2": p.type_only_r2, "added_r2": p.held_out_r2 - p.type_only_r2,
             "held_out_correlation": p.held_out_correlation, "coefficients": p.coefficients,
         })
-    return records, predictions
+    return records
 
 
-def replacement_matrices(harness: Harness, predictions: dict, mean: dict) -> dict[str, dict[int, torch.Tensor]]:
-    """(nodes, channels) per layer and mode; unlabelled channels keep their own values."""
+def replacement_matrices(harness: Harness, mean: dict) -> tuple[dict[str, dict[int, torch.Tensor]], Callable]:
+    """(nodes, channels) per layer and mode, starting as the unit's own values, and a sink that fills them."""
     out: dict[str, dict[int, torch.Tensor]] = {"mean": mean, "type": {}, "label": {}}
     for layer in range(1, harness.states.num_layers + 1):
         for mode in ("type", "label"):
-            matrix = harness.states.z[layer].clone()
-            for (lay, channel), values in predictions.items():
-                if lay == layer:
-                    matrix[:, channel] = torch.as_tensor(values[mode], dtype=matrix.dtype, device=matrix.device)
-            out[mode][layer] = matrix
-    return out
+            out[mode][layer] = harness.states.z[layer].clone()
+
+    def sink(layer: int, channel: int, mode: str, values: np.ndarray) -> None:
+        matrix = out[mode][layer]
+        matrix[:, channel] = torch.as_tensor(values, dtype=matrix.dtype, device=matrix.device)
+
+    return out, sink
 
 
-def layer_together(harness: Harness, predictions: dict, matrices: dict) -> dict[str, dict]:
+def layer_together(harness: Harness, units: list[tuple[int, int]], matrices: dict) -> dict[str, dict]:
     """Each layer's labelled units replaced at once in every mode, the rest untouched."""
     out = {}
     for layer in range(1, harness.states.num_layers + 1):
-        channels = sorted(c for lay, c in predictions if lay == layer)
+        channels = sorted(c for lay, c in units if lay == layer)
         if not channels:
             continue
         index = torch.as_tensor(channels, device=harness.device)
@@ -102,10 +115,7 @@ def layer_together(harness: Harness, predictions: dict, matrices: dict) -> dict[
     return out
 
 
-def main(argv: list[str] | None = None) -> None:
-    from cleangat.train import pick_device
-
-    parser = argparse.ArgumentParser(description="Score labels by held-out fit and by replacing their units")
+def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--inputs-dir", type=Path, default=Path("data/gat_inputs_mf1_subclass_reduced"))
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--activations-dir", type=Path, required=True)
@@ -114,6 +124,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--no-replacement", action="store_true", help="held-out fit only")
+
+
+def main(argv: list[str] | None = None) -> None:
+    from cleangat.train import pick_device
+
+    parser = argparse.ArgumentParser(description="Score labels by held-out fit and by replacing their units")
+    add_arguments(parser)
     args = parser.parse_args(argv)
 
     started = time.time()
@@ -122,24 +139,27 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"No labels in {args.labels_dir}")
     facts = build_graph_facts(args.inputs_dir)
     fit = fit_mask(facts.nodes.num_nodes, args.seed)
-    records, predictions = held_out_scores(labels, facts, args.activations_dir, fit)
-    print(f"held-out fit for {len(records)} labels ({time.time() - started:.0f}s)", flush=True)
-    out = {"checkpoint": str(args.checkpoint), "seed": args.seed, "units": records}
-
-    if not args.no_replacement:
+    out = {"checkpoint": str(args.checkpoint), "seed": args.seed}
+    if args.no_replacement:
+        out["units"] = held_out_scores(labels, facts, args.activations_dir, fit)
+    else:
         device = pick_device(args.device)
         harness, baselines, info = build_harness(
             load_inputs(args.inputs_dir), args.checkpoint, device, args.seed, DEFAULT_LOSS_TRIPLES, DEFAULT_RANK_TRIPLES, 2_000_000
         )
         out["reference"] = {k: info["reference"][k] for k in ("loss", "mrr")}
-        matrices = replacement_matrices(harness, predictions, baselines["mean"])
-        by_unit = {(r["layer"], r["channel"]): r for r in records}
-        for i, record in enumerate(unit_sweep(harness, list(predictions), matrices)):
+        matrices, sink = replacement_matrices(harness, baselines["mean"])
+        out["units"] = held_out_scores(labels, facts, args.activations_dir, fit, sink)
+        print(f"held-out fit for {len(labels)} labels ({time.time() - started:.0f}s)", flush=True)
+        units = [(r["layer"], r["channel"]) for r in out["units"]]
+        by_unit = {(r["layer"], r["channel"]): r for r in out["units"]}
+        for i, record in enumerate(unit_sweep(harness, units, matrices)):
             by_unit[(record["layer"], record["channel"])]["replacement"] = {
                 mode: {k: v for k, v in values.items() if k != "per_relation_mrr"} for mode, values in record["modes"].items()
             }
-            print(f"{i + 1}/{len(predictions)} units replaced ({time.time() - started:.0f}s)", flush=True)
-        out["layers_together"] = layer_together(harness, predictions, matrices)
+            if i % 16 == 0:
+                print(f"{i + 1}/{len(units)} units replaced ({time.time() - started:.0f}s)", flush=True)
+        out["layers_together"] = layer_together(harness, units, matrices)
     args.output.write_text(json.dumps(out, indent=1) + "\n")
     print(f"wrote {args.output} ({time.time() - started:.0f}s)", flush=True)
 
