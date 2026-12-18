@@ -299,6 +299,55 @@ the model cannot actually make.
 and so score 1.0 by default; `triples_without_rivals` reports how many such
 triples a run contains.
 
+### The architecture comparison
+
+Same seed, schedule, batch and fanouts; only `--no-residual --no-layernorm`
+differ. Validation at each run's best epoch:
+
+| run | best epoch | MRR | Hits@1 | Hits@10 | AUROC | final train loss |
+|---|---|---|---|---|---|---|
+| residual + LayerNorm | 12 | 0.389 | 0.331 | 0.501 | 0.903 | 0.2228 |
+| plain | 5 | 0.331 | 0.277 | 0.435 | 0.881 | 0.2217 |
+
+The plain run reaches a **lower training loss** and a worse validation MRR,
+peaks seven epochs earlier and decays further by epoch 20 (0.297 against
+0.380). It overfits harder, and it is worse at the task, but not by so much
+that the two aren't comparable models.
+
+Unit statistics at each run's best checkpoint:
+
+| | std (median) | range (median) | frac positive | purity | >=90% one type |
+|---|---|---|---|---|---|
+| residual, L3 | 1.17 | [-4.6, 5.0] | 0.48 | 0.63 | 54/256 |
+| plain, L3 | 2.64 | [-10.6, 10.8] | 0.49 | 0.79 | **130/256** |
+
+- **Neither run has a dead unit.** Not one channel of 768 in either, by std
+  or by a threshold relative to the layer median. Removing the residuals did
+  not strand layer 1, which is what we expected it might.
+- Without LayerNorm the activations run about twice as wide and the layer-3
+  range doubles. Anything that compares channels across layers or runs has
+  to normalize first.
+- **The worse model has the more type-pure channels**: 130 of 256 layer-3
+  channels are >=90% a single node type, against 54 with residuals.
+
+That last result wants care, for two reasons.
+
+The first is a confound in what `z` means. With residuals, a layer's `z` is
+a *correction* to the residual stream, and node type is already carried in
+the stream, so a unit has no reason to re-encode it. Without residuals every
+layer must re-represent everything it wants to pass on, type included. So
+part of the purity gap is the two architectures making `z` mean different
+things, not one being more readable than the other.
+
+The second is that top-activation purity is exactly the weak measure the
+[[Paper 18]] critics attack: a pattern over the top 100 nodes is not
+understanding, and a channel that fires on SmallMolecule is readable but may
+be saying nothing a node-type lookup doesn't. Gao's replacement test and
+ablation of weak activations are what would settle whether the plain run's
+channels are cleaner or merely coarser. Given that it also ranks worse, the
+likelier reading is that it leans harder on node type as a shortcut, which
+is the "chunky concepts" problem seen from inside the model.
+
 ## Caveats to carry forward
 
 - 3,968 nodes share an identical text embedding (duplicate text), so they
