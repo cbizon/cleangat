@@ -268,6 +268,37 @@ rights to create a ServiceAccount and RoleBinding in the namespace, and it
 leaves a standing credential on a cluster built for sensitive data, so ask
 ACIS before setting one up.
 
+## Results so far
+
+The residual + LayerNorm run, 20 epochs at batch 4096 on one H100, 5h35m.
+
+- Validation MRR peaked at **epoch 12** (0.3889) and drifted to 0.3796 by
+  epoch 20 while training loss kept falling, so the last checkpoint is not
+  the best one. Nearly all the gain is in the first three epochs.
+- Test, the whole split at epoch 12: MRR 0.385, Hits@1 0.326, Hits@10 0.498,
+  AUROC 0.902, with 788 of 999 candidates surviving the filter. Validation
+  and test agree to within 0.005 on every figure.
+- The aggregate is carried by a few relations where the filter clears the
+  field: `affects:transport:increased` scores 0.987 with 74 rivals left, and
+  `affects:abundance` 0.984 with 353. `related_to` (0.802 against 897) and
+  `subclass_of` (0.649 against 992) are the strongest honest results.
+- Against a nearly full candidate set the model is at or near chance
+  (0.0075) on the predicates worth predicting: `regulates` 0.015,
+  `correlated_with` 0.033, `contraindicated_in` 0.051,
+  `treats_or_applied_or_studied_to_treat` 0.061, `has_adverse_event` 0.063.
+  `directly_physically_interacts_with` manages 0.110 from 681k edges.
+
+So it learned ontology structure and participation, and little about
+regulation, treatment or adverse events. That is worth holding in mind before
+labeling channels: if the units turn out to encode category, degree and
+ontology position, this is the behavioural evidence that agrees with them.
+Attribution graphs for a `treats` prediction would be tracing a prediction
+the model cannot actually make.
+
+14 tiny relations, 44 edges between them, have every candidate filtered out
+and so score 1.0 by default; `triples_without_rivals` reports how many such
+triples a run contains.
+
 ## Caveats to carry forward
 
 - 3,968 nodes share an identical text embedding (duplicate text), so they

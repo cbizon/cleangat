@@ -44,6 +44,7 @@ class RankingMetrics:
     num_triples: int
     num_candidates: int
     effective_candidates: float = 0.0
+    triples_without_rivals: int = 0
     per_relation_mrr: dict[int, float] = field(default_factory=dict)
     per_relation_effective_candidates: dict[int, float] = field(default_factory=dict)
 
@@ -56,6 +57,7 @@ class RankingMetrics:
             "num_triples": self.num_triples,
             "num_candidates": self.num_candidates,
             "effective_candidates": self.effective_candidates,
+            "triples_without_rivals": self.triples_without_rivals,
             "per_relation_mrr": {str(k): v for k, v in sorted(self.per_relation_mrr.items())},
             "per_relation_effective_candidates": {
                 str(k): v for k, v in sorted(self.per_relation_effective_candidates.items())
@@ -131,6 +133,9 @@ def ranking_metrics(
         num_triples=len(triples),
         num_candidates=num_candidates,
         effective_candidates=float(rivals.mean()),
+        # With every candidate filtered out, the target ranks first by default.
+        # Tiny relations do this: "affects:perineural invasion" has 6 edges.
+        triples_without_rivals=int((rivals == 0).sum()),
         per_relation_mrr=per_relation,
         per_relation_effective_candidates=per_relation_rivals,
     )
@@ -182,7 +187,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     if args.output:
         args.output.write_text(json.dumps(result, indent=2) + "\n")
-    print(json.dumps({k: v for k, v in result.items() if k != "per_relation_mrr"}, indent=2))
+    print(json.dumps({k: v for k, v in result.items() if not k.startswith("per_relation")}, indent=2))
 
 
 if __name__ == "__main__":

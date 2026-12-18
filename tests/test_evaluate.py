@@ -78,7 +78,7 @@ def test_known_true_candidates_are_filtered_out(inputs_dir):
 
 
 def test_metrics_to_dict_is_json_serializable():
-    metrics = RankingMetrics(0.5, 0.4, 0.6, 0.9, 10, 100, 80.0, {0: 0.5}, {0: 80.0})
+    metrics = RankingMetrics(0.5, 0.4, 0.6, 0.9, 10, 100, 80.0, 3, {0: 0.5}, {0: 80.0})
     restored = json.loads(json.dumps(metrics.to_dict()))
     assert restored["per_relation_mrr"] == {"0": 0.5}
     assert restored["per_relation_effective_candidates"] == {"0": 80.0}
@@ -142,3 +142,17 @@ def _all_keys(inputs):
     src = np.repeat(pools_src, len(pools_dst))
     dst = np.tile(pools_dst, len(pools_src))
     return triple_keys(src, np.zeros(len(src), dtype=np.int64), dst, inputs.num_nodes, inputs.num_relations)
+
+
+def test_triples_with_no_rivals_are_counted(inputs_dir):
+    """Every candidate filtered out means rank 1 by default, so the count has to be visible."""
+    inputs, _, model, pools, known = _setup(inputs_dir)
+    everything = KnownTriples(
+        np.unique(np.concatenate([_all_keys(inputs)])), inputs.num_nodes, inputs.num_relations
+    )
+    chosen = inputs.triples["train"].take(np.arange(16))
+    metrics = ranking_metrics(
+        model, torch.randn(inputs.num_nodes, 8), chosen, pools, everything, np.random.default_rng(0), num_candidates=10
+    )
+    assert metrics.triples_without_rivals > 0
+    assert metrics.triples_without_rivals <= 2 * len(chosen)
