@@ -1,5 +1,7 @@
 """A small synthetic input set, in the layout build-gat-inputs writes."""
 
+import json
+
 import numpy as np
 import pytest
 
@@ -7,6 +9,8 @@ NUM_NODES = 60
 NUM_RELATIONS = 4
 TEXT_DIM = 8
 NUM_CATEGORIES = 5
+TYPES = ["Gene", "Disease", "SmallMolecule"]
+RELATION_NAMES = ["subclass_of", "treats", "interacts_with", "causes", "has_part", "related_to"]
 
 
 def write_inputs(directory, num_nodes=NUM_NODES, num_relations=NUM_RELATIONS, num_edges=600, seed=0):
@@ -38,7 +42,14 @@ def write_inputs(directory, num_nodes=NUM_NODES, num_relations=NUM_RELATIONS, nu
     pair_split[order[:tenth]] = 1
     pair_split[order[tenth : 2 * tenth]] = 2
     np.savez(directory / "edges.npz", src=src, dst=dst, edge_type=rel, split=pair_split[inverse])
-    (directory / "nodes.tsv").write_text("index\tid\n" + "".join(f"{i}\tN:{i}\n" for i in range(num_nodes)))
+    # What labelling reads: names, primary types, category and relation names, descriptions.
+    types = [TYPES[i % len(TYPES)] for i in range(num_nodes)]
+    (directory / "nodes.tsv").write_text(
+        "index\tid\tprimary_type\tname\n" + "".join(f"{i}\tN:{i}\t{types[i]}\tnode {i}\n" for i in range(num_nodes))
+    )
+    (directory / "categories.json").write_text(json.dumps([f"biolink:Cat{c}" for c in range(NUM_CATEGORIES)]))
+    (directory / "edge_types.json").write_text(json.dumps([{"name": RELATION_NAMES[r], "count": 0} for r in range(num_relations)]))
+    (directory / "node_text.jsonl").write_text("".join(json.dumps({"id": f"N:{i}", "text": f"node {i}. " + "x" * i}) + "\n" for i in range(num_nodes)))
     return directory
 
 
