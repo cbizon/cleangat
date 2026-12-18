@@ -722,9 +722,11 @@ def main(argv: list[str] | None = None) -> None:
     for name in ("write", "check", "suggest", "lookup", "vocab", "families"):
         p = sub.add_parser(name)
         p.add_argument("--inputs-dir", type=Path, default=Path("data/gat_inputs_mf1_subclass_reduced"))
-        p.add_argument("--activations-dir", type=Path, required=True)
+        # lookup and vocab read only the graph, so they need no run or activations
+        reads_a_unit = name not in ("lookup", "vocab")
+        p.add_argument("--activations-dir", type=Path, required=reads_a_unit, default=None)
         p.add_argument("--replacement-dir", type=Path, default=None)
-        p.add_argument("--run", required=True)
+        p.add_argument("--run", required=reads_a_unit, default=None)
     write = sub.choices["write"]
     write.add_argument("--out-dir", type=Path, required=True)
     write.add_argument("--units", nargs="*", default=[], help="layer:channel")
@@ -743,7 +745,7 @@ def main(argv: list[str] | None = None) -> None:
     fam.add_argument("--pole", choices=["positive", "negative"], default="positive")
     fam.add_argument("--json", action="store_true")
     look = sub.choices["lookup"]
-    look.add_argument("query", help="a node id, or text to find in names")
+    look.add_argument("query", nargs="+", help="node ids, or text to find in names; several may be given")
     args = parser.parse_args(argv)
 
     ctx = load_context(args.inputs_dir, args.activations_dir, args.replacement_dir)
@@ -751,8 +753,13 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(vocabulary(ctx), indent=1))
         return
     if args.command == "lookup":
-        for row in lookup(ctx, args.query):
-            print(f"{row['id']}  {row['name'][:80]}  [{row['type']}, degree {row['degree']}, depth {row['depth']}]")
+        for query in args.query:
+            rows = lookup(ctx, query)
+            # saying so plainly saves a round trip: an id absent from the reduced graph
+            # makes descendant_of reject the whole label
+            print(f"{query}: {'no node of that id, and no name contains it' if not rows else ''}")
+            for row in rows:
+                print(f"  {row['id']}  {row['name'][:80]}  [{row['type']}, degree {row['degree']}, depth {row['depth']}]")
         return
     if args.command == "families":
         layer, channel = (int(x) for x in args.unit.split(":"))

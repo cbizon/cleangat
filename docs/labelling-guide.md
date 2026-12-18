@@ -150,8 +150,13 @@ Three more commands, same arguments as `check` minus `--label`:
   27%, whatever their R². It is a screen, not a label. Use a suggested term
   only if you can say in the text what it means, and prefer one rule a
   biologist would recognise over three that each add a little.
-- `label-tool lookup TEXT` finds nodes by id or by text in their name, to
-  get an id for `descendant_of` or check that one exists.
+- `label-tool lookup ID_OR_TEXT [MORE ...]` finds nodes by id or by text in
+  their name, and says plainly when nothing matches. It needs only
+  `--inputs-dir`. Check every ontology root here before you put it in a
+  rule: many roots are absent from this reduced graph (HP:0000707,
+  GO:0010033, GO:0072358 and CHEBI:26834 all are), and `descendant_of` on a
+  missing id rejects the whole label. Several ids can be checked in one
+  call.
 - `label-tool vocab` lists every relation, primary type, category and
   identifier prefix a rule may name.
 

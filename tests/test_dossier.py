@@ -278,3 +278,12 @@ def test_suggest_flags_a_term_that_only_shifts_a_mean(inputs_dir, activations):
     for r in rows:
         # the flag means exactly: it buys R², and it names nodes no better than twice chance
         assert r["mass_shift"] == (r["added_r2"] > 0.01 and r["precision_at_top"] < 2 * base)
+
+
+def test_lookup_and_vocab_need_no_run_or_activations(inputs_dir, capsys):
+    """They read only the graph, and an absent id must say so rather than look empty."""
+    main(["lookup", f"--inputs-dir={inputs_dir}", "N:7", "GO:0000000"])
+    out = capsys.readouterr().out
+    assert "N:7" in out and "no node of that id" in out
+    main(["vocab", f"--inputs-dir={inputs_dir}"])
+    assert "relations" in json.loads(capsys.readouterr().out)
