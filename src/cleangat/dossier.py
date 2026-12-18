@@ -20,6 +20,8 @@ against ``label-tool check`` cannot tune to the numbers labels are judged on.
 
 import argparse
 import json
+import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -362,7 +364,7 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
         flags = np.any([evaluate(t, ctx.facts) != 0 for t in terms(label[pole])], axis=0)
         out["poles"][pole] = {
             "share_of_top_200_the_rule_touches": float(flags[strongest].mean()),
-            "nodes_the_rule_touches": int(flags[fit_nodes].sum()),
+            **pole_accuracy(ctx, z, label[pole], sign),
         }
     def rows(order):
         return [{**_node_row(ctx, fit_nodes[i], z[fit_nodes[i]]), "predicted": round(float(prediction.values[fit_nodes[i]]), 3)}
@@ -370,6 +372,59 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
     out["under_predicted"] = rows(np.argsort(-residual))
     out["over_predicted"] = rows(np.argsort(residual))
     return out
+
+
+HIGH_QUANTILE = 0.01
+TOKEN = re.compile(r"[^a-z]+")
+
+
+def _name_tokens(name: str) -> set[str]:
+    return {w for w in TOKEN.split(name.lower()) if len(w) >= 4}
+
+
+def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: float = HIGH_QUANTILE) -> dict:
+    """Precision and recall of a pole's rule against the unit's strongest nodes.
+
+    "Strongest" is the top ``quantile`` of fitting nodes on this pole's side,
+    so the base rate is ``quantile``: a rule whose precision is near that is
+    no better than naming nodes at random, however well it fits. Recall alone
+    is satisfied by any rule that happens to cover a large block of
+    near-identical nodes, which is why precision is reported beside it.
+
+    ``hits_share`` names what the nodes the rule gets right have in common
+    that the ones it gets wrong do not. A word in nearly every hit and almost
+    no miss means the rule is really about that word's population, whatever
+    the rule says.
+    """
+    fit = ctx.fit
+    fit_nodes = np.flatnonzero(fit)
+    cut = max(1, int(len(fit_nodes) * quantile))
+    high = np.zeros(len(z), bool)
+    high[fit_nodes[np.argsort(-sign * z[fit_nodes])[:cut]]] = True
+    flagged = (np.any([evaluate(t, ctx.facts) != 0 for t in terms(pole)], axis=0)) & fit
+    n = int(flagged.sum())
+    hits, misses = flagged & high, flagged & ~high
+    names = ctx.facts.nodes.names
+    shared = []
+    if hits.sum() >= 20:
+        hit_counts, miss_counts = Counter(), Counter()
+        for name in names[hits]:
+            hit_counts.update(_name_tokens(name))
+        for name in names[misses]:
+            miss_counts.update(_name_tokens(name))
+        for word, count in hit_counts.most_common(40):
+            in_hits = count / int(hits.sum())
+            in_misses = miss_counts[word] / max(int(misses.sum()), 1)
+            if in_hits >= 0.3:
+                shared.append({"word": word, "in_hits": round(in_hits, 3), "in_misses": round(in_misses, 3)})
+        shared.sort(key=lambda r: r["in_misses"] - r["in_hits"])
+    return {
+        "nodes_the_rule_touches": n,
+        "precision": float(high[flagged].mean()) if n else 0.0,
+        "recall": float(flagged[high & fit].mean()),
+        "base_rate": cut / len(fit_nodes),  # the realized share called strongest, which precision is read against
+        "hits_share": shared[:3],
+    }
 
 
 def term_contributions(ctx: Context, z: np.ndarray, label: dict, fit_r2: float) -> dict[str, float]:
@@ -544,8 +599,12 @@ def brief(result: dict) -> str:
              "R² carried by each term (drop if removed): "
              + ", ".join(f"{k} {v:+.3f}" for k, v in result.get("term_contributions", {}).items())]
     for pole, stats in result["poles"].items():
-        lines.append(f"{pole}: touches {stats['share_of_top_200_the_rule_touches']:.0%} of the top 200, "
-                     f"{stats['nodes_the_rule_touches']} fitting nodes")
+        lines.append(f"{pole}: names {stats['nodes_the_rule_touches']} nodes; "
+                     f"precision {stats['precision']:.1%} against a {stats['base_rate']:.0%} base rate, "
+                     f"recall {stats['recall']:.1%}; touches {stats['share_of_top_200_the_rule_touches']:.0%} of the top 200")
+        for w in stats["hits_share"]:
+            lines.append(f"  '{w['word']}' is in {w['in_hits']:.0%} of the nodes it gets right "
+                         f"and {w['in_misses']:.0%} of the ones it gets wrong")
     for key in ("under_predicted", "over_predicted"):
         lines.append(f"{key.replace('_', ' ')} (unit value, prediction):")
         lines += [f"  {r['value']:+.2f} vs {r['predicted']:+.2f}  {r['name'][:70]} [{r['type']}, deg {r['degree']}, {r['id']}]"

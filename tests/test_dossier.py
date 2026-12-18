@@ -160,3 +160,29 @@ def test_family_report_covers_the_pole_and_explains_links(inputs_dir, activation
     assert "families over 10 nodes" in text and "near misses" in text
     main(["families", f"--inputs-dir={inputs_dir}", f"--activations-dir={activations}", "--run=t", "--unit=3:2", "--pole=negative"])
     assert "families over" in capsys.readouterr().out
+
+
+def test_pole_accuracy_separates_precision_from_recall(inputs_dir, activations):
+    ctx = load_context(inputs_dir, activations, None)
+    z = np.zeros(ctx.facts.nodes.num_nodes)
+    fit_nodes = np.flatnonzero(ctx.fit)
+    strong = fit_nodes[:5]
+    z[strong] = 10.0  # these are the unit's top nodes
+    everything = {"text": "t", "rule": {"ge": [{"degree": {}}, -1]}}  # flags every node
+    loose = dossier.pole_accuracy(ctx, z, everything, +1, quantile=0.2)
+    # a rule that names everything has perfect recall and precision no better than the base rate
+    assert loose["recall"] == pytest.approx(1.0)
+    assert loose["precision"] == pytest.approx(loose["base_rate"])
+    assert loose["nodes_the_rule_touches"] == len(fit_nodes)
+
+
+def test_check_reports_precision_and_what_the_hits_share(inputs_dir, activations):
+    ctx = load_context(inputs_dir, activations, None)
+    out = check(ctx, 2, 3, {"positive": {"text": "genes", "rule": {"type": "Gene"}}})
+    stats = out["poles"]["positive"]
+    assert 0.0 <= stats["precision"] <= 1.0 and 0.0 <= stats["recall"] <= 1.0
+    # on this 60-node graph one node is already 3.6%, so the realized rate is above the nominal quantile
+    assert dossier.HIGH_QUANTILE <= stats["base_rate"] < 0.1
+    assert "hits_share" in stats
+    text = dossier.brief(out)
+    assert "precision" in text and "base rate" in text

@@ -75,10 +75,28 @@ uv run label-tool check --run RUN \
 ```
 
 It prints `fit R²`, what node type alone gives, and **what the label adds**;
-the fitted coefficients; how much of each pole's top 200 the rule touches;
+the fitted coefficients; the R² each term carries; per pole how many nodes
+the rule names, its **precision** and **recall**, and what its hits share;
 and the nodes the fitted label gets most wrong: **under-predicted** (the unit
-is higher than the label says) and **over-predicted**. Use those to revise.
-`--json` gives the full output. It also prints how much
+is higher than the label says) and **over-predicted**. `--json` gives the
+full output.
+
+**Precision is the test a label has to pass, not R².** Precision is the share
+of the nodes your rule names that are really among the unit's strongest 1%.
+The base rate is 1%, so a rule at 2% precision is naming nodes almost at
+random, however well it fits. Recall is easy to get: any rule covering a
+large block of near-identical nodes will have high recall and a high R².
+A rule that names 40,000 nodes to catch 200 has not explained the unit.
+
+**Read the "gets right / gets wrong" line.** It names what the nodes your rule
+gets right have in common that the ones it gets wrong do not. If a word is in
+nearly all the hits and few of the misses, your rule is really about that
+population, whatever it says. Then name that population directly and check
+whether the original rule still adds anything on top. A graded count over a
+large series (lipid species, per-species pathways, keratins) is usually the
+series in disguise: every member carries the same few edges, so the count is
+a proxy for membership. Say so, name the series, and use the pole verdict
+`block`. It also prints how much
 R² each term carries (the drop if that term alone were removed), so a term
 doing nothing, or pulling the wrong way, shows at once. Its numbers come from
 half of the nodes; labels are scored on the other half, so improving `fit_r2`
@@ -181,6 +199,13 @@ A pole you cannot explain is `null`, with the reason in `evidence`.
 Write labels only through the files and commands here. Do not read the
 activation arrays directly or fit models of your own: everything a label is
 judged on has to be reproducible from the label file.
+
+A pole's terms must together make **one** claim a biologist would recognise.
+If your terms are really unrelated things, do not join them with "plus" in
+the text: mark that pole `mixed`, say what each term picks out, and say in
+`evidence` that they are unrelated. A high fit built from unrelated terms is
+not an explanation. Check each term's carried R² too: a term carrying under
+about 0.01 is decoration, so drop it and say so.
 
 **verdict**, for the unit as a whole, and **pole_verdicts** for each pole
 (`null` for a pole you did not label), from the same list:
