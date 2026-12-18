@@ -1,0 +1,345 @@
+<meta name="dash-one-writer">
+<meta name="dash-form" content="dashboard">
+<style>
+  .gl { display: grid; gap: var(--cds-gap-lg); font-family: var(--font-anthropic-sans); }
+  .gl h1 { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); margin: 0; }
+  .gl h2 { font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); margin: 0 0 var(--cds-gap-xs); }
+  .gl h3 { font-size: var(--cds-font-size-body); font-weight: var(--cds-font-weight-medium); margin: var(--cds-gap-md) 0 var(--cds-gap-xs); }
+  .gl p { margin: 0 0 var(--cds-gap-sm); max-width: 72ch; }
+  .gl .muted { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+  .gl .card { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); min-width: 0; }
+  .gl .controls { display: flex; flex-wrap: wrap; gap: var(--cds-gap-md); align-items: end; }
+  .gl .controls label { display: grid; gap: var(--cds-gap-xs); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+  .gl .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--cds-gap-lg); }
+  .gl .chart { position: relative; min-height: 300px; }
+  .gl .chart svg { display: block; width: 100%; }
+  .gl .chart text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); }
+  .gl .tip { position: absolute; pointer-events: none; background: var(--cds-surface-popover); border: 1px solid var(--cds-border);
+             box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); padding: var(--cds-pad-sm); font-size: var(--cds-font-size-caption); max-width: 260px; }
+  .gl .tablewrap { overflow-x: auto; }
+  .gl table { border-collapse: collapse; width: 100%; font-size: var(--cds-font-size-caption); }
+  .gl th, .gl td { text-align: left; padding: var(--cds-pad-xs) var(--cds-pad-sm); border-bottom: 1px solid var(--color-border-line); vertical-align: top; }
+  .gl td.num, .gl th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .gl tbody tr { cursor: pointer; }
+  .gl tbody tr[aria-selected="true"] { background: var(--color-bg); outline: 2px solid var(--color-fg-muted); outline-offset: -2px; }
+  .gl pre { white-space: pre-wrap; word-break: break-word; font-size: var(--cds-font-size-caption); background: var(--color-bg);
+            border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-sm); margin: 0; }
+  .gl .legend { display: flex; flex-wrap: wrap; gap: var(--cds-gap-sm); font-size: var(--cds-font-size-caption); margin-top: var(--cds-gap-xs); }
+  .gl .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; background: var(--c); }
+  .gl .poles { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--cds-gap-lg); }
+  .gl .verdict { font-weight: var(--cds-font-weight-medium); }
+  .gl details summary { cursor: pointer; }
+</style>
+
+<div class="gl">
+  <header id="top">
+    <h1>Can GAT channels be explained?</h1>
+    <p data-draw="takeaway">—</p>
+    <p class="muted">Each label is a sentence plus a rule that computes one number per node. Node type is free: every label is fitted with one mean per node type, and judged on what it adds. Scores use the half of the nodes the labeller never saw.</p>
+  </header>
+
+  <section class="card" id="controls" aria-label="Filters">
+    <div class="controls">
+      <label>Model
+        <select class="dash-select" data-draw="run-select" aria-label="Model"></select>
+      </label>
+      <label>Layer
+        <select class="dash-select" data-draw="layer-select" aria-label="Layer"></select>
+      </label>
+      <label>Labeller's verdict
+        <select class="dash-select" data-draw="verdict-select" aria-label="Verdict" data-source="labels"></select>
+      </label>
+    </div>
+  </section>
+
+  <div class="pair">
+    <section class="card" id="fit-chart" data-embeddable data-source="labels">
+      <h2>How much does a label add to node type?</h2>
+      <p class="muted">Each dot is a labelled unit. Across: how much of the unit node type alone explains (held-out R²). Up: node type plus the label. Dots on the line add nothing.</p>
+      <div class="chart dash-skeleton" data-draw="fit-scatter"></div>
+      <div class="legend" data-draw="verdict-legend"></div>
+    </section>
+
+    <section class="card" id="replace-chart" data-embeddable data-source="labels">
+      <h2>Does a better fit make a better replacement?</h2>
+      <p class="muted">Across: R² the label adds. Up: replacing the unit with the label's prediction in the model, as a share of the damage switching the unit off does (KL recovery). 1 keeps everything; 0 is no better than a constant; below 0 is worse.</p>
+      <div class="chart dash-skeleton" data-draw="replace-scatter"></div>
+    </section>
+  </div>
+
+  <section class="card" id="label-table" data-embeddable>
+    <h2>Labelled units</h2>
+    <p class="muted">Pick a row to read its label below.</p>
+    <div class="tablewrap">
+      <table data-source="labels" data-row-key="key">
+        <thead><tr>
+          <th data-field="unit">unit</th>
+          <th data-field="verdict">verdict</th>
+          <th data-field="confidence">confidence</th>
+          <th data-field="summary">summary</th>
+          <th class="num" data-field="type_only_r2">type R²</th>
+          <th class="num" data-field="added_r2">added R²</th>
+          <th class="num" data-field="label_recovered_kl">label KL rec.</th>
+          <th class="num" data-field="type_recovered_kl">type KL rec.</th>
+        </tr></thead>
+        <tbody data-draw="label-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" id="unit-detail" data-embeddable data-source="labels">
+    <h2>The label</h2>
+    <div data-draw="detail">—</div>
+  </section>
+
+  <section class="card" id="all-units" data-embeddable data-source="units">
+    <h2>Every unit: how much it matters, and how block-like it is</h2>
+    <p class="muted">All 768 units of the chosen model, labelled or not. Across: how far the model's predictions move when the unit alone is switched off (KL, log scale). Up: how many distinct families of nodes make up the unit's 200 strongest positive nodes (log scale); 1 means a single block of near-duplicate nodes. Filled dots are labelled.</p>
+    <div class="chart dash-skeleton" data-draw="unit-map"></div>
+  </section>
+
+  <section class="card" id="layers" data-embeddable>
+    <h2>Whole layers</h2>
+    <p class="muted">Validation MRR of the intact model; with every unit of the layer switched off; with every unit replaced by its mean for each node category; with each unit's weakest 92.2% of values flattened to its median. Then all the labelled units of the layer replaced at once, as KL recovery, by node type and by the labels.</p>
+    <div class="tablewrap">
+      <table data-source="layers" data-row-key="key">
+        <thead><tr>
+          <th data-field="layer">layer</th>
+          <th class="num" data-field="reference_mrr">intact MRR</th>
+          <th class="num" data-field="ablated_mrr">layer off</th>
+          <th class="num" data-field="category_mrr">category means</th>
+          <th class="num" data-field="weak_0.922_mrr">weak 92.2% flattened</th>
+          <th class="num" data-field="labelled_units">labelled units</th>
+          <th class="num" data-field="together_type_recovered_kl">together: type KL rec.</th>
+          <th class="num" data-field="together_label_recovered_kl">together: label KL rec.</th>
+        </tr></thead>
+        <tbody data-draw="layer-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <details class="card" id="notes">
+    <summary>How these numbers are made, and what to be careful of</summary>
+    <p><b>Labels.</b> 16 random units per layer of each model (seed 1), plus channels 26 and 173 of the residual model's layer 3, which were picked by hand earlier. Each was labelled by an agent following docs/labelling-guide.md, which could test candidate rules against the fitting half of the nodes only. Two agents also searched candidate terms automatically on that half before writing rules.</p>
+    <p><b>Held-out R².</b> On the other half of the nodes. "Type R²" fits one mean per primary type; "added R²" is what the label's terms add to that.</p>
+    <p><b>KL recovery.</b> The unit is overwritten at every node with the label's prediction (or with the type means) and the model rescored on fixed validation edges. Recovery is the share of the KL that switching the unit off causes which the replacement avoids. Switching one unit off moves predictions very little, so single-unit recoveries are noisy; values far outside 0 to 1 mean a tiny denominator.</p>
+    <p><b>Verdicts</b> are the labeller's own judgement, written before scoring. Read them next to the scores.</p>
+  </details>
+</div>
+
+<script>
+  const VERDICTS = ['feature', 'type', 'block', 'text', 'mixed', 'unclear'];
+  const RUNS = [['residual_layernorm', 'Residual + LayerNorm'], ['plain', 'Plain']];
+  window.glColor = (v) => dash.colors[Math.max(0, VERDICTS.indexOf(v)) % dash.colors.length];
+  window.glFmt = (x, digits = 2) => (x === null || x === undefined || Number.isNaN(+x)) ? '—' : (+x).toFixed(digits);
+  window.glParams = () => {
+    const p = dash.params();
+    return { run: p.run || 'residual_layernorm', layer: p.layer || '', verdict: p.verdict || '', unit: p.unit || '' };
+  };
+  window.glLabels = () => {
+    const d = dash.data('labels');
+    if (d.status !== 'ok') return { status: d.status, rows: [] };
+    const p = glParams();
+    const rows = d.data.filter((r) => r.run === p.run && (!p.layer || String(r.layer) === p.layer) && (!p.verdict || r.verdict === p.verdict));
+    return { status: 'ok', rows };
+  };
+  window.glTip = (box) => {
+    let tip = box.querySelector('.tip');
+    if (!tip) { tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true; box.appendChild(tip); }
+    return {
+      show(event, lines) {
+        tip.replaceChildren(...lines.map((l) => { const d = document.createElement('div'); d.textContent = l; return d; }));
+        tip.hidden = false;
+        const [x, y] = d3.pointer(event, box);
+        tip.style.left = Math.min(x + 12, box.clientWidth - tip.offsetWidth - 4) + 'px';
+        tip.style.top = (y + 12) + 'px';
+      },
+      hide() { tip.hidden = true; },
+    };
+  };
+  window.glScatter = (el, rows, opts) => {
+    el.classList.remove('dash-skeleton');
+    el.replaceChildren();
+    if (!rows.length) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = opts.empty; el.appendChild(p); return; }
+    const width = el.clientWidth || 400, height = 300, m = { t: 10, r: 12, b: 40, l: 48 };
+    const pts = rows.filter((r) => opts.x(r) !== null && opts.y(r) !== null && Number.isFinite(+opts.x(r)) && Number.isFinite(+opts.y(r)));
+    const xs = (opts.xScale || d3.scaleLinear)().domain(opts.xDomain || d3.extent(pts, (r) => +opts.x(r))).nice().range([m.l, width - m.r]);
+    const ys = (opts.yScale || d3.scaleLinear)().domain(opts.yDomain || d3.extent(pts, (r) => +opts.y(r))).nice().range([height - m.b, m.t]);
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${width} ${height}`).attr('role', 'img').attr('aria-label', opts.aria);
+    svg.append('g').attr('transform', `translate(0,${height - m.b})`).call(d3.axisBottom(xs).ticks(Math.max(3, Math.floor(width / 90)), opts.xFormat));
+    svg.append('g').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(ys).ticks(5, opts.yFormat));
+    svg.selectAll('.domain, .tick line').style('stroke', 'var(--cds-chart-axis)');
+    svg.append('text').attr('x', (m.l + width - m.r) / 2).attr('y', height - 6).attr('text-anchor', 'middle').text(opts.xLabel);
+    svg.append('text').attr('transform', `translate(12,${(m.t + height - m.b) / 2}) rotate(-90)`).attr('text-anchor', 'middle').text(opts.yLabel);
+    if (opts.refs) opts.refs(svg, xs, ys);
+    const tip = glTip(el);
+    const selected = glParams().unit;
+    svg.append('g').selectAll('circle').data(pts).join('circle')
+      .attr('cx', (r) => xs(+opts.x(r))).attr('cy', (r) => ys(+opts.y(r)))
+      .attr('r', (r) => r.key === selected ? 7 : (opts.radius ? opts.radius(r) : 5))
+      .style('fill', (r) => opts.fill(r)).style('fill-opacity', (r) => opts.opacity ? opts.opacity(r) : 0.85)
+      .style('stroke', (r) => r.key === selected ? 'var(--color-fg)' : 'none').style('stroke-width', 2)
+      .style('cursor', opts.clickable === false ? 'default' : 'pointer')
+      .on('mousemove', (event, r) => tip.show(event, opts.tip(r)))
+      .on('mouseleave', () => tip.hide())
+      .on('click', (event, r) => { if (opts.clickable !== false && r.labelled !== false) dash.setParams({ unit: r.key }); });
+  };
+
+  dash.calc('headline', {
+    title: 'Medians for the chosen model',
+    description: 'Median held-out R² added by labels, and median KL recovery by labels and by node type, over the chosen model\'s labelled units.',
+    inputs: ['labels'],
+    fn: (labels) => {
+      const run = dash.params().run || 'residual_layernorm';
+      const rows = labels.filter((r) => r.run === run);
+      const med = (f) => d3.median(rows.map(f).filter((v) => v !== null && Number.isFinite(+v)), (v) => +v);
+      return [{ run, units: rows.length, added_r2: med((r) => r.added_r2), label_kl: med((r) => r.label_recovered_kl), type_kl: med((r) => r.type_recovered_kl) }];
+    },
+  });
+
+  dash.draw('takeaway', (el) => {
+    const h = dash.data('headline');
+    if (h.status !== 'ok' || !h.data.length) { el.textContent = '—'; return; }
+    const r = h.data[0];
+    const name = (RUNS.find(([k]) => k === r.run) || [r.run, r.run])[1];
+    const span = (field, text) => { const s = document.createElement('b'); s.dataset.source = 'headline'; s.dataset.field = field; s.dataset.row = '0'; s.textContent = text; return s; };
+    el.replaceChildren(
+      `${name}: over `, span('units', String(r.units)), ' labelled units, a label adds a median ',
+      span('added_r2', glFmt(r.added_r2)), ' R² to node type on held-out nodes. Replacing a unit with its label keeps a median ',
+      span('label_kl', glFmt(r.label_kl)), ' of what switching it off loses, against ', span('type_kl', glFmt(r.type_kl)), ' for node type alone.',
+    );
+  });
+
+  dash.draw('run-select', (sel) => {
+    sel.replaceChildren(...RUNS.map(([k, name]) => new Option(name, k)));
+    sel.value = glParams().run;
+    sel.onchange = () => dash.setParams({ run: sel.value, unit: null });
+  });
+  dash.draw('layer-select', (sel) => {
+    sel.replaceChildren(new Option('All layers', ''), ...[1, 2, 3].map((l) => new Option(`Layer ${l}`, String(l))));
+    sel.value = glParams().layer;
+    sel.onchange = () => dash.setParams({ layer: sel.value || null });
+  });
+  dash.draw('verdict-select', (sel) => {
+    sel.replaceChildren(new Option('All verdicts', ''), ...VERDICTS.map((v) => new Option(v, v)));
+    sel.value = glParams().verdict;
+    sel.onchange = () => dash.setParams({ verdict: sel.value || null });
+  });
+  dash.draw('verdict-legend', (el) => {
+    el.replaceChildren(...VERDICTS.map((v) => { const s = document.createElement('span'); s.style.setProperty('--c', glColor(v)); s.textContent = v; return s; }));
+  });
+
+  const unitTip = (r) => [`${r.run === 'plain' ? 'Plain' : 'Residual'} ${r.unit} — ${r.verdict}`, r.summary || '',
+    `type R² ${glFmt(r.type_only_r2)}, with label ${glFmt(r.held_out_r2)} (+${glFmt(r.added_r2)})`,
+    `KL recovery: label ${glFmt(r.label_recovered_kl)}, type ${glFmt(r.type_recovered_kl)}`];
+
+  dash.draw('fit-scatter', (el) => {
+    const { status, rows } = glLabels();
+    if (status !== 'ok') { if (status === 'error') { el.classList.remove('dash-skeleton'); el.textContent = 'The labels failed to load.'; } return; }
+    glScatter(el, rows, {
+      x: (r) => r.type_only_r2, y: (r) => r.held_out_r2, xDomain: [0, 1], yDomain: [0, 1],
+      xLabel: 'node type alone (held-out R²)', yLabel: 'type + label (held-out R²)', aria: 'Scatter of held-out R² with and without each label',
+      fill: (r) => glColor(r.verdict), tip: unitTip, empty: 'No labelled units match these filters.',
+      refs: (svg, xs, ys) => svg.append('line').attr('x1', xs(0)).attr('y1', ys(0)).attr('x2', xs(1)).attr('y2', ys(1))
+        .style('stroke', 'var(--cds-chart-reference)').style('stroke-dasharray', '4 3'),
+    });
+  });
+
+  dash.draw('replace-scatter', (el) => {
+    const { status, rows } = glLabels();
+    if (status !== 'ok') { if (status === 'error') { el.classList.remove('dash-skeleton'); el.textContent = 'The labels failed to load.'; } return; }
+    const clip = (v) => v === null ? null : Math.max(-1.5, Math.min(1.5, +v));
+    glScatter(el, rows, {
+      x: (r) => r.added_r2, y: (r) => clip(r.label_recovered_kl), yDomain: [-1.5, 1.5],
+      xLabel: 'R² added by the label', yLabel: 'KL recovery (clipped to ±1.5)', aria: 'Scatter of added R² against replacement recovery',
+      fill: (r) => glColor(r.verdict), tip: unitTip, empty: 'No labelled units match these filters.',
+      refs: (svg, xs, ys) => [0, 1].forEach((v) => svg.append('line').attr('x1', xs.range()[0]).attr('x2', xs.range()[1]).attr('y1', ys(v)).attr('y2', ys(v))
+        .style('stroke', 'var(--cds-chart-reference)').style('stroke-dasharray', v ? '4 3' : null)),
+    });
+  });
+
+  dash.draw('label-rows', (tbody) => {
+    const { status, rows } = glLabels();
+    if (status !== 'ok') { tbody.replaceChildren(); return; }
+    const selected = glParams().unit;
+    const sorted = rows.slice().sort((a, b) => a.layer - b.layer || a.channel - b.channel);
+    tbody.replaceChildren(...sorted.map((r) => {
+      const tr = document.createElement('tr');
+      tr.dataset.key = r.key;
+      tr.setAttribute('aria-selected', String(r.key === selected));
+      tr.tabIndex = 0;
+      const cells = [r.unit, r.verdict, r.confidence, r.summary, glFmt(r.type_only_r2), glFmt(r.added_r2), glFmt(r.label_recovered_kl), glFmt(r.type_recovered_kl)];
+      cells.forEach((v, i) => { const td = document.createElement('td'); td.textContent = v ?? '—'; if (i >= 4) td.className = 'num'; tr.appendChild(td); });
+      tr.onclick = () => dash.setParams({ unit: r.key });
+      tr.onkeydown = (e) => { if (e.key === 'Enter') dash.setParams({ unit: r.key }); };
+      return tr;
+    }));
+  });
+
+  dash.draw('detail', (el) => {
+    const d = dash.data('labels');
+    if (d.status !== 'ok') { el.textContent = '—'; return; }
+    const p = glParams();
+    const r = d.data.find((x) => x.key === p.unit) || glLabels().rows.slice().sort((a, b) => b.added_r2 - a.added_r2)[0];
+    if (!r) { el.textContent = 'No labelled unit matches these filters.'; return; }
+    const node = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; };
+    const parse = (s, fallback) => { try { return JSON.parse(s); } catch { return fallback; } };
+    const head = node('h3', `${r.run === 'plain' ? 'Plain' : 'Residual + LayerNorm'}, layer ${r.layer}, channel ${r.channel}`);
+    const verdicts = parse(r.pole_verdicts, null) || {};
+    const summary = node('p'); summary.append(node('span', r.verdict, 'verdict'), ` (${r.confidence} confidence). `, r.summary || '');
+    const scores = node('p', `Held-out R²: node type ${glFmt(r.type_only_r2)}, with the label ${glFmt(r.held_out_r2)} (adds ${glFmt(r.added_r2)}). `
+      + `KL recovery when the unit is replaced: label ${glFmt(r.label_recovered_kl)}, node type ${glFmt(r.type_recovered_kl)}; MRR recovery by the label ${glFmt(r.label_recovered_mrr)}.`, 'muted');
+    const poles = node('div', undefined, 'poles');
+    for (const [pole, title] of [['positive', 'Positive pole (high values)'], ['negative', 'Negative pole (low values)']]) {
+      const box = node('div');
+      box.append(node('h3', `${title}${verdicts[pole] ? ' — ' + verdicts[pole] : ''}`));
+      box.append(node('p', r[`${pole}_text`] || 'Not labelled.'));
+      if (r[`${pole}_rule`]) box.append(node('pre', JSON.stringify(parse(r[`${pole}_rule`], r[`${pole}_rule`]), null, 1)));
+      const mix = parse(r[`${pole}_type_mix`], []);
+      box.append(node('p', `Strongest 200 nodes: ${r[`${pole}_num_families`]} families. Types: ` + mix.map((m) => `${m.type} ${Math.round(m.share * 100)}%`).join(', '), 'muted'));
+      const fams = parse(r[`${pole}_families`], []);
+      const table = node('table'); const tb = node('tbody');
+      const hr = node('tr'); ['value', 'family', 'name', 'type'].forEach((h, i) => { const th = node('th', h); if (i < 2) th.className = 'num'; hr.append(th); });
+      fams.forEach((f) => { const tr = node('tr'); [glFmt(f.value), String(f.family_size), f.name, f.type].forEach((v, i) => tr.append(node('td', v, i < 2 ? 'num' : undefined))); tb.append(tr); });
+      const th = node('thead'); th.append(hr); table.append(th, tb);
+      const wrap = node('div', undefined, 'tablewrap'); wrap.append(table);
+      box.append(wrap);
+      poles.append(box);
+    }
+    const ev = node('details'); ev.append(node('summary', "Labeller's evidence"), node('p', r.evidence || ''));
+    el.replaceChildren(head, summary, scores, poles, ev);
+  });
+
+  dash.draw('unit-map', (el) => {
+    const d = dash.data('units');
+    if (d.status !== 'ok') { if (d.status === 'error') { el.classList.remove('dash-skeleton'); el.textContent = 'The units failed to load.'; } return; }
+    const p = glParams();
+    const rows = d.data.filter((r) => r.run === p.run && (!p.layer || String(r.layer) === p.layer) && r.ablation_kl > 0);
+    glScatter(el, rows, {
+      x: (r) => r.ablation_kl, y: (r) => r.pos_families, xScale: d3.scaleLog, yScale: d3.scaleLog, yDomain: [1, 200],
+      xFormat: '~e', yFormat: '~s', xLabel: 'KL when switched off (log)', yLabel: 'families in positive top 200 (log)',
+      aria: 'Scatter of every unit by importance and block-likeness',
+      fill: (r) => r.labelled ? glColor(r.verdict) : 'var(--cds-chart-muted)', opacity: (r) => r.labelled ? 0.95 : 0.4,
+      radius: (r) => r.labelled ? 5 : 3,
+      tip: (r) => [`Layer ${r.layer}, channel ${r.channel}${r.labelled ? ' — ' + r.verdict : ' (not labelled)'}`,
+        `switched off: KL ${(+r.ablation_kl).toExponential(1)}`,
+        `positive pole: ${r.pos_top_type} ${Math.round(r.pos_purity * 100)}%, ${r.pos_families} families`,
+        `negative pole: ${r.neg_top_type} ${Math.round(r.neg_purity * 100)}%, ${r.neg_families} families`],
+      empty: 'No units.',
+    });
+  });
+
+  dash.draw('layer-rows', (tbody) => {
+    const d = dash.data('layers');
+    if (d.status !== 'ok') { tbody.replaceChildren(); return; }
+    const run = glParams().run;
+    tbody.replaceChildren(...d.data.filter((r) => r.run === run).map((r) => {
+      const tr = document.createElement('tr');
+      tr.dataset.key = r.key;
+      [String(r.layer), glFmt(r.reference_mrr, 3), glFmt(r.ablated_mrr, 3), glFmt(r.category_mrr, 3), glFmt(r['weak_0.922_mrr'], 3),
+       r.labelled_units ?? '—', glFmt(r.together_type_recovered_kl), glFmt(r.together_label_recovered_kl)]
+        .forEach((v, i) => { const td = document.createElement('td'); td.textContent = v; if (i) td.className = 'num'; tr.appendChild(td); });
+      return tr;
+    }));
+  });
+</script>

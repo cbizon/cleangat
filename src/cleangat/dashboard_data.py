@@ -61,7 +61,7 @@ def unit_rows(run: str, data_dir: Path, nodes, text: np.ndarray, scores: dict | 
         positive = pole_shape(top[f"layer_{layer}_top_index"][channel], nodes, text)
         negative = pole_shape(top[f"layer_{layer}_bottom_index"][channel], nodes, text)
         row = {
-            "run": run, "layer": layer, "channel": channel, "unit": f"{layer}:{channel}",
+            "key": f"{run}/{layer}:{channel}", "run": run, "layer": layer, "channel": channel, "unit": f"{layer}:{channel}",
             "ablation_kl": modes["mean"]["kl"],
             "ablation_loss_delta": modes["mean"]["loss_delta"],
             "ablation_loss_se": modes["mean"]["loss_delta_se"],
@@ -91,7 +91,7 @@ def label_rows(run: str, data_dir: Path, scores: dict) -> list[dict]:
         dossier = json.loads((labels_dir / "dossiers" / f"{stem}.json").read_text())
         replacement = unit.get("replacement", {})
         row = {
-            "run": run, "layer": layer, "channel": channel, "unit": f"{layer}:{channel}",
+            "key": f"{run}/{layer}:{channel}", "run": run, "layer": layer, "channel": channel, "unit": f"{layer}:{channel}",
             "summary": label.get("summary", ""), "verdict": label.get("verdict"),
             "pole_verdicts": json.dumps(label.get("pole_verdicts")), "confidence": label.get("confidence"),
             "evidence": label.get("evidence", ""),
@@ -126,7 +126,7 @@ def layer_rows(run: str, data_dir: Path, scores: dict | None) -> list[dict]:
     for layer in sorted(whole, key=int):
         w = {round(r["fraction"], 3): r for r in weak[layer]}
         row = {
-            "run": run, "layer": int(layer),
+            "key": f"{run}/{layer}", "run": run, "layer": int(layer),
             "reference_loss": reference["loss"], "reference_mrr": reference["mrr"],
             "ablated_loss": whole[layer]["mean"]["loss"], "ablated_mrr": whole[layer]["mean"]["mrr"],
             "category_loss": whole[layer]["category"]["loss"], "category_mrr": whole[layer]["category"]["mrr"],

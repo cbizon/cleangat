@@ -43,6 +43,7 @@ def test_build_writes_units_labels_and_layers(inputs_dir, pipeline, tmp_path):
     assert sum(u["labelled"] for u in units) == 2
     labelled = next(u for u in units if u["unit"] == "3:4")
     assert labelled["verdict"] == "feature" and "label_recovered_kl" in labelled
+    assert labelled["key"] == "tiny/3:4" and len({u["key"] for u in units}) == len(units)
     assert all(0 < u["pos_purity"] <= 1 and u["pos_families"] >= 1 for u in units)
     labels = json.loads((out / "labels.json").read_text())
     assert labels[0]["positive_text"] == "hubs" and labels[0]["negative_text"] is None
