@@ -96,6 +96,14 @@ rule that is not discriminating at all falls to the base rate or below:
 2:77's negative pole gets 4.8% and 0.9%, worse than naming nodes at random.
 A rule that names 40,000 nodes to catch 200 has not explained the unit.
 
+**Watch the signs.** A term written for the positive pole should fit with a
+positive coefficient. Labellers have repeatedly written a term for one pole
+and had it fit pulling the other way, most often when the term came from a
+pole's over-represented neighbours, which routinely disagree with the
+within-type correlations. `check` now prints a WARNING when that happens:
+move the term to the other pole, reword the text, or drop it. Never leave a
+label whose text states a direction the fit contradicts.
+
 **Two caveats on the other numbers.** "Touches N% of the top 200" counts
 nodes where a rule is nonzero and ignores the sign of its fitted
 coefficient, so a rule that works by absence reads low although it is doing

@@ -354,7 +354,7 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
     type_r2 = _r2_on(base @ coef, z, fit)
     out = {"fit_r2": fit_r2, "type_only_fit_r2": type_r2, "added_by_label": fit_r2 - type_r2,
            "coefficients": prediction.coefficients, "term_contributions": term_contributions(ctx, z, label, fit_r2),
-           "poles": {}}
+           "sign_warnings": [], "poles": {}}
     fit_nodes = np.flatnonzero(fit)
     residual = z[fit_nodes] - prediction.values[fit_nodes]
     for pole, sign in (("positive", 1), ("negative", -1)):
@@ -363,6 +363,12 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
         strongest = fit_nodes[np.argsort(-sign * z[fit_nodes])[:TOP]]
         flags = np.any([evaluate(t, ctx.facts) != 0 for t in terms(label[pole])], axis=0)
         weights = [prediction.coefficients[f"{pole}[{i}]"] for i in range(len(terms(label[pole])))]
+        # the commonest mistake by far: a term written for one pole that fits pulling the other way
+        for i, weight in enumerate(weights):
+            if weight * sign < 0:
+                out["sign_warnings"].append(
+                    f"{pole} term[{i}] fits pulling the other way (coefficient {weight:+.3f}): "
+                    "move it to the other pole, reword the text, or drop it")
         out["poles"][pole] = {
             "share_of_top_200_the_rule_touches": float(flags[strongest].mean()),
             **pole_accuracy(ctx, z, label[pole], sign, weights=weights),
@@ -656,6 +662,8 @@ def brief(result: dict) -> str:
              "coefficients: " + ", ".join(f"{k} {v:+.3f}" for k, v in result["coefficients"].items()),
              "R² carried by each term (drop if removed): "
              + ", ".join(f"{k} {v:+.3f}" for k, v in result.get("term_contributions", {}).items())]
+    for warning in result.get("sign_warnings", []):
+        lines.append("WARNING: " + warning)
     for pole, stats in result["poles"].items():
         lines.append(f"{pole}: PRECISION {stats.get('precision_at_top', float('nan')):.1%} "
                      f"against a {stats['base_rate']:.0%} base rate "

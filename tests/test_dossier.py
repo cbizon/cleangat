@@ -211,3 +211,14 @@ def test_per_term_precision_uses_each_term_and_its_sign(inputs_dir, activations)
     stats = dossier.pole_accuracy(ctx, z, pole, +1, weights=[1.0, -1.0])
     assert len(stats["per_term"]) == 2
     assert all("precision_at_top" in t for t in stats["per_term"])
+
+
+def test_check_warns_when_a_term_fits_the_other_way(inputs_dir, activations):
+    """The commonest labelling mistake: a term written for one pole that pulls the other way."""
+    ctx = load_context(inputs_dir, activations, None)
+    z = ctx.facts.degree.astype(np.float64)  # degree rises with the unit
+    backwards = {"negative": {"text": "hubs, wrongly placed", "rule": {"log1p": {"degree": {}}}}}
+    assert check(ctx, 1, 0, backwards)["sign_warnings"], "a term pulling the wrong way must be flagged"
+    assert "WARNING" in dossier.brief(check(ctx, 1, 0, backwards))
+    right_way = {"positive": {"text": "hubs", "rule": {"log1p": {"degree": {}}}}}
+    assert check(ctx, 1, 0, right_way)["sign_warnings"] == []
