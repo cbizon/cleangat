@@ -189,3 +189,24 @@ def test_check_reports_precision_and_what_the_hits_share(inputs_dir, activations
     assert "hits_share" in stats
     text = dossier.brief(out)
     assert "precision" in text and "base rate" in text
+
+
+def test_precision_at_top_does_not_punish_a_graded_rule(inputs_dir, activations):
+    """A count that names many nodes but orders them perfectly should score 1.0 at its top."""
+    ctx = load_context(inputs_dir, activations, None)
+    degree = ctx.facts.degree.astype(np.float64)
+    z = degree.copy()  # a unit that IS degree: the graded rule orders it exactly
+    pole = {"text": "well connected", "rule": {"degree": {}}}
+    out = dossier.pole_accuracy(ctx, z, pole, +1, quantile=0.2)
+    assert out["precision_at_top"] == pytest.approx(1.0)
+    # naming every node, plain precision can only reach the base rate, which is the flaw it answers
+    assert out["precision"] == pytest.approx(out["base_rate"])
+
+
+def test_per_term_precision_uses_each_term_and_its_sign(inputs_dir, activations):
+    ctx = load_context(inputs_dir, activations, None)
+    z = ctx.z(1, 0)
+    pole = {"text": "t", "rule": [{"log1p": {"degree": {}}}, {"depth": {}}]}
+    stats = dossier.pole_accuracy(ctx, z, pole, +1, weights=[1.0, -1.0])
+    assert len(stats["per_term"]) == 2
+    assert all("precision_at_top" in t for t in stats["per_term"])

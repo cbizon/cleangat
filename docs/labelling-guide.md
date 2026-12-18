@@ -81,11 +81,20 @@ and the nodes the fitted label gets most wrong: **under-predicted** (the unit
 is higher than the label says) and **over-predicted**. `--json` gives the
 full output.
 
-**Precision is the test a label has to pass, not R².** Precision is the share
-of the nodes your rule names that are really among the unit's strongest 1%.
-The base rate is 1%, so a rule at 2% precision is naming nodes almost at
-random, however well it fits. Recall is easy to get: any rule covering a
-large block of near-identical nodes will have high recall and a high R².
+**Precision is the test a label has to pass, not R².** It comes two ways and
+both are printed. *Over all of them* is the share of every node your rule
+names that is really among the unit's strongest 1%: that says how broad the
+rule is. *Over its own strongest* ranks the nodes by what your rule predicts
+and asks the same of its top 1%: that says whether the rule orders nodes
+correctly, and it is the fair number for a graded count, which names almost
+everything it touches and so can never do well on the first. The base rate
+is 1% for both.
+
+Read them together. A real feature scores high on the second: the anatomy
+unit 2:77 reaches 76.6%, a 77-fold lift. A graded count standing in for a
+redundant series scores middling on both: unit 1:210 gets 16.1% and 9.9%. A
+rule that is not discriminating at all falls to the base rate or below:
+2:77's negative pole gets 4.8% and 0.9%, worse than naming nodes at random.
 A rule that names 40,000 nodes to catch 200 has not explained the unit.
 
 **Two caveats on the other numbers.** "Touches N% of the top 200" counts

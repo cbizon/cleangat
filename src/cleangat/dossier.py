@@ -362,9 +362,10 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
             continue
         strongest = fit_nodes[np.argsort(-sign * z[fit_nodes])[:TOP]]
         flags = np.any([evaluate(t, ctx.facts) != 0 for t in terms(label[pole])], axis=0)
+        weights = [prediction.coefficients[f"{pole}[{i}]"] for i in range(len(terms(label[pole])))]
         out["poles"][pole] = {
             "share_of_top_200_the_rule_touches": float(flags[strongest].mean()),
-            **pole_accuracy(ctx, z, label[pole], sign),
+            **pole_accuracy(ctx, z, label[pole], sign, weights=weights),
         }
     def rows(order):
         return [{**_node_row(ctx, fit_nodes[i], z[fit_nodes[i]]), "predicted": round(float(prediction.values[fit_nodes[i]]), 3)}
@@ -391,18 +392,34 @@ def strongest_mask(ctx: Context, z: np.ndarray, sign: int, quantile: float = HIG
     return high, cut / len(fit_nodes)
 
 
-def selection_accuracy(ctx: Context, high: np.ndarray, flagged: np.ndarray) -> dict:
-    """Precision and recall of a boolean selection of nodes against ``high``."""
+def selection_accuracy(ctx: Context, high: np.ndarray, flagged: np.ndarray, ranked: np.ndarray | None = None) -> dict:
+    """How well a rule picks out ``high``, both ways a rule can be read.
+
+    ``precision`` is over every node the rule names, which says how broad it
+    is. A graded count names almost everything it touches, so that number
+    sits near the base rate by construction however well the count orders
+    them; ``precision_at_top`` fixes that by ranking the fitting nodes by
+    ``ranked`` (the rule's own value, signed towards this pole) and asking
+    what share of its strongest ``len(high)`` are really strongest. For a
+    yes-or-no rule naming fewer nodes than that, the two agree.
+    """
     flagged = flagged & ctx.fit
     n = int(flagged.sum())
-    return {
+    out = {
         "names": n,
         "precision": float(high[flagged].mean()) if n else 0.0,
         "recall": float(flagged[high & ctx.fit].mean()),
     }
+    if ranked is not None:
+        fit_nodes = np.flatnonzero(ctx.fit)
+        k = int(high[ctx.fit].sum())
+        picked = fit_nodes[np.argsort(-ranked[fit_nodes], kind="stable")[:k]]
+        out["precision_at_top"] = float(high[picked].mean())
+    return out
 
 
-def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: float = HIGH_QUANTILE) -> dict:
+def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: float = HIGH_QUANTILE,
+                  weights: list[float] | None = None) -> dict:
     """Precision and recall of a pole's rule against the unit's strongest nodes.
 
     "Strongest" is the top ``quantile`` of fitting nodes on this pole's side,
@@ -418,8 +435,11 @@ def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: 
     """
     fit = ctx.fit
     high, base = strongest_mask(ctx, z, sign, quantile)
-    parts = [evaluate(t, ctx.facts) != 0 for t in terms(pole)]
+    values = [evaluate(t, ctx.facts) for t in terms(pole)]
+    coefs = weights if weights is not None else [1.0] * len(values)
+    parts = [v != 0 for v in values]
     flagged = np.any(parts, axis=0) & fit
+    contribution = sum(c * v for c, v in zip(coefs, values)) * sign
     n = int(flagged.sum())
     hits, misses = flagged & high, flagged & ~high
     names = ctx.facts.nodes.names
@@ -438,11 +458,11 @@ def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: 
         shared.sort(key=lambda r: r["in_misses"] - r["in_hits"])
     return {
         "nodes_the_rule_touches": n,
-        "precision": float(high[flagged].mean()) if n else 0.0,
-        "recall": float(flagged[high & fit].mean()),
+        **selection_accuracy(ctx, high, flagged, contribution),
         "base_rate": base,  # the realized share called strongest, which precision is read against
         # per term as well: a sharp term's precision is otherwise hidden by a broad one it sits beside
-        "per_term": [selection_accuracy(ctx, high, part) for part in parts] if len(parts) > 1 else [],
+        "per_term": [selection_accuracy(ctx, high, part, c * v * sign)
+                     for part, c, v in zip(parts, coefs, values)] if len(parts) > 1 else [],
         "hits_share": shared[:3],
     }
 
@@ -638,12 +658,14 @@ def brief(result: dict) -> str:
              + ", ".join(f"{k} {v:+.3f}" for k, v in result.get("term_contributions", {}).items())]
     for pole, stats in result["poles"].items():
         lines.append(f"{pole}: names {stats['nodes_the_rule_touches']} nodes; "
-                     f"precision {stats['precision']:.1%} against a {stats['base_rate']:.0%} base rate, "
-                     f"recall {stats['recall']:.1%}; touches {stats['share_of_top_200_the_rule_touches']:.0%} of the top 200")
+                     f"precision {stats['precision']:.1%} over all of them, "
+                     f"{stats.get('precision_at_top', float('nan')):.1%} over its own strongest, "
+                     f"against a {stats['base_rate']:.0%} base rate; recall {stats['recall']:.1%}")
         for i, t in enumerate(stats["per_term"]):
-            lines.append(f"  term[{i}] alone: names {t['names']}, precision {t['precision']:.1%}, recall {t['recall']:.1%}")
+            lines.append(f"  {pole} term[{i}] alone: names {t['names']}, precision {t['precision']:.1%}, "
+                         f"{t.get('precision_at_top', float('nan')):.1%} over its strongest, recall {t['recall']:.1%}")
         for w in stats["hits_share"]:
-            lines.append(f"  '{w['word']}' is in {w['in_hits']:.0%} of the nodes it gets right "
+            lines.append(f"  {pole}: '{w['word']}' is in {w['in_hits']:.0%} of the nodes it gets right "
                          f"and {w['in_misses']:.0%} of the ones it gets wrong")
     for key in ("under_predicted", "over_predicted"):
         lines.append(f"{key.replace('_', ' ')} (unit value, prediction):")
