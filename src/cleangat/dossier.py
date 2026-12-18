@@ -704,6 +704,8 @@ def brief(result: dict) -> str:
              + ", ".join(f"{k} {v:+.3f}" for k, v in result.get("term_contributions", {}).items())]
     for warning in result.get("sign_warnings", []):
         lines.append("WARNING: " + warning)
+    # both poles' headline numbers first, then the detail: with several hint lines under
+    # the positive pole, a labeller lost the negative pole's line off the end of a read
     for pole, stats in result["poles"].items():
         lines.append(f"{pole}: PRECISION {stats.get('precision_at_top', float('nan')):.1%} "
                      f"against a {stats['base_rate']:.0%} base rate "
@@ -711,6 +713,7 @@ def brief(result: dict) -> str:
                      f"{stats.get('tied_at_cut', 0)} tied at the cut; "
                      f"{stats['precision']:.1%} over all "
                      f"{stats['nodes_the_rule_touches']} it names, recall {stats['recall']:.1%})")
+    for pole, stats in result["poles"].items():
         for i, t in enumerate(stats["per_term"]):
             lines.append(f"  {pole} term[{i}] alone: PRECISION {t.get('precision_at_top', float('nan')):.1%} "
                          f"(its own strongest {t.get('judged_on', 0)}; {t['precision']:.1%} over all "
