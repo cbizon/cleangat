@@ -34,6 +34,7 @@
 <div class="gl">
   <header id="top">
     <h1>Can GAT channels be explained?</h1>
+    <p data-draw="coverage">—</p>
     <p data-draw="takeaway">—</p>
     <p class="muted">Each label is a sentence plus a rule that computes one number per node. Node type is free: every label is fitted with one mean per node type, and judged on what it adds. Scores use the half of the nodes the labeller never saw.</p>
   </header>
@@ -69,7 +70,7 @@
 
   <section class="card" id="label-table" data-embeddable>
     <h2>Labelled units</h2>
-    <p class="muted">Pick a row to read its label below.</p>
+    <p class="muted">The labelled sample only. Pick a row to read its label below.</p>
     <div class="tablewrap">
       <table data-source="labels" data-row-key="key">
         <thead><tr>
@@ -195,6 +196,33 @@
       const med = (f) => d3.median(rows.map(f).filter((v) => v !== null && Number.isFinite(+v)), (v) => +v);
       return [{ run, units: rows.length, added_r2: med((r) => r.added_r2), label_kl: med((r) => r.label_recovered_kl), type_kl: med((r) => r.type_recovered_kl) }];
     },
+  });
+
+  dash.calc('coverage', {
+    title: 'How many units are labelled',
+    description: 'Units of the chosen model, and how many of them have a label, in total and per layer.',
+    inputs: ['units', 'labels'],
+    fn: (units, labels) => {
+      const run = dash.params().run || 'residual_layernorm';
+      const total = units.filter((u) => u.run === run).length;
+      const mine = labels.filter((l) => l.run === run);
+      const per = (layer) => mine.filter((l) => l.layer === layer).length;
+      return [{ run, total, labelled: mine.length, layer_1: per(1), layer_2: per(2), layer_3: per(3) }];
+    },
+  });
+
+  dash.draw('coverage', (el) => {
+    const c = dash.data('coverage');
+    if (c.status !== 'ok' || !c.data.length) { el.textContent = '—'; return; }
+    const r = c.data[0];
+    const span = (field, text) => { const s = document.createElement('b'); s.dataset.source = 'coverage'; s.dataset.field = field; s.dataset.row = '0'; s.textContent = text; return s; };
+    if (!r.labelled) {
+      el.replaceChildren('None of this model\'s ', span('total', String(r.total)), ' units (3 layers × 256 channels) are labelled yet. The chart of every unit below still shows them all.');
+      return;
+    }
+    el.replaceChildren('This model has ', span('total', String(r.total)), ' units (3 layers × 256 channels). ', span('labelled', String(r.labelled)),
+      ' are labelled (', span('layer_1', String(r.layer_1)), ', ', span('layer_2', String(r.layer_2)), ' and ', span('layer_3', String(r.layer_3)),
+      ' in layers 1 to 3): a random sample, labelled first to see whether labels hold up before labelling the rest. The charts and table show only those; the chart of every unit below shows all of them.');
   });
 
   dash.draw('takeaway', (el) => {
