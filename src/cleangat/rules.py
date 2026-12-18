@@ -17,6 +17,8 @@ Values (a number per node):
   {"log1p": EXPR}
   {"mul": [EXPR|NUMBER, ...]}    e.g. a predicate times a graded count
   {"add": [EXPR|NUMBER, ...]}
+  {"min": [EXPR|NUMBER, ...]}    elementwise; e.g. a count capped so hubs do not swamp it
+  {"max": [EXPR|NUMBER, ...]}
 Predicates (0 or 1 per node):
   {"type": TYPE|[TYPES]}         primary type
   {"category": NAME}             Biolink category in the node's category set
@@ -54,7 +56,7 @@ from cleangat.features import GraphFacts
 
 MAX_LEAVES = 8
 MAX_TERMS = 3
-VALUE_OPS = {"count", "degree", "depth", "const", "log1p", "mul", "add"}
+VALUE_OPS = {"count", "degree", "depth", "const", "log1p", "mul", "add", "min", "max"}
 PREDICATE_OPS = {"type", "category", "prefix", "descendant_of", "name", "ge", "gt", "le", "lt", "eq", "and", "or", "not"}
 COMPARISONS = {"ge": np.greater_equal, "gt": np.greater, "le": np.less_equal, "lt": np.less, "eq": np.equal}
 
@@ -72,7 +74,7 @@ def leaves(expr) -> int:
     if _is_number(expr):
         return 0
     op, arg = _single(expr)
-    if op in ("and", "or", "mul", "add"):
+    if op in ("and", "or", "mul", "add", "min", "max"):
         return sum(leaves(e) for e in arg)
     if op in ("not", "log1p"):
         return leaves(arg)
@@ -156,6 +158,14 @@ def evaluate(expr, facts: GraphFacts) -> np.ndarray:
         return np.full(n, float(arg))
     if op == "log1p":
         return np.log1p(evaluate(arg, facts))
+    if op in ("min", "max"):
+        if not arg:
+            raise RuleError(f"{op} needs at least one argument")
+        fold = np.minimum if op == "min" else np.maximum
+        out = np.broadcast_to(np.asarray(_value(arg[0], facts), dtype=np.float64), (n,)).copy()
+        for part in arg[1:]:
+            out = fold(out, _value(part, facts))
+        return out
     if op in ("mul", "add"):
         out = np.full(n, 1.0 if op == "mul" else 0.0)
         for part in arg:

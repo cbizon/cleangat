@@ -78,10 +78,26 @@ It prints `fit R²`, what node type alone gives, and **what the label adds**;
 the fitted coefficients; how much of each pole's top 200 the rule touches;
 and the nodes the fitted label gets most wrong: **under-predicted** (the unit
 is higher than the label says) and **over-predicted**. Use those to revise.
-`--json` gives the full output. Its numbers come from
+`--json` gives the full output. It also prints how much
+R² each term carries (the drop if that term alone were removed), so a term
+doing nothing, or pulling the wrong way, shows at once. Its numbers come from
 half of the nodes; labels are scored on the other half, so improving `fit_r2`
 by piling on special cases will not carry over. Five or six revisions per
-unit is plenty.
+unit is plenty. Run the final check with `--stamp` to write `fit_r2` and
+`type_only_fit_r2` into the label file.
+
+Three more commands, same arguments as `check` minus `--label`:
+
+- `label-tool suggest --unit L:C [--label FILE]` ranks single terms by the
+  R² they would add to node type (or to your label), on the fitting half:
+  neighbour counts overall and within the unit's commonest types, source
+  prefixes, degree and depth. It is a screen, not a label. Use a suggested
+  term only if you can say in the text what it means, and prefer one rule a
+  biologist would recognise over three that each add a little.
+- `label-tool lookup TEXT` finds nodes by id or by text in their name, to
+  get an id for `descendant_of` or check that one exists.
+- `label-tool vocab` lists every relation, primary type, category and
+  identifier prefix a rule may name.
 
 ## The rule language
 
@@ -96,6 +112,7 @@ Values, one number per node:
 | `{"log1p": EXPR}` | log(1 + value); use it for counts and degree |
 | `{"const": 2}` | a constant |
 | `{"mul": [EXPR, ...]}`, `{"add": [EXPR, ...]}` | products and sums, e.g. a type predicate times a graded count; plain numbers are allowed inside |
+| `{"min": [EXPR, 5]}`, `{"max": [...]}` | elementwise minimum and maximum; `min` caps a count so hubs (calcium, ATP) do not swamp it |
 
 Predicates, 0 or 1 per node:
 
@@ -160,6 +177,10 @@ Write one JSON file per unit, `labels/L{layer}_C{channel}.json`:
 ```
 
 A pole you cannot explain is `null`, with the reason in `evidence`.
+
+Write labels only through the files and commands here. Do not read the
+activation arrays directly or fit models of your own: everything a label is
+judged on has to be reproducible from the label file.
 
 **verdict**, for the unit as a whole, and **pole_verdicts** for each pole
 (`null` for a pole you did not label), from the same list:

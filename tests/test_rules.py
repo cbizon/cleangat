@@ -151,3 +151,13 @@ def test_predict_with_a_constant_rule_has_no_correlation(facts):
     label = {"positive": {"text": "everything", "rule": {"const": 1}}}
     p = predict(label, facts, z, np.arange(len(z)) % 2 == 0)
     assert p.held_out_correlation == 0.0
+
+
+def test_min_and_max_cap_values(facts):
+    degree = facts.degree.astype(np.float64)
+    assert (evaluate({"min": [{"degree": {}}, 5]}, facts) == np.minimum(degree, 5)).all()
+    assert (evaluate({"max": [{"degree": {}}, 5]}, facts) == np.maximum(degree, 5)).all()
+    assert (evaluate({"min": [3]}, facts) == 3).all()
+    assert leaves({"min": [{"degree": {}}, 5]}) == 1
+    with pytest.raises(RuleError, match="at least one"):
+        evaluate({"min": []}, facts)

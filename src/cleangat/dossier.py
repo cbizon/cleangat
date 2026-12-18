@@ -351,7 +351,8 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
     fit_r2 = _r2_on(prediction.values, z, fit)
     type_r2 = _r2_on(base @ coef, z, fit)
     out = {"fit_r2": fit_r2, "type_only_fit_r2": type_r2, "added_by_label": fit_r2 - type_r2,
-           "coefficients": prediction.coefficients, "poles": {}}
+           "coefficients": prediction.coefficients, "term_contributions": term_contributions(ctx, z, label, fit_r2),
+           "poles": {}}
     fit_nodes = np.flatnonzero(fit)
     residual = z[fit_nodes] - prediction.values[fit_nodes]
     for pole, sign in (("positive", 1), ("negative", -1)):
@@ -371,11 +372,119 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
     return out
 
 
+def term_contributions(ctx: Context, z: np.ndarray, label: dict, fit_r2: float) -> dict[str, float]:
+    """How much fitting-half R^2 each term carries: the drop when it alone is removed."""
+    out = {}
+    for pole in ("positive", "negative"):
+        if not label.get(pole):
+            continue
+        parts = terms(label[pole])
+        for i in range(len(parts)):
+            reduced = {k: v for k, v in label.items() if k in ("positive", "negative")}
+            rest = parts[:i] + parts[i + 1:]
+            reduced[pole] = {**label[pole], "rule": rest} if rest else None
+            if not any(reduced.get(q) for q in ("positive", "negative")):
+                base = type_design(ctx.facts, ctx.fit)
+                coef, *_ = np.linalg.lstsq(base[ctx.fit], z[ctx.fit], rcond=None)
+                without = _r2_on(base @ coef, z, ctx.fit)
+            else:
+                without = _r2_on(predict(reduced, ctx.facts, z, ctx.fit).values, z, ctx.fit)
+            out[f"{pole}[{i}]"] = fit_r2 - without
+    return out
+
+
+def suggest(ctx: Context, z: np.ndarray, label: dict | None = None, top: int = 15) -> list[dict]:
+    """Single terms that would add most to node type (and to ``label``, if given), on the fitting half.
+
+    Candidates: each log neighbour count, alone and restricted to each of the
+    unit's commonest types; each identifier prefix with enough nodes; log
+    degree and depth within those types. Ranked by the R^2 the term would add,
+    from its correlation with what type (and the label) leave unexplained.
+    A screen, not a label: a term earns its place only if the text can say
+    what it means.
+    """
+    fit = ctx.fit
+    base = type_design(ctx.facts, fit)
+    if label:
+        design = np.concatenate([base, np.stack([evaluate(t, ctx.facts) for pole in ("positive", "negative")
+                                                  if label.get(pole) for t in terms(label[pole])], axis=1)], axis=1)
+    else:
+        design = base
+    coef, *_ = np.linalg.lstsq(design[fit], z[fit], rcond=None)
+    residual = z - design @ coef
+    total = float(((z[fit] - z[fit].mean()) ** 2).sum())
+    rf = residual[fit]
+    rss = float(rf @ rf)
+
+    def gain(x: np.ndarray) -> float:
+        xf = x[fit] - x[fit].mean()
+        sxx = float(xf @ xf)
+        return 0.0 if sxx <= 1e-12 else float((xf @ rf) ** 2 / sxx) / total
+
+    found = []
+    nodes = ctx.facts.nodes
+    groups = [None] + _pole_types(ctx, z)
+    rows_all = ctx.log_counts
+    for t in groups:
+        mask = np.ones(nodes.num_nodes, dtype=bool) if t is None else nodes.primary_type == t
+        sub = rows_all[fit & mask]
+        support = np.asarray((sub > 0).sum(axis=0)).ravel()
+        r_sub = residual[fit & mask]
+        r_sub = r_sub - r_sub.mean()
+        cov = np.abs(np.asarray(sub.T @ r_sub).ravel())
+        for column in np.argsort(-cov)[:40]:
+            if support[column] < MIN_SUPPORT:
+                continue
+            count = {"log1p": {"count": ctx.facts.describe_column(int(column))}}
+            expr = count if t is None else {"mul": [{"type": nodes.type_names[t]}, count]}
+            values = np.asarray(rows_all[:, column].todense()).ravel() * mask
+            found.append({"term": expr, "added_r2": gain(values)})
+        if t is not None:
+            for name, values in (("degree", np.log1p(ctx.facts.degree)), ("depth", ctx.facts.hierarchy.depth.astype(np.float64))):
+                inner = {"log1p": {"degree": {}}} if name == "degree" else {"depth": {}}
+                found.append({"term": {"mul": [{"type": nodes.type_names[t]}, inner]}, "added_r2": gain(values * mask)})
+    prefixes, counts = np.unique(nodes.prefixes[fit], return_counts=True)
+    for prefix, n in zip(prefixes, counts):
+        if n >= 50:
+            found.append({"term": {"prefix": str(prefix)}, "added_r2": gain((nodes.prefixes == prefix).astype(np.float64))})
+    found.sort(key=lambda f: -f["added_r2"])
+    seen, out = set(), []
+    for f in found:
+        key = json.dumps(f["term"], sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            out.append(f)
+    return out[:top]
+
+
+def lookup(ctx: Context, query: str, limit: int = 20) -> list[dict]:
+    """Nodes whose id equals, or whose name contains, ``query`` (case-insensitive)."""
+    nodes = ctx.facts.nodes
+    q = query.lower()
+    exact = np.flatnonzero(nodes.ids == query)
+    rest = [i for i, name in enumerate(nodes.names) if q in name.lower()][: 4 * limit]
+    order = list(exact) + sorted((i for i in rest if i not in set(exact)), key=lambda i: -ctx.facts.degree[i])
+    return [_node_row(ctx, i, float("nan")) for i in order[:limit]]
+
+
+def vocabulary(ctx: Context) -> dict[str, list[str]]:
+    """Every name a rule may use: relations, primary types, categories, identifier prefixes."""
+    prefixes, counts = np.unique(ctx.facts.nodes.prefixes, return_counts=True)
+    return {
+        "relations": list(ctx.facts.relation_names),
+        "types": list(ctx.facts.nodes.type_names),
+        "categories": list(ctx.facts.nodes.category_names),
+        "prefixes": [f"{p} ({n})" for p, n in sorted(zip(prefixes, counts), key=lambda x: -x[1])],
+    }
+
+
 def brief(result: dict) -> str:
     """The check result as a few lines of text."""
     lines = [f"fit R² {result['fit_r2']:.3f}; node type alone {result['type_only_fit_r2']:.3f}; "
              f"added by the label {result['added_by_label']:+.3f}",
-             "coefficients: " + ", ".join(f"{k} {v:+.3f}" for k, v in result["coefficients"].items())]
+             "coefficients: " + ", ".join(f"{k} {v:+.3f}" for k, v in result["coefficients"].items()),
+             "R² carried by each term (drop if removed): "
+             + ", ".join(f"{k} {v:+.3f}" for k, v in result.get("term_contributions", {}).items())]
     for pole, stats in result["poles"].items():
         lines.append(f"{pole}: touches {stats['share_of_top_200_the_rule_touches']:.0%} of the top 200, "
                      f"{stats['nodes_the_rule_touches']} fitting nodes")
@@ -394,7 +503,7 @@ def sample_units(seed: int, per_layer: int, layers: int = 3, channels: int = 256
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Unit dossiers, and a check for labels")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("write", "check"):
+    for name in ("write", "check", "suggest", "lookup", "vocab"):
         p = sub.add_parser(name)
         p.add_argument("--inputs-dir", type=Path, default=Path("data/gat_inputs_mf1_subclass_reduced"))
         p.add_argument("--activations-dir", type=Path, required=True)
@@ -409,9 +518,28 @@ def main(argv: list[str] | None = None) -> None:
     chk.add_argument("--unit", required=True, help="layer:channel")
     chk.add_argument("--label", type=Path, required=True, help="a label JSON file")
     chk.add_argument("--json", action="store_true", help="full JSON instead of the brief text")
+    chk.add_argument("--stamp", action="store_true", help="write fit_r2 and type_only_fit_r2 into the label file")
+    sug = sub.choices["suggest"]
+    sug.add_argument("--unit", required=True, help="layer:channel")
+    sug.add_argument("--label", type=Path, default=None, help="suggest terms that add to this label")
+    look = sub.choices["lookup"]
+    look.add_argument("query", help="a node id, or text to find in names")
     args = parser.parse_args(argv)
 
     ctx = load_context(args.inputs_dir, args.activations_dir, args.replacement_dir)
+    if args.command == "vocab":
+        print(json.dumps(vocabulary(ctx), indent=1))
+        return
+    if args.command == "lookup":
+        for row in lookup(ctx, args.query):
+            print(f"{row['id']}  {row['name'][:80]}  [{row['type']}, degree {row['degree']}, depth {row['depth']}]")
+        return
+    if args.command == "suggest":
+        layer, channel = (int(x) for x in args.unit.split(":"))
+        base = json.loads(args.label.read_text()) if args.label else None
+        for row in suggest(ctx, ctx.z(layer, channel), base):
+            print(f"{row['added_r2']:+.3f}  {json.dumps(row['term'])}")
+        return
     if args.command == "check":
         layer, channel = (int(x) for x in args.unit.split(":"))
         try:
@@ -419,6 +547,10 @@ def main(argv: list[str] | None = None) -> None:
         except RuleError as error:
             raise SystemExit(f"label rejected: {error}") from error
         print(json.dumps(result, indent=1) if args.json else brief(result))
+        if args.stamp:
+            label = json.loads(args.label.read_text())
+            label.update(fit_r2=result["fit_r2"], type_only_fit_r2=result["type_only_fit_r2"])
+            args.label.write_text(json.dumps(label, indent=1) + "\n")
         return
     units = [tuple(int(x) for x in u.split(":")) for u in args.units]
     if args.sample_per_layer:

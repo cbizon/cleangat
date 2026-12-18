@@ -98,3 +98,50 @@ def test_main_writes_dossiers_and_checks_labels(inputs_dir, activations, tmp_pat
     label.write_text(json.dumps({"positive": {"text": "x", "rule": {"type": "Planet"}}}))
     with pytest.raises(SystemExit, match="label rejected"):
         main(["check", *common, "--unit=3:1", f"--label={label}"])
+
+
+def test_term_contributions_and_suggest(inputs_dir, activations):
+    ctx = load_context(inputs_dir, activations, None)
+    z = ctx.z(2, 3)
+    label = {"positive": {"text": "hubs and deep terms", "rule": [{"log1p": {"degree": {}}}, {"depth": {}}]}}
+    out = check(ctx, 2, 3, label)
+    contributions = out["term_contributions"]
+    assert set(contributions) == {"positive[0]", "positive[1]"}
+    assert all(v >= -1e-9 for v in contributions.values())  # removing a term cannot raise the fit
+    single = {"positive": {"text": "hubs", "rule": {"log1p": {"degree": {}}}}}
+    alone = check(ctx, 2, 3, single)["term_contributions"]["positive[0]"]
+    assert alone == pytest.approx(check(ctx, 2, 3, single)["added_by_label"])
+    rows = dossier.suggest(ctx, z, top=5)
+    assert 0 < len(rows) <= 5 and rows == sorted(rows, key=lambda r: -r["added_r2"])
+    assert all(r["added_r2"] >= 0 for r in rows)
+    # a suggested term, added as a label, adds about what was promised
+    best = rows[0]
+    got = check(ctx, 2, 3, {"positive": {"text": "t", "rule": best["term"]}})["added_by_label"]
+    assert got == pytest.approx(best["added_r2"], abs=0.05)
+    assert dossier.suggest(ctx, z, label=single, top=3)
+
+
+def test_lookup_and_vocabulary(inputs_dir, activations):
+    ctx = load_context(inputs_dir, activations, None)
+    assert dossier.lookup(ctx, "N:7")[0]["id"] == "N:7"
+    assert all("node 1" in r["name"] for r in dossier.lookup(ctx, "node 1"))
+    vocab = dossier.vocabulary(ctx)
+    assert "treats" in vocab["relations"] and "Gene" in vocab["types"] and vocab["prefixes"][0].startswith("N (")
+
+
+def test_cli_suggest_lookup_vocab_and_stamp(inputs_dir, activations, tmp_path, capsys):
+    common = [f"--inputs-dir={inputs_dir}", f"--activations-dir={activations}", "--run=test"]
+    main(["vocab", *common])
+    assert "relations" in json.loads(capsys.readouterr().out)
+    main(["lookup", *common, "node 3"])
+    assert "node 3" in capsys.readouterr().out
+    main(["suggest", *common, "--unit=1:2"])
+    assert capsys.readouterr().out.strip()
+    label = tmp_path / "label.json"
+    label.write_text(json.dumps({"positive": {"text": "hubs", "rule": {"log1p": {"degree": {}}}}}))
+    main(["check", *common, "--unit=1:2", f"--label={label}", "--stamp"])
+    capsys.readouterr()
+    stamped = json.loads(label.read_text())
+    assert {"fit_r2", "type_only_fit_r2"} <= set(stamped)
+    main(["suggest", *common, "--unit=1:2", f"--label={label}"])
+    assert capsys.readouterr().out.strip()
