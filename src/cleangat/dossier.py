@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-from cleangat.families import effective_families, family_labels
+from cleangat.families import DEFAULT_THRESHOLD, effective_families, family_labels, link_evidence
 from cleangat.features import GraphFacts, build_graph_facts
 from cleangat.replace import fit_mask
 from cleangat.rules import RuleError, check_label, evaluate, predict, terms, type_design
@@ -457,6 +457,64 @@ def suggest(ctx: Context, z: np.ndarray, label: dict | None = None, top: int = 1
     return out[:top]
 
 
+def family_report(ctx: Context, z: np.ndarray, sign: int, near_low: float = 0.95) -> dict:
+    """Every one of a pole's 200 strongest nodes by family, with why it joined, and the near misses.
+
+    For each node: its family, its strongest same-family partner by cosine,
+    and whether it shares a name key with any family member. Near misses
+    are pairs in different families with cosine in [near_low, threshold),
+    or with the same name but different category sets.
+    """
+    nodes = ctx.facts.nodes
+    candidates = np.flatnonzero(ctx.fit)
+    order = candidates[np.argsort(-sign * z[candidates], kind="stable")[:TOP]]
+    labels = family_labels(order, ctx.text, nodes.categories, nodes.names)
+    ev = link_evidence(order, ctx.text, nodes.categories, nodes.names)
+    cosine, same_name, same_cats = ev["cosine"], ev["same_name"], ev["same_categories"]
+    families = []
+    for family in range(labels.max() + 1):
+        members = np.flatnonzero(labels == family)
+        rows = []
+        for i in members:
+            others = members[members != i]
+            row = _node_row(ctx, order[i], z[order[i]])
+            if len(others):
+                j = others[np.argmax(cosine[i, others])]
+                row.update(best_partner=nodes.names[order[j]], best_cosine=round(float(cosine[i, j]), 4),
+                           shares_name_key=bool(same_name[i, others].any()))
+            rows.append(row)
+        families.append({"family": int(family), "size": int(len(members)), "members": rows})
+    near = []
+    n = len(order)
+    for i in range(n):
+        for j in range(i + 1, n):
+            if labels[i] == labels[j]:
+                continue
+            close = near_low <= cosine[i, j] < DEFAULT_THRESHOLD and same_cats[i, j]
+            if close or (same_name[i, j] and not same_cats[i, j]):
+                near.append({"a": nodes.names[order[i]], "b": nodes.names[order[j]], "cosine": round(float(cosine[i, j]), 4),
+                             "same_name_key": bool(same_name[i, j]), "same_categories": bool(same_cats[i, j]),
+                             "families": [int(labels[i]), int(labels[j])]})
+    near.sort(key=lambda r: -r["cosine"])
+    return {"families": families, "near_misses": near}
+
+
+def render_families(report: dict, near_shown: int = 40) -> str:
+    lines = [f"{len(report['families'])} families over {sum(f['size'] for f in report['families'])} nodes", ""]
+    for f in report["families"]:
+        lines.append(f"family {f['family']} ({f['size']} nodes)")
+        for m in f["members"]:
+            why = ""
+            if "best_cosine" in m:
+                why = f"  [closest member cos {m['best_cosine']:.3f}{', same name key' if m['shares_name_key'] else ''}]"
+            lines.append(f"  {m['value']:+7.2f}  {m['name'][:80]}  ({m['type']}, {m['id']}){why}")
+    lines += ["", f"near misses, kept apart ({len(report['near_misses'])}; showing {min(near_shown, len(report['near_misses']))}):"]
+    for r in report["near_misses"][:near_shown]:
+        reason = "same name key, different categories" if r["same_name_key"] and not r["same_categories"] else "cosine below threshold"
+        lines.append(f"  cos {r['cosine']:.3f}  {r['a'][:50]}  |  {r['b'][:50]}  (families {r['families'][0]}, {r['families'][1]}: {reason})")
+    return "\n".join(lines)
+
+
 def lookup(ctx: Context, query: str, limit: int = 20) -> list[dict]:
     """Nodes whose id equals, or whose name contains, ``query`` (case-insensitive)."""
     nodes = ctx.facts.nodes
@@ -503,7 +561,7 @@ def sample_units(seed: int, per_layer: int, layers: int = 3, channels: int = 256
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Unit dossiers, and a check for labels")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("write", "check", "suggest", "lookup", "vocab"):
+    for name in ("write", "check", "suggest", "lookup", "vocab", "families"):
         p = sub.add_parser(name)
         p.add_argument("--inputs-dir", type=Path, default=Path("data/gat_inputs_mf1_subclass_reduced"))
         p.add_argument("--activations-dir", type=Path, required=True)
@@ -522,6 +580,10 @@ def main(argv: list[str] | None = None) -> None:
     sug = sub.choices["suggest"]
     sug.add_argument("--unit", required=True, help="layer:channel")
     sug.add_argument("--label", type=Path, default=None, help="suggest terms that add to this label")
+    fam = sub.choices["families"]
+    fam.add_argument("--unit", required=True, help="layer:channel")
+    fam.add_argument("--pole", choices=["positive", "negative"], default="positive")
+    fam.add_argument("--json", action="store_true")
     look = sub.choices["lookup"]
     look.add_argument("query", help="a node id, or text to find in names")
     args = parser.parse_args(argv)
@@ -533,6 +595,11 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "lookup":
         for row in lookup(ctx, args.query):
             print(f"{row['id']}  {row['name'][:80]}  [{row['type']}, degree {row['degree']}, depth {row['depth']}]")
+        return
+    if args.command == "families":
+        layer, channel = (int(x) for x in args.unit.split(":"))
+        report = family_report(ctx, ctx.z(layer, channel), 1 if args.pole == "positive" else -1)
+        print(json.dumps(report, indent=1) if args.json else render_families(report))
         return
     if args.command == "suggest":
         layer, channel = (int(x) for x in args.unit.split(":"))

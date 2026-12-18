@@ -145,3 +145,18 @@ def test_cli_suggest_lookup_vocab_and_stamp(inputs_dir, activations, tmp_path, c
     assert {"fit_r2", "type_only_fit_r2"} <= set(stamped)
     main(["suggest", *common, "--unit=1:2", f"--label={label}"])
     assert capsys.readouterr().out.strip()
+
+
+def test_family_report_covers_the_pole_and_explains_links(inputs_dir, activations, capsys):
+    ctx = load_context(inputs_dir, activations, None)
+    report = dossier.family_report(ctx, ctx.z(3, 2), +1, near_low=0.0)
+    assert sum(f["size"] for f in report["families"]) == 10  # TOP is patched to 10
+    for f in report["families"]:
+        assert f["size"] == len(f["members"])
+        if f["size"] > 1:
+            assert all("best_cosine" in m for m in f["members"])
+    assert all(r["families"][0] != r["families"][1] for r in report["near_misses"])
+    text = dossier.render_families(report)
+    assert "families over 10 nodes" in text and "near misses" in text
+    main(["families", f"--inputs-dir={inputs_dir}", f"--activations-dir={activations}", "--run=t", "--unit=3:2", "--pole=negative"])
+    assert "families over" in capsys.readouterr().out

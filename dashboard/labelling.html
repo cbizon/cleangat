@@ -330,10 +330,14 @@
       box.append(node('p', r[`${pole}_text`] || 'Not labelled.'));
       if (r[`${pole}_rule`]) box.append(node('pre', JSON.stringify(parse(r[`${pole}_rule`], r[`${pole}_rule`]), null, 1)));
       const mix = parse(r[`${pole}_type_mix`], []);
-      box.append(node('p', `Strongest 200 nodes: ${r[`${pole}_num_families`]} families. Types: ` + mix.map((m) => `${m.type} ${Math.round(m.share * 100)}%`).join(', '), 'muted'));
       const fams = parse(r[`${pole}_families`], []);
+      const covered = fams.reduce((n, f) => n + f.family_size, 0);
+      box.append(node('p', `The unit's 200 ${pole === 'positive' ? 'highest' : 'lowest'} nodes (on the half of the nodes the labeller saw) fall into ${r[`${pole}_num_families`]} families of near-duplicates. `
+        + `The table lists ${fams.length === r[`${pole}_num_families`] ? 'all ' + fams.length : 'the first ' + fams.length} of them, one row each, holding ${covered} of the 200 nodes: `
+        + `"family" is how many of the 200 that family holds, and the name and value are its strongest member's. Types among the 200: `
+        + mix.map((m) => `${m.type} ${Math.round(m.share * 100)}%`).join(', ') + '.', 'muted'));
       const table = node('table'); const tb = node('tbody');
-      const hr = node('tr'); ['value', 'family', 'name', 'type'].forEach((h, i) => { const th = node('th', h); if (i < 2) th.className = 'num'; hr.append(th); });
+      const hr = node('tr'); ['value', 'family', 'strongest member', 'type'].forEach((h, i) => { const th = node('th', h); if (i < 2) th.className = 'num'; hr.append(th); });
       fams.forEach((f) => { const tr = node('tr'); [glFmt(f.value), String(f.family_size), f.name, f.type].forEach((v, i) => tr.append(node('td', v, i < 2 ? 'num' : undefined))); tb.append(tr); });
       const th = node('thead'); th.append(hr); table.append(th, tb);
       const wrap = node('div', undefined, 'tablewrap'); wrap.append(table);

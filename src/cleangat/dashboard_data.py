@@ -27,7 +27,7 @@ from cleangat.families import effective_families, family_labels
 from cleangat.features import load_node_table
 
 RUNS = {"residual_layernorm": "checkpoint_epoch_0012", "plain": "checkpoint_epoch_0005"}
-FAMILIES_SHOWN = 12
+FAMILIES_SHOWN = 25  # as many as a dossier keeps
 
 
 def _read_jsonl(path: Path) -> list[dict]:

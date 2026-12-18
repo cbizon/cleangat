@@ -37,3 +37,13 @@ def test_effective_families():
     assert effective_families(np.array([0, 1, 2, 3])) == pytest.approx(4.0)
     assert effective_families(np.zeros(200, dtype=int)) == pytest.approx(1.0)
     assert 1.0 < effective_families(np.array([0] * 9 + [1])) < 2.0
+
+
+def test_link_evidence_matches_the_families():
+    from cleangat.families import link_evidence
+
+    text, categories, names = _setup()
+    ev = link_evidence(np.arange(6), text, categories, names)
+    assert ev["linked"][0, 1] and ev["linked"][2, 3] and not ev["linked"][0, 5]
+    assert ev["same_name"][0, 5] and not ev["same_categories"][0, 5]
+    assert ev["cosine"][0, 1] == pytest.approx(1.0, abs=1e-3)

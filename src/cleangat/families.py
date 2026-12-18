@@ -35,19 +35,31 @@ def name_key(name: str) -> str:
     return _NOT_LETTERS.sub(" ", _BRACKETED.sub(" ", name.lower())).strip()
 
 
-def family_labels(
+def link_evidence(
     index: np.ndarray, text: np.ndarray, categories: np.ndarray, names: np.ndarray, threshold: float = DEFAULT_THRESHOLD
-) -> np.ndarray:
-    """Family id (0..F-1, in order of first appearance) for each node in ``index``."""
+) -> dict[str, np.ndarray]:
+    """The pairwise facts families are built from, for inspecting them.
+
+    ``cosine`` (n, n), ``same_name`` and ``same_categories`` (n, n) booleans,
+    and ``linked``, the pairs joined directly.
+    """
     embedding = np.asarray(text[index], dtype=np.float32)
     norms = np.linalg.norm(embedding, axis=1, keepdims=True)
     embedding = embedding / np.where(norms > 0, norms, 1.0)
-    similar = embedding @ embedding.T >= threshold
+    cosine = embedding @ embedding.T
     keys = np.array([name_key(n) for n in names[index]], dtype=object)
     same_name = (keys[:, None] == keys[None, :]) & (keys[:, None] != "")
     cats = categories[index]
     same_categories = (cats[:, None, :] == cats[None, :, :]).all(axis=2)
-    linked = (similar | same_name) & same_categories
+    linked = ((cosine >= threshold) | same_name) & same_categories
+    return {"cosine": cosine, "same_name": same_name, "same_categories": same_categories, "linked": linked}
+
+
+def family_labels(
+    index: np.ndarray, text: np.ndarray, categories: np.ndarray, names: np.ndarray, threshold: float = DEFAULT_THRESHOLD
+) -> np.ndarray:
+    """Family id (0..F-1, in order of first appearance) for each node in ``index``."""
+    linked = link_evidence(index, text, categories, names, threshold)["linked"]
     _, component = connected_components(sparse.csr_matrix(linked), directed=False)
     # renumber by first appearance, so family 0 holds the strongest node
     _, first = np.unique(component, return_index=True)
