@@ -43,6 +43,19 @@ The vocabulary used throughout:
 - **Pole**: a unit's activation can be strongly positive or strongly
   negative, and the two can mean different things. Both are in scope.
 
+There are two goals, and they are separate:
+
+1. **Label every unit** — say what each of the 768 computes, and test the
+   claim rather than asserting it from a list of top-activating nodes.
+2. **Ask whether the architecture changes how readable the units are** — the
+   same model trained with and without residual connections and LayerNorm,
+   compared on how well its units can be explained. §4.2 covers what those
+   components are and why they might bear on the question.
+
+The second goal is why there are two trained models in this document rather
+than one, and why the two components sit behind flags instead of being
+baked in.
+
 The model exists to be taken apart. That shaped several decisions below in
 ways that a model built purely to predict well would not be.
 
@@ -164,11 +177,92 @@ away. The training edges produce 13,306,236 directed message edges, plus one
 self-loop per node so that a node always retains access to its own features —
 including the 76 nodes that have no training edge at all.
 
-### 4.2 The two architectures
+### 4.2 The two architectures, and why they are the experiment
 
-The comparison the experiment exists to make is residuals and LayerNorm
-against neither. They sit behind flags, and the input projection runs in both
-variants, so nothing else differs.
+The second goal of the project, after labelling units, is to ask whether two
+standard architectural components change how readable those units are. They
+sit behind flags (`--no-residual`, `--no-layernorm`), the input projection
+runs in both variants, and nothing else differs, so the two runs isolate
+exactly those components.
+
+**A residual connection** means a layer *adds to* the representation rather
+than replacing it: `h_k = h_{k-1} + ELU(z_k)` instead of `h_k = ELU(z_k)`.
+The running representation — in transformer interpretability, the *residual
+stream* — passes through the network largely intact, and each layer writes a
+correction into it. Residuals were introduced to make deep networks
+trainable, but at three layers that is not why they are here. The GNN-specific
+reason is **oversmoothing**: every layer replaces a node's embedding with a
+weighted average over its neighbours, and repeated averaging pulls all
+embeddings towards each other, washing out what made a node distinctive. A
+residual preserves the node's earlier state alongside the averaged one. It is
+also why GNNs stay shallow, and so why the circuits we are looking for will
+be short.
+
+**LayerNorm**, as used here, normalises each node's 256 channels against each
+other: subtract the mean across the channels, divide by their standard
+deviation, then apply a learned per-channel gain and bias. It keeps
+activations at a comparable scale from layer to layer, which stabilises
+training and, incidentally, makes channels comparable to one another — the
+plain run's units are twice as wide and its layer-3 range doubles (§9).
+
+#### Why these two, for an interpretability question
+
+The premise of the whole experiment is that a GAT channel has a **privileged
+basis**: it is computed by its own row of weights and passed through a
+per-dimension nonlinearity, so the coordinate axes mean something, in a way
+node2vec's do not. Both components interact with that premise, and not
+obviously in one direction.
+
+Arguments that they *hurt* readability:
+
+- **LayerNorm couples channels.** Subtracting the mean over a node's 256
+  channels makes every channel's value depend on all the others at that node.
+  A unit is then not an independent read-out — "channel 47 is high here" is
+  partly a statement about channels 0–255 collectively. That cuts against the
+  per-dimension nonlinearity being what gives the basis its meaning.
+- **Residuals tie coordinates across layers.** Layer 2's channel 47 is added
+  into the same coordinate as layer 1's channel 47. A feature can be built up
+  across depth in one coordinate, and a single layer's contribution to it is
+  a fragment rather than a thing in itself.
+
+Arguments that they *help*:
+
+- A residual stream gives a **stable basis across depth** — the same
+  coordinate means roughly the same thing at every layer, which is exactly
+  the property that makes transformer residual streams a tractable object of
+  study.
+- LayerNorm keeps every unit on a comparable scale, so "strongly activating"
+  means the same thing for channel 3 and channel 200, and thresholds transfer
+  across units and layers.
+
+Which effect dominates is an empirical question, and the point of running it.
+
+#### Where the question comes from
+
+The design note records this as a test of **[[Paper 18]]'s untested
+architecture claim**, the proposition that architectural choices affect how
+cleanly features align with individual neurons. It is untested because
+testing it means retraining, and nobody retrains a 35B-parameter model twice
+to settle a question about interpretability. This model is 1.4M parameters
+and trains in five and a half hours on one GPU, so we can — and can run
+variants beyond these two later.
+
+Two caveats on that framing. The note's own warning applies: its sources on
+the Paper 18 debate are mostly secondary, and the primary posts should be
+read before the claim is stated precisely or cited. And the comparison turns
+out to be confounded in a way that follows directly from what residuals do —
+`z` is a correction in one architecture and the representation itself in the
+other, so the two runs' units are not the same kind of object. That is taken
+up in §9, and it needs settling before any result here is reported as being
+about interpretability.
+
+#### What would count as an answer
+
+Not the activation statistics in §9. Those describe the units; they do not
+say whether a unit can be *explained*. The answer needs both runs labelled
+and the labels tested — how many units earn an explanation that survives a
+replacement test, and how specific those explanations are. Until then the
+two runs are two sets of numbers that differ, which is not yet a finding.
 
 ```mermaid
 flowchart LR
