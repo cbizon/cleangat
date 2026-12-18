@@ -251,3 +251,18 @@ def test_check_warns_about_a_rule_that_names_nothing(inputs_dir, activations):
     assert "WARNING" in dossier.brief(result)
     real = {"positive": {"text": "genes", "rule": {"type": "Gene"}}}
     assert not any("names no node" in w for w in check(ctx, 1, 0, real)["sign_warnings"])
+
+
+def test_a_narrow_rule_is_judged_only_on_the_nodes_it_names(inputs_dir, activations):
+    """Padding a narrow rule out to a fixed 1% would cap a perfect rule far below 100%."""
+    ctx = load_context(inputs_dir, activations, None)
+    fit_nodes = np.flatnonzero(ctx.fit)
+    z = np.zeros(ctx.facts.nodes.num_nodes)
+    strongest = fit_nodes[:6]
+    z[strongest] = 10.0
+    narrow = np.zeros(len(z), bool)
+    narrow[strongest[:2]] = True  # names 2 of the 6, and every one is right
+    high, _ = dossier.strongest_mask(ctx, z, +1, quantile=0.2)
+    out = dossier.selection_accuracy(ctx, high, narrow, narrow.astype(float))
+    assert out["judged_on"] == 2 and out["precision_at_top"] == pytest.approx(1.0)
+    assert out["recall"] < 1.0  # it is narrow, and recall is what says so

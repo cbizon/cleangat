@@ -424,17 +424,21 @@ def selection_accuracy(ctx: Context, high: np.ndarray, flagged: np.ndarray, rank
     }
     if ranked is not None:
         fit_nodes = np.flatnonzero(ctx.fit)
-        k = int(high[ctx.fit].sum())
+        values = ranked[fit_nodes]
+        # A rule is judged on the nodes it actually picks out, never more. Taking a
+        # fixed 1% would pad a rule naming fewer than that with nodes it says nothing
+        # about, capping a sharp narrow rule far below 100% however right it is: a
+        # perfect rule naming 618 nodes could not pass 39%.
+        k = min(int(high[ctx.fit].sum()), max(int((values > 0).sum()), 1))
         # Ties are broken at random, from a fixed seed. A yes-or-no rule gives one
         # value to every node it names, so ordering those by node index would make
-        # the score depend on where in the graph they happen to sit: flat rules
-        # read 0% that way even when they name the right nodes.
+        # the score depend on where in the graph they happen to sit.
         jitter = np.random.default_rng(0).random(len(fit_nodes))
-        order = np.lexsort((jitter, -ranked[fit_nodes]))
+        order = np.lexsort((jitter, -values))
         picked = fit_nodes[order[:k]]
         out["precision_at_top"] = float(high[picked].mean())
-        cut = ranked[fit_nodes][order[k - 1]] if k else 0.0
-        out["tied_at_cut"] = int((ranked[fit_nodes] == cut).sum())
+        out["judged_on"] = k
+        out["tied_at_cut"] = int((values == values[order[k - 1]]).sum())
     return out
 
 
@@ -681,12 +685,14 @@ def brief(result: dict) -> str:
     for pole, stats in result["poles"].items():
         lines.append(f"{pole}: PRECISION {stats.get('precision_at_top', float('nan')):.1%} "
                      f"against a {stats['base_rate']:.0%} base rate "
-                     f"(ranking its own nodes, {stats.get('tied_at_cut', 0)} tied at the cut; "
+                     f"(its own strongest {stats.get('judged_on', 0)}, "
+                     f"{stats.get('tied_at_cut', 0)} tied at the cut; "
                      f"{stats['precision']:.1%} over all "
                      f"{stats['nodes_the_rule_touches']} it names, recall {stats['recall']:.1%})")
         for i, t in enumerate(stats["per_term"]):
             lines.append(f"  {pole} term[{i}] alone: PRECISION {t.get('precision_at_top', float('nan')):.1%} "
-                         f"({t['precision']:.1%} over all {t['names']} it names, recall {t['recall']:.1%})")
+                         f"(its own strongest {t.get('judged_on', 0)}; {t['precision']:.1%} over all "
+                         f"{t['names']} it names, recall {t['recall']:.1%})")
         for w in stats["hits_share"]:
             lines.append(f"  {pole}: '{w['word']}' is in {w['in_hits']:.0%} of the nodes it gets right "
                          f"and {w['in_misses']:.0%} of the ones it gets wrong")

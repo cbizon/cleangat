@@ -89,10 +89,13 @@ names, which says how broad it is; for a graded count that one sits at the
 base rate by construction, since such a rule names almost everything it
 touches, so read the headline.
 
-The brackets also say how many nodes are tied at the cut. A yes-or-no rule
-gives every node it names the same value, so if it names far more nodes than
-the strongest 1%, its headline is a random sample of them and the two
-numbers converge: read them together there.
+The brackets say how many nodes the headline judged the rule on. A rule
+naming fewer nodes than the strongest 1% is judged only on the ones it
+names, so a narrow rule is not punished for being narrow; recall is what
+says how much of the pole it leaves out. The brackets also say how many
+nodes are tied at the cut: a yes-or-no rule naming far more nodes than the
+strongest 1% is scored on a random sample of them, and there the two
+numbers converge.
 
 Read them together. A real feature scores high on the second: the anatomy
 unit 2:77 reaches 76.6%, a 77-fold lift. A graded count standing in for a
@@ -159,7 +162,7 @@ Values, one number per node:
 | expression | meaning |
 |---|---|
 | `{"count": {"dir": "out", "edge": "treats", "neighbour": "Disease"}}` | number of neighbours the node reaches through that edge type, in that direction, of that primary type |
-| `{"count": {"dir": "in", "edge": "*", "neighbour": {"descendant_of": "GO:0009986"}}}` | `neighbour` may be any predicate, evaluated at the neighbour: here, neighbours that are cell-surface GO terms |
+| `{"count": {"dir": "in", "edge": "*", "neighbour": {"descendant_of": "GO:0009986"}}}` | `neighbour` may be any predicate, evaluated at the neighbour: here, neighbours that are cell-surface GO terms. One labeller called this their most productive move by far — counting neighbours under a GO root (transporters `GO:0022857`, cytoskeleton `GO:0005856`) beat anything in the correlation tables |
 | `{"degree": {}}` | number of message edges in the training graph |
 | `{"depth": {}}` | steps below a root of the subclass hierarchy; −1 if the node is not in it |
 | `{"log1p": EXPR}` | log(1 + value); use it for counts and degree |
