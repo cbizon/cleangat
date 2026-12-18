@@ -56,14 +56,14 @@
   <div class="pair">
     <section class="card" id="fit-chart" data-embeddable data-source="labels">
       <h2>How much does a label add to node type?</h2>
-      <p class="muted">Each dot is a labelled unit. Across: how much of the unit node type alone explains (held-out R²). Up: node type plus the label. Dots on the line add nothing.</p>
+      <p class="muted">Each dot is a labelled unit. Across: predict the unit's value at each node from that node's type alone (one mean per type, fitted on half the nodes), and measure R² on the other half. Up: the same, with the label's rule terms added to the fit. Dots on the dashed line: the label adds nothing to node type. Colour: the labeller's own verdict, written before any scoring (key below).</p>
       <div class="chart dash-skeleton" data-draw="fit-scatter"></div>
       <div class="legend" data-draw="verdict-legend"></div>
     </section>
 
     <section class="card" id="replace-chart" data-embeddable data-source="labels">
       <h2>Does a better fit make a better replacement?</h2>
-      <p class="muted">Across: R² the label adds. Up: replacing the unit with the label's prediction in the model, as a share of the damage switching the unit off does (KL recovery). 1 keeps everything; 0 is no better than a constant; below 0 is worse.</p>
+      <p class="muted">Across: the R² the label adds to node type (the height above the line in the chart beside this). Up: overwrite the unit's values in the model with the label's prediction, rescore fixed validation edges, and compare with switching the unit off (setting it to its mean): the share of that damage, measured as KL, which the replacement avoids. 1: no damage. 0: no better than switching it off. Below 0: worse. Colour: the labeller's verdict.</p>
       <div class="chart dash-skeleton" data-draw="replace-scatter"></div>
     </section>
   </div>
@@ -95,8 +95,9 @@
 
   <section class="card" id="all-units" data-embeddable data-source="units">
     <h2>Every unit: how much it matters, and how block-like it is</h2>
-    <p class="muted">All 768 units of the chosen model, labelled or not. Across: how far the model's predictions move when the unit alone is switched off (KL, log scale). Up: how many distinct families of nodes make up the unit's 200 strongest positive nodes (log scale); 1 means a single block of near-duplicate nodes. Filled dots are labelled.</p>
+    <p class="muted">All 768 units of the chosen model, labelled or not. Across: set the unit to its mean at every node and measure how far the model's predictions on fixed validation edges move (KL, log scale). Up: take the 200 nodes where the unit is highest, group near-duplicates into families (same category set, and text-embedding cosine ≥ 0.985 or the same name once bracketed parts and digits are removed), and count families as exp(entropy of family sizes), log scale. 1: the unit's top end is a single block of near-identical nodes; 200: two hundred unrelated nodes. Colour: the labeller's verdict; grey: not yet labelled.</p>
     <div class="chart dash-skeleton" data-draw="unit-map"></div>
+    <div class="legend" data-draw="unit-legend"></div>
   </section>
 
   <section class="card" id="layers" data-embeddable>
@@ -124,7 +125,7 @@
     <p><b>Labels.</b> 16 random units per layer of each model (seed 1), plus channels 26 and 173 of the residual model's layer 3, which were picked by hand earlier. Each was labelled by an agent following docs/labelling-guide.md, which could test candidate rules against the fitting half of the nodes only. Two agents also searched candidate terms automatically on that half before writing rules.</p>
     <p><b>Held-out R².</b> On the other half of the nodes. "Type R²" fits one mean per primary type; "added R²" is what the label's terms add to that.</p>
     <p><b>KL recovery.</b> The unit is overwritten at every node with the label's prediction (or with the type means) and the model rescored on fixed validation edges. Recovery is the share of the KL that switching the unit off causes which the replacement avoids. Switching one unit off moves predictions very little, so single-unit recoveries are noisy; values far outside 0 to 1 mean a tiny denominator.</p>
-    <p><b>Verdicts</b> are the labeller's own judgement, written before scoring. Read them next to the scores.</p>
+    <p><b>Verdicts</b> are the labeller's own one-word judgement, written into the label before scoring, from docs/labelling-guide.md: <b>feature</b>, a graph pattern beyond node type; <b>type</b>, essentially node type; <b>block</b>, a pole owned by a family of near-identical nodes; <b>text</b>, a theme in the nodes' names the rule language cannot express; <b>mixed</b>, a pole covering several unrelated things; <b>unclear</b>, nothing worked. Read them next to the scores.</p>
   </details>
 </div>
 
@@ -253,6 +254,11 @@
     sel.value = glParams().verdict;
     sel.onchange = () => dash.setParams({ verdict: sel.value || null });
   });
+  dash.draw('unit-legend', (el) => {
+    const grey = document.createElement('span'); grey.style.setProperty('--c', 'var(--cds-chart-muted)'); grey.textContent = 'not labelled';
+    el.replaceChildren(...VERDICTS.map((v) => { const s = document.createElement('span'); s.style.setProperty('--c', glColor(v)); s.textContent = v; return s; }), grey);
+  });
+
   dash.draw('verdict-legend', (el) => {
     el.replaceChildren(...VERDICTS.map((v) => { const s = document.createElement('span'); s.style.setProperty('--c', glColor(v)); s.textContent = v; return s; }));
   });
