@@ -784,10 +784,24 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "suggest":
         layer, channel = (int(x) for x in args.unit.split(":"))
         base = json.loads(args.label.read_text()) if args.label else None
-        for row in suggest(ctx, ctx.z(layer, channel), base):
+        rows = suggest(ctx, ctx.z(layer, channel), base, top=40)
+
+        def show(row):
             flag = "MASS SHIFT " if row["mass_shift"] else "           "
             print(f"R2 {row['added_r2']:+.3f}  {row['pole']:8s} PRECISION {row.get('precision_at_top', 0.0):5.1%} "
                   f"recall {row['recall']:5.1%}  names {row['names']:6d}  {flag}{json.dumps(row['term'])}")
+
+        print("most R2 (what the fit likes; often a mass shift):")
+        for row in rows[:12]:
+            show(row)
+        # Ranking by R^2 alone can be all mass shifts, telling a labeller only what not
+        # to use. These are the same candidates ordered by how well they name nodes.
+        usable = [r for r in rows if not r["mass_shift"] and r["names"] >= MIN_SUPPORT]
+        print("\nmost precise (what actually names the pole):")
+        for row in sorted(usable, key=lambda r: -r.get("precision_at_top", 0.0))[:12]:
+            show(row)
+        if not usable:
+            print("  none: every candidate here only shifts a mean, which is itself the finding")
         return
     if args.command == "check":
         layer, channel = (int(x) for x in args.unit.split(":"))

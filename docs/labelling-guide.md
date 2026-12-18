@@ -145,9 +145,12 @@ Three more commands, same arguments as `check` minus `--label`:
   prefixes, degree and depth. Each line also gives the pole the term points
   to, how many nodes it names, and its precision and recall, because the
   ranking is by R² alone and R² favours a graded count over a large
-  redundant series. **Read the precision column before taking a term**: a
-  term naming 8,000 nodes at 18% is a worse account than one naming 5,000 at
-  27%, whatever their R². It is a screen, not a label. Use a suggested term
+  redundant series. It prints two lists: the candidates the fit likes, which are
+  often mass shifts, and the same candidates ordered by how well they
+  actually name the pole. **Read the second one**: a term naming 8,000 nodes
+  at 18% is a worse account than one naming 5,000 at 27%, whatever their R².
+  If every candidate is marked MASS SHIFT, that is itself the finding about
+  the unit. It is a screen, not a label. Use a suggested term
   only if you can say in the text what it means, and prefer one rule a
   biologist would recognise over three that each add a little.
 - `label-tool lookup ID_OR_TEXT [MORE ...]` finds nodes by id or by text in
