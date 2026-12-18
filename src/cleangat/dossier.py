@@ -373,8 +373,10 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
         for i, weight in enumerate(weights):
             if weight * sign < 0:
                 out["sign_warnings"].append(
-                    f"{pole} term[{i}] fits pulling the other way (coefficient {weight:+.3f}): "
-                    "move it to the other pole, reword the text, or drop it")
+                    f"{pole} term[{i}] fits pulling the other way (coefficient {weight:+.3f}). "
+                    "If its own precision below is good, it is probably redundant with the free "
+                    "per-type mean rather than wrong, and dropping it costs coverage; say so in the "
+                    "evidence. Otherwise move it to the other pole, reword the text, or drop it")
         out["poles"][pole] = {
             "share_of_top_200_the_rule_touches": float(flags[strongest].mean()),
             **pole_accuracy(ctx, z, label[pole], sign, weights=weights),
@@ -555,8 +557,14 @@ def suggest(ctx: Context, z: np.ndarray, label: dict | None = None, top: int = 1
         separates those from a real selector.
         """
         added, sign = gain(x)
-        accuracy = selection_accuracy(ctx.fit, high_pos if sign > 0 else high_neg, x != 0)
-        return {"term": expr, "added_r2": added, "pole": "positive" if sign > 0 else "negative", **accuracy}
+        high = high_pos if sign > 0 else high_neg
+        accuracy = selection_accuracy(ctx.fit, high, x != 0, x * sign)
+        base = float(high[ctx.fit].mean())
+        # A term that buys R^2 while naming nodes no better than chance is shifting a
+        # whole population's mean, not detecting anything: the commonest wrong turn here.
+        mass_shift = added > 0.01 and accuracy.get("precision_at_top", 0.0) < 2 * base
+        return {"term": expr, "added_r2": added, "pole": "positive" if sign > 0 else "negative",
+                "mass_shift": bool(mass_shift), **accuracy}
 
     found = []
     nodes = ctx.facts.nodes
@@ -755,8 +763,9 @@ def main(argv: list[str] | None = None) -> None:
         layer, channel = (int(x) for x in args.unit.split(":"))
         base = json.loads(args.label.read_text()) if args.label else None
         for row in suggest(ctx, ctx.z(layer, channel), base):
-            print(f"R2 {row['added_r2']:+.3f}  {row['pole']:8s} precision {row['precision']:5.1%} "
-                  f"recall {row['recall']:5.1%}  names {row['names']:6d}  {json.dumps(row['term'])}")
+            flag = "MASS SHIFT " if row["mass_shift"] else "           "
+            print(f"R2 {row['added_r2']:+.3f}  {row['pole']:8s} PRECISION {row.get('precision_at_top', 0.0):5.1%} "
+                  f"recall {row['recall']:5.1%}  names {row['names']:6d}  {flag}{json.dumps(row['term'])}")
         return
     if args.command == "check":
         layer, channel = (int(x) for x in args.unit.split(":"))

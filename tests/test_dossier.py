@@ -266,3 +266,15 @@ def test_a_narrow_rule_is_judged_only_on_the_nodes_it_names(inputs_dir, activati
     out = dossier.selection_accuracy(ctx.fit, high, narrow, narrow.astype(float))
     assert out["judged_on"] == 2 and out["precision_at_top"] == pytest.approx(1.0)
     assert out["recall"] < 1.0  # it is narrow, and recall is what says so
+
+
+def test_suggest_flags_a_term_that_only_shifts_a_mean(inputs_dir, activations):
+    """A term buying R² while naming nodes no better than chance is not a detector."""
+    ctx = load_context(inputs_dir, activations, None)
+    z = ctx.z(2, 1)
+    rows = dossier.suggest(ctx, z, top=15)
+    assert all("mass_shift" in r for r in rows)
+    _, base = dossier.strongest_mask(ctx.fit, z, +1)
+    for r in rows:
+        # the flag means exactly: it buys R², and it names nodes no better than twice chance
+        assert r["mass_shift"] == (r["added_r2"] > 0.01 and r["precision_at_top"] < 2 * base)
