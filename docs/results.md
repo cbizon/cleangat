@@ -517,19 +517,70 @@ TracIn comparison should target relations where it demonstrably works.
 
 ## 9. First look at the units
 
-Measured at each run's best checkpoint, over all 316,952 nodes. "Purity" is
-the share of a channel's top-100 nodes belonging to a single Biolink primary
-type — a crude proxy, discussed below. All figures are medians over the
-layer's 256 channels.
+#### What is being measured
 
-| | std | range | frac. positive | purity | ≥90% one type |
-|---|---|---|---|---|---|
-| residual, layer 1 | 1.08 | [−4.5, 4.8] | 0.43 | 0.58 | 51/256 |
-| residual, layer 2 | 1.01 | [−4.1, 4.5] | 0.47 | 0.61 | 62/256 |
-| residual, layer 3 | 1.17 | [−4.6, 5.0] | 0.48 | 0.61 | 54/256 |
-| plain, layer 1 | 2.06 | [−10.1, 8.5] | 0.29 | 0.58 | 40/256 |
-| plain, layer 2 | 2.06 | [−8.9, 8.4] | 0.37 | 0.76 | 94/256 |
-| plain, layer 3 | 2.64 | [−10.6, 10.8] | 0.49 | **0.90** | **130/256** |
+One forward pass over the whole graph, with no sampling, produces for every
+layer `k` a matrix of `316,952 nodes × 256 channels`. Everything in this
+section is a description of that matrix. Nothing is trained or optimised
+here; these are summary statistics of a single forward pass.
+
+The distinction that matters is **row versus column**:
+
+```
+                   channel 0   channel 1    ...   channel 255
+node 0                 0.42       -1.07     ...        0.11     <-- a row:
+node 1                -0.88        2.31     ...       -0.04         node 0's
+  ...                                                               embedding
+node 316,951           1.19       -0.52     ...        0.77         at layer k
+                          |
+                          +-- a column: unit (layer k, channel 0),
+                              one value at every node in the graph
+```
+
+A **row** is what a node looks like to the model at that layer — the usual
+object of study, and what the scorer consumes. A **column** is a *unit*: the
+same learned function evaluated at 316,952 places. Reading columns instead of
+rows is the whole move of this project: the raw material is nothing more than
+the per-layer node embeddings, sliced the other way.
+
+The statistics below are per column, then summarised across the 256 columns
+of a layer:
+
+- **std, range, fraction positive**: over all 316,952 values in the column.
+- **purity**: take the 100 nodes where the column is largest, look up each
+  one's Biolink primary type, and report the share held by the most common
+  one. A channel whose top 100 are all SmallMolecule scores 1.00. A crude
+  proxy for "does this unit have an obvious meaning", and its weaknesses are
+  the subject of the second half of this section.
+- The table reports the **median** over a layer's 256 channels, except the
+  last column, which counts channels.
+
+#### Which quantity, and a warning about the word "residual"
+
+All of it is computed on **`z`** — the quantity we extract (§4.2): a layer's
+own output, after LayerNorm where it is on, before the ELU.
+
+In the table, **"residual + LayerNorm" and "plain" name the two trained
+models**, not two parts of a computation. This is worth stating because the
+word "residual" does double duty in this section. The *residual run* is the
+model trained with residual connections. The *residual stream* is the running
+representation `h` that such a model carries, and in that model `z` is the
+layer's **correction** to the stream rather than the stream itself. So the
+rows labelled "residual" describe corrections, and the rows labelled "plain"
+describe representations. That is not a like-for-like comparison, and it is
+the first of the two confounds discussed below.
+
+Measured at each run's best checkpoint: epoch 12 for the residual + LayerNorm
+run, epoch 5 for the plain one.
+
+| run | layer | std | range | frac. positive | purity | ≥90% one type |
+|---|---|---|---|---|---|---|
+| residual + LayerNorm | 1 | 1.08 | [−4.5, 4.8] | 0.43 | 0.58 | 51/256 |
+| residual + LayerNorm | 2 | 1.01 | [−4.1, 4.5] | 0.47 | 0.61 | 62/256 |
+| residual + LayerNorm | 3 | 1.17 | [−4.6, 5.0] | 0.48 | 0.61 | 54/256 |
+| plain | 1 | 2.06 | [−10.1, 8.5] | 0.29 | 0.58 | 40/256 |
+| plain | 2 | 2.06 | [−8.9, 8.4] | 0.37 | 0.76 | 94/256 |
+| plain | 3 | 2.64 | [−10.6, 10.8] | 0.49 | **0.90** | **130/256** |
 
 **No dead units in either run.** Not one channel of 768, by absolute standard
 deviation or relative to its layer's median. We expected removing the
@@ -557,9 +608,9 @@ something the plain architecture does as information moves up the stack.
 
 Two reasons, and both need settling before the comparison means anything.
 
-**`z` denotes different things in the two models.** With residuals, a layer's
-output is a *correction* to a stream that already carries node type, so a
-unit has no reason to re-encode it. Without residuals, every layer must
+**`z` denotes different things in the two models**, as flagged above. In the
+residual run a layer's output is a *correction* to a stream that already
+carries node type, so a unit has no reason to re-encode it. Without residuals, every layer must
 re-represent whatever it wants to pass forward, type included. Some unknown
 share of the purity gap is that structural difference, not readability.
 
