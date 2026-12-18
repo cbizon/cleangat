@@ -188,7 +188,8 @@ def test_check_reports_precision_and_what_the_hits_share(inputs_dir, activations
     assert dossier.HIGH_QUANTILE <= stats["base_rate"] < 0.1
     assert "hits_share" in stats
     text = dossier.brief(out)
-    assert "precision" in text and "base rate" in text
+    # the ordering-based figure leads, with the breadth figure beside it
+    assert "PRECISION" in text and "base rate" in text and "it names" in text
 
 
 def test_precision_at_top_does_not_punish_a_graded_rule(inputs_dir, activations):

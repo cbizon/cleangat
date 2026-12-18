@@ -81,14 +81,13 @@ and the nodes the fitted label gets most wrong: **under-predicted** (the unit
 is higher than the label says) and **over-predicted**. `--json` gives the
 full output.
 
-**Precision is the test a label has to pass, not R².** It comes two ways and
-both are printed. *Over all of them* is the share of every node your rule
-names that is really among the unit's strongest 1%: that says how broad the
-rule is. *Over its own strongest* ranks the nodes by what your rule predicts
-and asks the same of its top 1%: that says whether the rule orders nodes
-correctly, and it is the fair number for a graded count, which names almost
-everything it touches and so can never do well on the first. The base rate
-is 1% for both.
+**Precision is the test a label has to pass, not R².** The headline number,
+printed as PRECISION, ranks nodes by what your rule predicts and asks what
+share of its strongest 1% are really among the unit's strongest 1%. The base
+rate is 1%. A second number in brackets is the share over every node the rule
+names, which says how broad it is; for a graded count that one sits at the
+base rate by construction, since such a rule names almost everything it
+touches, so read the headline.
 
 Read them together. A real feature scores high on the second: the anatomy
 unit 2:77 reaches 76.6%, a 77-fold lift. A graded count standing in for a

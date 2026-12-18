@@ -657,13 +657,13 @@ def brief(result: dict) -> str:
              "R² carried by each term (drop if removed): "
              + ", ".join(f"{k} {v:+.3f}" for k, v in result.get("term_contributions", {}).items())]
     for pole, stats in result["poles"].items():
-        lines.append(f"{pole}: names {stats['nodes_the_rule_touches']} nodes; "
-                     f"precision {stats['precision']:.1%} over all of them, "
-                     f"{stats.get('precision_at_top', float('nan')):.1%} over its own strongest, "
-                     f"against a {stats['base_rate']:.0%} base rate; recall {stats['recall']:.1%}")
+        lines.append(f"{pole}: PRECISION {stats.get('precision_at_top', float('nan')):.1%} "
+                     f"against a {stats['base_rate']:.0%} base rate "
+                     f"(ranking its own nodes; {stats['precision']:.1%} over all "
+                     f"{stats['nodes_the_rule_touches']} it names, recall {stats['recall']:.1%})")
         for i, t in enumerate(stats["per_term"]):
-            lines.append(f"  {pole} term[{i}] alone: names {t['names']}, precision {t['precision']:.1%}, "
-                         f"{t.get('precision_at_top', float('nan')):.1%} over its strongest, recall {t['recall']:.1%}")
+            lines.append(f"  {pole} term[{i}] alone: PRECISION {t.get('precision_at_top', float('nan')):.1%} "
+                         f"({t['precision']:.1%} over all {t['names']} it names, recall {t['recall']:.1%})")
         for w in stats["hits_share"]:
             lines.append(f"  {pole}: '{w['word']}' is in {w['in_hits']:.0%} of the nodes it gets right "
                          f"and {w['in_misses']:.0%} of the ones it gets wrong")
