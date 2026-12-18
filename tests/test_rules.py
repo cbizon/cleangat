@@ -77,8 +77,6 @@ def test_leaves_counts_atoms():
 def test_check_label():
     good = {"positive": {"text": "genes", "rule": {"type": "Gene"}}, "negative": None}
     check_label(good)
-    with pytest.raises(RuleError, match="at least one pole"):
-        check_label({"positive": None, "negative": None})
     with pytest.raises(RuleError, match="no text"):
         check_label({"positive": {"text": " ", "rule": {"type": "Gene"}}})
     big = {"or": [{"type": "Gene"}] * (MAX_LEAVES + 1)}
@@ -161,3 +159,14 @@ def test_min_and_max_cap_values(facts):
     assert leaves({"min": [{"degree": {}}, 5]}) == 1
     with pytest.raises(RuleError, match="at least one"):
         evaluate({"min": []}, facts)
+
+
+def test_a_label_may_explain_neither_pole(facts):
+    """A unit nothing explains is recorded as such, and scores what node type scores."""
+    z = np.random.default_rng(0).standard_normal(facts.nodes.num_nodes)
+    fit = np.arange(len(z)) % 2 == 0
+    empty = {"positive": None, "negative": None, "verdict": "unclear"}
+    check_label(empty)
+    p = predict(empty, facts, z, fit)
+    assert p.coefficients == {}
+    assert p.held_out_r2 == pytest.approx(p.type_only_r2)

@@ -209,10 +209,13 @@ def terms(pole: dict) -> list:
 
 
 def check_label(label: dict) -> None:
-    """Fail fast on a label that the replacement test could not consume."""
+    """Fail fast on a label that the replacement test could not consume.
+
+    A label with both poles null is allowed: it is the honest record of a
+    unit nothing explains, and it scores exactly what node type scores.
+    Rejecting it only pushes a labeller to keep a term they do not believe.
+    """
     poles = [label.get(p) for p in ("positive", "negative")]
-    if not any(poles):
-        raise RuleError("A label needs at least one pole")
     for name, pole in zip(("positive", "negative"), poles):
         if pole is None:
             continue
@@ -268,7 +271,7 @@ def predict(label: dict, facts: GraphFacts, z: np.ndarray, fit: np.ndarray) -> P
             for i, term in enumerate(terms(label[pole])):
                 columns.append(evaluate(term, facts))
                 names.append(f"{pole}[{i}]")
-    design = np.concatenate([base, np.stack(columns, axis=1)], axis=1)
+    design = np.concatenate([base, np.stack(columns, axis=1)], axis=1) if columns else base
     held = ~fit
 
     def fitted(matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

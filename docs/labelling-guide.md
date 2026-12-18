@@ -217,7 +217,10 @@ Write one JSON file per unit, `labels/L{layer}_C{channel}.json`:
 }
 ```
 
-A pole you cannot explain is `null`, with the reason in `evidence`.
+A pole you cannot explain is `null`, with the reason in `evidence`. Both
+poles may be `null`: that is the right record for a unit nothing explains,
+and it scores exactly what node type scores. Never keep a term you do not
+believe just to have something to submit.
 
 Write labels only through the files and commands here. Do not read the
 activation arrays directly or fit models of your own: everything a label is
