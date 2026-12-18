@@ -19,6 +19,8 @@ evaluate-gat = "cleangat.evaluate:main"
 extract-activations = "cleangat.extract:main"
 replace-units = "cleangat.replace:main"
 label-tool = "cleangat.dossier:main"
+score-labels = "cleangat.score:main"
+build-dashboard-data = "cleangat.dashboard_data:main"
 
 [dependency-groups]
 dev = [
