@@ -100,6 +100,30 @@
     <div class="legend" data-draw="unit-legend"></div>
   </section>
 
+  <section class="card" id="families" data-embeddable>
+    <h2>Families of a unit's strongest nodes</h2>
+    <p class="muted">Take the 200 nodes where the unit is highest (or lowest), on the half of the nodes the labeller saw. Two of them are linked when they have the same Biolink category set and either their SapBERT text embeddings have cosine ≥ 0.985, or their names match once lowercased, with anything in brackets removed and every non-letter turned into a space. A family is a connected group of linked nodes, so two nodes can share a family through a third. Each member row shows why it joined: the cosine to its closest family member, and whether it shares a name with one. Near misses are pairs kept apart that a looser rule would have merged. This follows the unit picked in the table above, or pick one here.</p>
+    <div class="controls">
+      <label>Layer
+        <select class="dash-select" id="fam-layer" aria-label="Layer for families">
+          <option value="1">Layer 1</option><option value="2">Layer 2</option><option value="3">Layer 3</option>
+        </select>
+      </label>
+      <label>Channel (0–255)
+        <input id="fam-channel" type="number" min="0" max="255" step="1" value="0" aria-label="Channel for families">
+      </label>
+      <label>Pole
+        <select class="dash-select" id="fam-pole" aria-label="Pole">
+          <option value="positive">Highest values</option><option value="negative">Lowest values</option>
+        </select>
+      </label>
+    </div>
+    <p data-draw="fam-summary">—</p>
+    <div data-draw="fam-list"></div>
+    <h3>Near misses: kept apart</h3>
+    <div data-draw="fam-near"></div>
+  </section>
+
   <section class="card" id="layers" data-embeddable>
     <h2>Whole layers</h2>
     <p class="muted">Validation MRR of the intact model; with every unit of the layer switched off; with every unit replaced by its mean for each node category; with each unit's weakest 92.2% of values flattened to its median. Then all the labelled units of the layer replaced at once, as KL recovery, by node type and by the labels.</p>
@@ -379,5 +403,92 @@
         .forEach((v, i) => { const td = document.createElement('td'); td.textContent = v; if (i) td.className = 'num'; tr.appendChild(td); });
       return tr;
     }));
+  });
+
+  window.glFamUnit = () => {
+    const p = dash.params();
+    const run = p.run || 'residual_layernorm';
+    const m = /\/(\d):(\d+)$/.exec(p.unit || '');
+    return { run, layer: m ? m[1] : '1', channel: m ? m[2] : '0', pole: p.fam_pole || 'positive' };
+  };
+  dash.onData(() => {
+    const u = glFamUnit();
+    document.querySelectorAll('#fam-layer').forEach((el) => { el.value = u.layer; });
+    document.querySelectorAll('#fam-pole').forEach((el) => { el.value = u.pole; });
+    document.querySelectorAll('#fam-channel').forEach((el) => { if (document.activeElement !== el) el.value = u.channel; });
+  });
+  const famSet = () => {
+    const run = glFamUnit().run;
+    const layer = (document.querySelector('#fam-layer') || {}).value || '1';
+    const input = document.querySelector('#fam-channel');
+    if (!input || !input.validity.valid || input.value === '') return;
+    dash.setParams({ unit: `${run}/${layer}:${Number(input.value)}` });
+  };
+  document.querySelectorAll('#fam-layer').forEach((el) => el.addEventListener('change', famSet));
+  document.querySelectorAll('#fam-channel').forEach((el) => el.addEventListener('change', famSet));
+  document.querySelectorAll('#fam-pole').forEach((el) => el.addEventListener('change', () => dash.setParams({ fam_pole: el.value })));
+
+  window.glFamRows = (prefix) => {
+    const u = glFamUnit();
+    const id = `${prefix}_${u.run}_${u.layer}_${Math.floor(Number(u.channel) / 64)}`;
+    const d = dash.data(id);
+    const key = `${u.run}/${u.layer}:${u.channel}`;
+    return { id, status: d.status, u, key, rows: d.status === 'ok' ? d.data.filter((r) => r.key === key && r.pole === u.pole) : [] };
+  };
+
+  dash.draw('fam-summary', (el) => {
+    const f = glFamRows('fam');
+    if (f.status !== 'ok') { el.textContent = f.status === 'error' ? 'The family list failed to load.' : 'Loading this layer\'s families…'; return; }
+    const sizes = d3.rollups(f.rows, (v) => v.length, (r) => r.family).map(([, n]) => n);
+    const entropy = -d3.sum(sizes, (n) => (n / 200) * Math.log(n / 200));
+    const wrap = document.createElement('span'); wrap.dataset.source = f.id;
+    wrap.textContent = `${f.u.run === 'plain' ? 'Plain' : 'Residual + LayerNorm'}, layer ${f.u.layer}, channel ${f.u.channel}, ${f.u.pole === 'positive' ? 'highest' : 'lowest'} 200 nodes: `
+      + `${sizes.length} families; effective number ${Math.exp(entropy).toFixed(1)}; largest ${d3.max(sizes)} nodes; ${sizes.filter((n) => n === 1).length} nodes on their own.`;
+    el.replaceChildren(wrap);
+  });
+
+  dash.draw('fam-list', (el) => {
+    const f = glFamRows('fam');
+    if (f.status !== 'ok') { el.replaceChildren(); return; }
+    const groups = d3.groups(f.rows, (r) => r.family).sort((a, b) => a[0] - b[0]);
+    const node = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; };
+    const wrap = node('div'); wrap.dataset.source = f.id;
+    groups.forEach(([family, members], i) => {
+      const det = node('details'); if (i < 3) det.open = true;
+      det.append(node('summary', `Family ${family} — ${members.length} node${members.length > 1 ? 's' : ''} — ${members[0].name}`));
+      const table = node('table'); const thead = node('thead'); const hr = node('tr');
+      ['rank', 'value', 'name', 'type', 'id', 'closest member cos', 'name match'].forEach((h, k) => hr.append(node('th', h, k < 2 || k === 5 ? 'num' : undefined)));
+      thead.append(hr); const tbody = node('tbody');
+      members.forEach((m) => {
+        const tr = node('tr');
+        [String(m.rank), glFmt(m.value), m.name, m.type, m.id, m.closest === null ? 'alone' : glFmt(m.closest, 3), m.name_match ? 'yes' : '']
+          .forEach((v, k) => tr.append(node('td', v, k < 2 || k === 5 ? 'num' : undefined)));
+        tbody.append(tr);
+      });
+      table.append(thead, tbody);
+      const tw = node('div', undefined, 'tablewrap'); tw.append(table); det.append(tw);
+      wrap.append(det);
+    });
+    el.replaceChildren(wrap);
+  });
+
+  dash.draw('fam-near', (el) => {
+    const f = glFamRows('near');
+    if (f.status !== 'ok') { el.replaceChildren(); return; }
+    const node = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; };
+    if (!f.rows.length) { el.replaceChildren(node('p', 'None: no pair outside a family came within cosine 0.95, or shared a name across category sets.', 'muted')); return; }
+    const rows = f.rows.slice().sort((a, b) => b.cosine - a.cosine).slice(0, 100);
+    const table = node('table'); table.dataset.source = f.id; const thead = node('thead'); const hr = node('tr');
+    ['cosine', 'node', 'family', 'node', 'family', 'why kept apart'].forEach((h, k) => hr.append(node('th', h, k === 0 || k === 2 || k === 4 ? 'num' : undefined)));
+    thead.append(hr); const tbody = node('tbody');
+    rows.forEach((r) => {
+      const tr = node('tr');
+      [glFmt(r.cosine, 3), r.a, String(r.family_a), r.b, String(r.family_b), r.why_apart]
+        .forEach((v, k) => tr.append(node('td', v, k === 0 || k === 2 || k === 4 ? 'num' : undefined)));
+      tbody.append(tr);
+    });
+    table.append(thead, tbody);
+    const tw = node('div', undefined, 'tablewrap'); tw.append(table);
+    el.replaceChildren(...(f.rows.length > 100 ? [node('p', `Showing the closest 100 of ${f.rows.length}.`, 'muted')] : []), tw);
   });
 </script>

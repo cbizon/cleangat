@@ -61,3 +61,18 @@ def test_build_without_labels(inputs_dir, pipeline, tmp_path):
     (pipeline / "labels" / "tiny" / "scores.json").unlink()
     counts = dashboard_data.build(pipeline, inputs_dir, tmp_path / "d")
     assert counts == {"units": 24, "labels": 0, "layers": 3}
+
+
+def test_build_families_lists_every_top_node_with_its_family(inputs_dir, pipeline, tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard_data, "TOP", 10)
+    monkeypatch.setattr(dashboard_data, "NEAR_LOW", -1.0)  # call every split a near miss, so the file is exercised
+    counts = dashboard_data.build_families(pipeline, inputs_dir, tmp_path / "d")
+    assert counts == {"tiny_1": 160, "tiny_2": 160, "tiny_3": 160}  # 8 channels x 2 poles x 10 nodes
+    assert sorted(f.name for f in (tmp_path / "d").glob("families_*")) == [f"families_tiny_{l}_0.json" for l in (1, 2, 3)]
+    members = json.loads((tmp_path / "d" / "families_tiny_3_0.json").read_text())
+    pole = [m for m in members if m["key"] == "tiny/3:4" and m["pole"] == "negative"]
+    assert [m["rank"] for m in pole] == list(range(1, 11))
+    assert all(m["size"] == sum(o["family"] == m["family"] for o in pole) for m in pole)
+    assert all((m["closest"] is None) == (m["size"] == 1) for m in pole)
+    near = json.loads((tmp_path / "d" / "near_tiny_3_0.json").read_text())
+    assert near and all(n["family_a"] != n["family_b"] for n in near if n["key"] == "tiny/3:4")
