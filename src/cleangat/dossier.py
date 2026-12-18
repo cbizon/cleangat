@@ -395,16 +395,16 @@ def _name_tokens(name: str) -> set[str]:
     return {w for w in TOKEN.split(name.lower()) if len(w) >= 4}
 
 
-def strongest_mask(ctx: Context, z: np.ndarray, sign: int, quantile: float = HIGH_QUANTILE) -> tuple[np.ndarray, float]:
+def strongest_mask(fit: np.ndarray, z: np.ndarray, sign: int, quantile: float = HIGH_QUANTILE) -> tuple[np.ndarray, float]:
     """The fitting nodes in the top ``quantile`` on one side, and the realized share they are."""
-    fit_nodes = np.flatnonzero(ctx.fit)
+    fit_nodes = np.flatnonzero(fit)
     cut = max(1, int(len(fit_nodes) * quantile))
     high = np.zeros(len(z), bool)
     high[fit_nodes[np.argsort(-sign * z[fit_nodes])[:cut]]] = True
     return high, cut / len(fit_nodes)
 
 
-def selection_accuracy(ctx: Context, high: np.ndarray, flagged: np.ndarray, ranked: np.ndarray | None = None) -> dict:
+def selection_accuracy(fit: np.ndarray, high: np.ndarray, flagged: np.ndarray, ranked: np.ndarray | None = None) -> dict:
     """How well a rule picks out ``high``, both ways a rule can be read.
 
     ``precision`` is over every node the rule names, which says how broad it
@@ -415,21 +415,21 @@ def selection_accuracy(ctx: Context, high: np.ndarray, flagged: np.ndarray, rank
     what share of its strongest ``len(high)`` are really strongest. For a
     yes-or-no rule naming fewer nodes than that, the two agree.
     """
-    flagged = flagged & ctx.fit
+    flagged = flagged & fit
     n = int(flagged.sum())
     out = {
         "names": n,
         "precision": float(high[flagged].mean()) if n else 0.0,
-        "recall": float(flagged[high & ctx.fit].mean()),
+        "recall": float(flagged[high & fit].mean()),
     }
     if ranked is not None:
-        fit_nodes = np.flatnonzero(ctx.fit)
+        fit_nodes = np.flatnonzero(fit)
         values = ranked[fit_nodes]
         # A rule is judged on the nodes it actually picks out, never more. Taking a
         # fixed 1% would pad a rule naming fewer than that with nodes it says nothing
         # about, capping a sharp narrow rule far below 100% however right it is: a
         # perfect rule naming 618 nodes could not pass 39%.
-        k = min(int(high[ctx.fit].sum()), max(int((values > 0).sum()), 1))
+        k = min(int(high[fit].sum()), max(int((values > 0).sum()), 1))
         # Ties are broken at random, from a fixed seed. A yes-or-no rule gives one
         # value to every node it names, so ordering those by node index would make
         # the score depend on where in the graph they happen to sit.
@@ -458,7 +458,7 @@ def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: 
     the rule says.
     """
     fit = ctx.fit
-    high, base = strongest_mask(ctx, z, sign, quantile)
+    high, base = strongest_mask(ctx.fit, z, sign, quantile)
     values = [evaluate(t, ctx.facts) for t in terms(pole)]
     coefs = weights if weights is not None else [1.0] * len(values)
     parts = [v != 0 for v in values]
@@ -482,10 +482,10 @@ def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: 
         shared.sort(key=lambda r: r["in_misses"] - r["in_hits"])
     return {
         "nodes_the_rule_touches": n,
-        **selection_accuracy(ctx, high, flagged, contribution),
+        **selection_accuracy(ctx.fit, high, flagged, contribution),
         "base_rate": base,  # the realized share called strongest, which precision is read against
         # per term as well: a sharp term's precision is otherwise hidden by a broad one it sits beside
-        "per_term": [selection_accuracy(ctx, high, part, c * v * sign)
+        "per_term": [selection_accuracy(ctx.fit, high, part, c * v * sign)
                      for part, c, v in zip(parts, coefs, values)] if len(parts) > 1 else [],
         "hits_share": shared[:3],
     }
@@ -535,8 +535,8 @@ def suggest(ctx: Context, z: np.ndarray, label: dict | None = None, top: int = 1
     rf = residual[fit]
     rss = float(rf @ rf)
 
-    high_pos, _ = strongest_mask(ctx, z, +1)
-    high_neg, _ = strongest_mask(ctx, z, -1)
+    high_pos, _ = strongest_mask(ctx.fit, z, +1)
+    high_neg, _ = strongest_mask(ctx.fit, z, -1)
 
     def gain(x: np.ndarray) -> tuple[float, int]:
         """R^2 the term would add, and which pole it points to."""
@@ -555,7 +555,7 @@ def suggest(ctx: Context, z: np.ndarray, label: dict | None = None, top: int = 1
         separates those from a real selector.
         """
         added, sign = gain(x)
-        accuracy = selection_accuracy(ctx, high_pos if sign > 0 else high_neg, x != 0)
+        accuracy = selection_accuracy(ctx.fit, high_pos if sign > 0 else high_neg, x != 0)
         return {"term": expr, "added_r2": added, "pole": "positive" if sign > 0 else "negative", **accuracy}
 
     found = []

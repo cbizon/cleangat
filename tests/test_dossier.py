@@ -234,8 +234,8 @@ def test_precision_at_top_breaks_ties_fairly(inputs_dir, activations):
     z[fit_nodes[-6:]] = 10.0  # the unit's strongest nodes are the LAST ones by index
     flat = np.zeros(len(z), bool)
     flat[fit_nodes[-12:]] = True  # a rule naming them, plus as many again, all tied
-    high, _ = dossier.strongest_mask(ctx, z, +1, quantile=0.2)
-    out = dossier.selection_accuracy(ctx, high, flat, flat.astype(float))
+    high, _ = dossier.strongest_mask(ctx.fit, z, +1, quantile=0.2)
+    out = dossier.selection_accuracy(ctx.fit, high, flat, flat.astype(float))
     assert out["tied_at_cut"] == 12
     # ordering ties by index would put the strongest last and score 0; a fair draw does not
     assert out["precision_at_top"] > 0.0
@@ -262,7 +262,7 @@ def test_a_narrow_rule_is_judged_only_on_the_nodes_it_names(inputs_dir, activati
     z[strongest] = 10.0
     narrow = np.zeros(len(z), bool)
     narrow[strongest[:2]] = True  # names 2 of the 6, and every one is right
-    high, _ = dossier.strongest_mask(ctx, z, +1, quantile=0.2)
-    out = dossier.selection_accuracy(ctx, high, narrow, narrow.astype(float))
+    high, _ = dossier.strongest_mask(ctx.fit, z, +1, quantile=0.2)
+    out = dossier.selection_accuracy(ctx.fit, high, narrow, narrow.astype(float))
     assert out["judged_on"] == 2 and out["precision_at_top"] == pytest.approx(1.0)
     assert out["recall"] < 1.0  # it is narrow, and recall is what says so

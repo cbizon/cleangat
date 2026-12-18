@@ -33,7 +33,8 @@ import torch
 from cleangat.features import GraphFacts, build_graph_facts
 from cleangat.graph_data import load_inputs
 from cleangat.replace import DEFAULT_LOSS_TRIPLES, DEFAULT_RANK_TRIPLES, Harness, build_harness, fit_mask, layer_replacements, unit_sweep
-from cleangat.rules import predict, type_design
+from cleangat.dossier import selection_accuracy, strongest_mask
+from cleangat.rules import evaluate, predict, terms, type_design
 
 
 def load_labels(labels_dir: Path) -> list[dict]:
@@ -53,6 +54,28 @@ def type_values(facts: GraphFacts, z: np.ndarray, fit: np.ndarray) -> np.ndarray
     design = type_design(facts, fit)
     coef, *_ = np.linalg.lstsq(design[fit], z[fit], rcond=None)
     return design @ coef
+
+
+def label_precision(label: dict, facts: GraphFacts, z: np.ndarray, fit: np.ndarray, coefficients: dict) -> dict:
+    """Each pole's precision and recall, beside its fit.
+
+    A label can add almost no R^2 and still name the right nodes, when node
+    type already supplies the pole's mean and the rule supplies the ordering
+    within it. Two labellers found poles like that at 33-37% precision with
+    under 0.01 added R^2, so a score read from loss or R^2 alone would call
+    them node type and be wrong.
+    """
+    out = {}
+    for pole, sign in (("positive", 1), ("negative", -1)):
+        if not label.get(pole):
+            continue
+        high, base = strongest_mask(fit, z, sign)
+        parts = [evaluate(t, facts) for t in terms(label[pole])]
+        weights = [coefficients.get(f"{pole}[{i}]", 0.0) for i in range(len(parts))]
+        flagged = np.any([p != 0 for p in parts], axis=0)
+        contribution = sum(w * v for w, v in zip(weights, parts)) * sign
+        out[pole] = {"base_rate": base, **selection_accuracy(fit, high, flagged, contribution)}
+    return out
 
 
 def held_out_scores(
@@ -76,6 +99,7 @@ def held_out_scores(
             sink(layer, channel, "type", type_values(facts, z, fit))
         records.append({
             "layer": layer, "channel": channel,
+            "precision": label_precision(label, facts, z, fit, p.coefficients),
             "verdict": label.get("verdict"), "pole_verdicts": label.get("pole_verdicts"), "confidence": label.get("confidence"),
             "held_out_r2": p.held_out_r2, "type_only_r2": p.type_only_r2, "added_r2": p.held_out_r2 - p.type_only_r2,
             "held_out_correlation": p.held_out_correlation, "coefficients": p.coefficients,

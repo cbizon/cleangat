@@ -52,6 +52,12 @@ def test_main_scores_held_out_fit_and_replacement(inputs_dir, checkpoint, setup,
     main(common + ["--no-replacement"])
     quick = json.loads(out.read_text())
     assert [(u["layer"], u["channel"]) for u in quick["units"]] == [(1, 2), (3, 0), (3, 5)]
+    # precision travels with the fit: a label can name the right nodes while adding almost no R^2
+    for unit in quick["units"]:
+        assert set(unit["precision"]) == {"positive"}
+        stats = unit["precision"]["positive"]
+        assert 0.0 <= stats["precision"] <= 1.0 and 0.0 <= stats["precision_at_top"] <= 1.0
+        assert stats["names"] > 0 and stats["base_rate"] > 0
     assert all(u["added_r2"] == pytest.approx(u["held_out_r2"] - u["type_only_r2"]) for u in quick["units"])
     assert "layers_together" not in quick
 
