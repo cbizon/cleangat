@@ -128,6 +128,9 @@ def test_lookup_and_vocabulary(inputs_dir, activations):
     ctx = load_context(inputs_dir, activations, None)
     assert dossier.lookup(ctx, "N:7")[0]["id"] == "N:7"
     assert all("node 1" in r["name"] for r in dossier.lookup(ctx, "node 1"))
+    # ranked so the best descendant_of roots come first, which degree alone buried
+    counts = [r["descendants"] for r in dossier.lookup(ctx, "node")]
+    assert counts == sorted(counts, reverse=True)
     vocab = dossier.vocabulary(ctx)
     assert "treats" in vocab["relations"] and "Gene" in vocab["types"] and vocab["prefixes"][0].startswith("N (")
 

@@ -661,13 +661,27 @@ def render_families(report: dict, near_shown: int = 40) -> str:
 
 
 def lookup(ctx: Context, query: str, limit: int = 20) -> list[dict]:
-    """Nodes whose id equals, or whose name contains, ``query`` (case-insensitive)."""
+    """Nodes whose id equals, or whose name contains, ``query`` (case-insensitive).
+
+    Ranked by how many descendants each has in the subclass hierarchy, then by
+    degree. Ranking by degree alone buried exactly what the search is usually
+    for: an ontology root to put in ``descendant_of``, which is high in the
+    hierarchy and often sparsely connected in the message graph.
+    """
     nodes = ctx.facts.nodes
     q = query.lower()
     exact = np.flatnonzero(nodes.ids == query)
-    rest = [i for i, name in enumerate(nodes.names) if q in name.lower()][: 4 * limit]
-    order = list(exact) + sorted((i for i in rest if i not in set(exact)), key=lambda i: -ctx.facts.degree[i])
-    return [_node_row(ctx, i, float("nan")) for i in order[:limit]]
+    rest = [i for i, name in enumerate(nodes.names) if q in name.lower()][: 8 * limit]
+    candidates = [i for i in rest if i not in set(exact.tolist())]
+    below = {i: int(ctx.facts.hierarchy.descendants(np.array([i]), include_self=False).sum()) for i in candidates}
+    order = list(exact) + sorted(candidates, key=lambda i: (-below[i], -ctx.facts.degree[i]))
+    rows = []
+    for i in order[:limit]:
+        descendants = below.get(i)
+        if descendants is None:
+            descendants = int(ctx.facts.hierarchy.descendants(np.array([i]), include_self=False).sum())
+        rows.append({**_node_row(ctx, i, float("nan")), "descendants": descendants})
+    return rows
 
 
 def vocabulary(ctx: Context) -> dict[str, list[str]]:
@@ -759,7 +773,8 @@ def main(argv: list[str] | None = None) -> None:
             # makes descendant_of reject the whole label
             print(f"{query}: {'no node of that id, and no name contains it' if not rows else ''}")
             for row in rows:
-                print(f"  {row['id']}  {row['name'][:80]}  [{row['type']}, degree {row['degree']}, depth {row['depth']}]")
+                print(f"  {row['id']}  {row['name'][:70]}  [{row['type']}, {row['descendants']} below it, "
+                      f"degree {row['degree']}, depth {row['depth']}]")
         return
     if args.command == "families":
         layer, channel = (int(x) for x in args.unit.split(":"))

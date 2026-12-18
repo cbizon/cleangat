@@ -156,7 +156,9 @@ Three more commands, same arguments as `check` minus `--label`:
   rule: many roots are absent from this reduced graph (HP:0000707,
   GO:0010033, GO:0072358 and CHEBI:26834 all are), and `descendant_of` on a
   missing id rejects the whole label. Several ids can be checked in one
-  call.
+  call. Hits are ranked by how many descendants each has in the subclass
+  hierarchy, since that is what makes a useful `descendant_of` root, and the
+  count is printed beside each.
 - `label-tool vocab` lists every relation, primary type, category and
   identifier prefix a rule may name.
 
