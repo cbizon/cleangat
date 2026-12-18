@@ -199,9 +199,11 @@ def test_precision_at_top_does_not_punish_a_graded_rule(inputs_dir, activations)
     z = degree.copy()  # a unit that IS degree: the graded rule orders it exactly
     pole = {"text": "well connected", "rule": {"degree": {}}}
     out = dossier.pole_accuracy(ctx, z, pole, +1, quantile=0.2)
-    assert out["precision_at_top"] == pytest.approx(1.0)
+    # nodes of equal degree are tied, and a fair draw among them caps the score below 1
+    assert out["precision_at_top"] >= 0.8 and out["tied_at_cut"] > 1
     # naming every node, plain precision can only reach the base rate, which is the flaw it answers
     assert out["precision"] == pytest.approx(out["base_rate"])
+    assert out["precision_at_top"] > out["precision"]
 
 
 def test_per_term_precision_uses_each_term_and_its_sign(inputs_dir, activations):
@@ -222,3 +224,18 @@ def test_check_warns_when_a_term_fits_the_other_way(inputs_dir, activations):
     assert "WARNING" in dossier.brief(check(ctx, 1, 0, backwards))
     right_way = {"positive": {"text": "hubs", "rule": {"log1p": {"degree": {}}}}}
     assert check(ctx, 1, 0, right_way)["sign_warnings"] == []
+
+
+def test_precision_at_top_breaks_ties_fairly(inputs_dir, activations):
+    """A flat yes-or-no rule must not score by where its nodes sit in the graph."""
+    ctx = load_context(inputs_dir, activations, None)
+    fit_nodes = np.flatnonzero(ctx.fit)
+    z = np.zeros(ctx.facts.nodes.num_nodes)
+    z[fit_nodes[-6:]] = 10.0  # the unit's strongest nodes are the LAST ones by index
+    flat = np.zeros(len(z), bool)
+    flat[fit_nodes[-12:]] = True  # a rule naming them, plus as many again, all tied
+    high, _ = dossier.strongest_mask(ctx, z, +1, quantile=0.2)
+    out = dossier.selection_accuracy(ctx, high, flat, flat.astype(float))
+    assert out["tied_at_cut"] == 12
+    # ordering ties by index would put the strongest last and score 0; a fair draw does not
+    assert out["precision_at_top"] > 0.0

@@ -89,6 +89,11 @@ names, which says how broad it is; for a graded count that one sits at the
 base rate by construction, since such a rule names almost everything it
 touches, so read the headline.
 
+The brackets also say how many nodes are tied at the cut. A yes-or-no rule
+gives every node it names the same value, so if it names far more nodes than
+the strongest 1%, its headline is a random sample of them and the two
+numbers converge: read them together there.
+
 Read them together. A real feature scores high on the second: the anatomy
 unit 2:77 reaches 76.6%, a 77-fold lift. A graded count standing in for a
 redundant series scores middling on both: unit 1:210 gets 16.1% and 9.9%. A

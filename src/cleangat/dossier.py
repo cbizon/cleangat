@@ -419,8 +419,16 @@ def selection_accuracy(ctx: Context, high: np.ndarray, flagged: np.ndarray, rank
     if ranked is not None:
         fit_nodes = np.flatnonzero(ctx.fit)
         k = int(high[ctx.fit].sum())
-        picked = fit_nodes[np.argsort(-ranked[fit_nodes], kind="stable")[:k]]
+        # Ties are broken at random, from a fixed seed. A yes-or-no rule gives one
+        # value to every node it names, so ordering those by node index would make
+        # the score depend on where in the graph they happen to sit: flat rules
+        # read 0% that way even when they name the right nodes.
+        jitter = np.random.default_rng(0).random(len(fit_nodes))
+        order = np.lexsort((jitter, -ranked[fit_nodes]))
+        picked = fit_nodes[order[:k]]
         out["precision_at_top"] = float(high[picked].mean())
+        cut = ranked[fit_nodes][order[k - 1]] if k else 0.0
+        out["tied_at_cut"] = int((ranked[fit_nodes] == cut).sum())
     return out
 
 
@@ -667,7 +675,8 @@ def brief(result: dict) -> str:
     for pole, stats in result["poles"].items():
         lines.append(f"{pole}: PRECISION {stats.get('precision_at_top', float('nan')):.1%} "
                      f"against a {stats['base_rate']:.0%} base rate "
-                     f"(ranking its own nodes; {stats['precision']:.1%} over all "
+                     f"(ranking its own nodes, {stats.get('tied_at_cut', 0)} tied at the cut; "
+                     f"{stats['precision']:.1%} over all "
                      f"{stats['nodes_the_rule_touches']} it names, recall {stats['recall']:.1%})")
         for i, t in enumerate(stats["per_term"]):
             lines.append(f"  {pole} term[{i}] alone: PRECISION {t.get('precision_at_top', float('nan')):.1%} "
