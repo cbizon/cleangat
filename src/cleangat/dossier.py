@@ -28,7 +28,7 @@ import numpy as np
 from cleangat.families import effective_families, family_labels
 from cleangat.features import GraphFacts, build_graph_facts
 from cleangat.replace import fit_mask
-from cleangat.rules import RuleError, check_label, evaluate, predict
+from cleangat.rules import RuleError, check_label, evaluate, predict, terms, type_design
 
 TOP = 200
 FAMILIES_SHOWN = 25
@@ -46,8 +46,6 @@ class Context:
     activations_dir: Path
     fit: np.ndarray
     log_counts: object  # scipy csr, log1p of neighbour counts
-    count_mean: np.ndarray
-    count_std: np.ndarray
     importance: dict[tuple[int, int], dict]
 
     def z(self, layer: int, channel: int) -> np.ndarray:
@@ -67,9 +65,6 @@ def load_context(inputs_dir: Path, activations_dir: Path, replacement_dir: Path 
     facts = build_graph_facts(inputs_dir)
     fit = fit_mask(facts.nodes.num_nodes, seed)
     log_counts = facts.neighbour_counts.log1p().tocsr()
-    fit_rows = log_counts[fit]
-    mean = np.asarray(fit_rows.mean(axis=0)).ravel()
-    sq = np.asarray(fit_rows.multiply(fit_rows).mean(axis=0)).ravel()
     importance = {}
     if replacement_dir is not None and (replacement_dir / "units.jsonl").exists():
         for line in (replacement_dir / "units.jsonl").read_text().splitlines():
@@ -82,15 +77,14 @@ def load_context(inputs_dir: Path, activations_dir: Path, replacement_dir: Path 
         activations_dir=activations_dir,
         fit=fit,
         log_counts=log_counts,
-        count_mean=mean,
-        count_std=np.sqrt(np.maximum(sq - mean**2, 0.0)),
         importance=importance,
     )
 
 
-def _held_out_r2(prediction: np.ndarray, z: np.ndarray, held: np.ndarray) -> float:
-    residual = z[held] - prediction[held]
-    total = z[held] - z[held].mean()
+def _r2_on(prediction: np.ndarray, z: np.ndarray, nodes: np.ndarray) -> float:
+    """R^2 of ``prediction`` for ``z`` over the nodes in the mask ``nodes``."""
+    residual = z[nodes] - prediction[nodes]
+    total = z[nodes] - z[nodes].mean()
     return 1.0 - float(residual @ residual) / float(total @ total)
 
 
@@ -101,19 +95,30 @@ def type_only_r2(ctx: Context, z: np.ndarray) -> float:
     sums = np.bincount(types[ctx.fit], weights=z[ctx.fit], minlength=k)
     counts = np.bincount(types[ctx.fit], minlength=k)
     means = np.where(counts > 0, sums / np.maximum(counts, 1), z[ctx.fit].mean())
-    return _held_out_r2(means[types], z, ~ctx.fit)
+    return _r2_on(means[types], z, ~ctx.fit)
 
 
-def correlations(ctx: Context, z: np.ndarray, top: int = 10) -> dict[str, list[dict]]:
-    """Pearson correlation of the unit with each log neighbour count, and with type, degree and depth."""
-    fit = ctx.fit
-    zf = z[fit]
+def correlations(ctx: Context, z: np.ndarray, top: int = 10, within: np.ndarray | None = None) -> dict[str, list[dict]]:
+    """Pearson correlation of the unit with each log neighbour count, and with type, degree and depth.
+
+    Over the fitting half, or over the fitting nodes in ``within`` (a mask).
+    Within one type the picture can reverse: in residual 3:26, degree runs
+    one way in genes and the other in small molecules.
+    """
+    rows_mask = ctx.fit if within is None else ctx.fit & within
+    zf = z[rows_mask]
+    if len(zf) < MIN_SUPPORT or zf.std() == 0:
+        return {"positive": [], "negative": []}
     zc = (zf - zf.mean()) / zf.std()
-    rows = ctx.log_counts[fit]
-    cov = np.asarray(rows.T @ zc).ravel() / fit.sum()
+    rows = ctx.log_counts[rows_mask]
+    n = rows_mask.sum()
+    mean = np.asarray(rows.mean(axis=0)).ravel()
+    sq = np.asarray(rows.multiply(rows).mean(axis=0)).ravel()
+    std = np.sqrt(np.maximum(sq - mean**2, 0.0))
+    cov = np.asarray(rows.T @ zc).ravel() / n
     support = np.asarray((rows > 0).sum(axis=0)).ravel()
     with np.errstate(invalid="ignore", divide="ignore"):
-        r = np.where((ctx.count_std > 0) & (support >= MIN_SUPPORT), cov / ctx.count_std, 0.0)
+        r = np.where((std > 1e-9) & (support >= MIN_SUPPORT), cov / std, 0.0)
     found = []
     for column in np.argsort(-np.abs(r))[: 4 * top]:
         if r[column] == 0:
@@ -121,14 +126,43 @@ def correlations(ctx: Context, z: np.ndarray, top: int = 10) -> dict[str, list[d
         found.append({"feature": {"log1p": {"count": ctx.facts.describe_column(int(column))}}, "r": float(r[column]),
                       "nodes_with_any": int(support[column])})
     nodes = ctx.facts.nodes
-    for t, name in enumerate(nodes.type_names):
-        indicator = (nodes.primary_type[fit] == t).astype(np.float64)
-        if indicator.sum() >= MIN_SUPPORT:
-            found.append({"feature": {"type": name}, "r": float(np.corrcoef(indicator, zf)[0, 1]), "nodes_with_any": int(indicator.sum())})
-    for feature, values in (({"log1p": {"degree": {}}}, np.log1p(ctx.facts.degree[fit])), ({"depth": {}}, ctx.facts.hierarchy.depth[fit])):
-        found.append({"feature": feature, "r": float(np.corrcoef(values.astype(np.float64), zf)[0, 1]), "nodes_with_any": int(fit.sum())})
+    if within is None:
+        for t, name in enumerate(nodes.type_names):
+            indicator = (nodes.primary_type[rows_mask] == t).astype(np.float64)
+            if indicator.sum() >= MIN_SUPPORT:
+                found.append({"feature": {"type": name}, "r": float(np.corrcoef(indicator, zf)[0, 1]), "nodes_with_any": int(indicator.sum())})
+    for feature, values in (({"log1p": {"degree": {}}}, np.log1p(ctx.facts.degree[rows_mask])), ({"depth": {}}, ctx.facts.hierarchy.depth[rows_mask])):
+        values = values.astype(np.float64)
+        if values.std() > 0:
+            found.append({"feature": feature, "r": float(np.corrcoef(values, zf)[0, 1]), "nodes_with_any": int(n)})
     found.sort(key=lambda f: -f["r"])
-    return {"positive": found[:top], "negative": sorted(found[-top:], key=lambda f: f["r"])}
+    return {"positive": [f for f in found[:top] if f["r"] > 0], "negative": [f for f in sorted(found[-top:], key=lambda f: f["r"]) if f["r"] < 0]}
+
+
+def within_type(ctx: Context, z: np.ndarray, types: list[int], top: int = 6) -> list[dict]:
+    """Correlations inside each of ``types``: what varies the unit among nodes of one type."""
+    out = []
+    for t in types:
+        mask = ctx.facts.nodes.primary_type == t
+        out.append({"type": ctx.facts.nodes.type_names[t], "nodes": int((mask & ctx.fit).sum()),
+                    **correlations(ctx, z, top=top, within=mask)})
+    return out
+
+
+def source_means(ctx: Context, z: np.ndarray, min_nodes: int = 30, shown: int = 8) -> dict[str, list[dict]]:
+    """The unit's mean in each (primary type, identifier prefix) group: which vocabularies sit where.
+
+    Found the pilot's lipid block: SMPDB pathways high, every other pathway source low.
+    """
+    nodes = ctx.facts.nodes
+    fit = np.flatnonzero(ctx.fit)
+    keys = np.char.add(np.char.add(np.array([nodes.type_names[t] for t in nodes.primary_type[fit]]), " / "),
+                       nodes.prefixes[fit].astype(str))
+    unique, inverse, counts = np.unique(keys, return_inverse=True, return_counts=True)
+    means = np.bincount(inverse, weights=z[fit]) / counts
+    groups = [{"group": str(unique[i]), "nodes": int(counts[i]), "mean": round(float(means[i]), 3)}
+              for i in np.argsort(-means) if counts[i] >= min_nodes]
+    return {"highest": groups[:shown], "lowest": groups[::-1][:shown]}
 
 
 def _node_row(ctx: Context, node: int, value: float) -> dict:
@@ -221,8 +255,19 @@ def build_dossier(ctx: Context, run: str, layer: int, channel: int) -> dict:
         "positive": pole_summary(ctx, z, +1),
         "negative": pole_summary(ctx, z, -1),
         "correlations": correlations(ctx, z),
+        "within_type": within_type(ctx, z, _pole_types(ctx, z)),
+        "source_means": source_means(ctx, z),
         "middle": middle_samples(ctx, z, seed=layer * 1000 + channel),
     }
+
+
+def _pole_types(ctx: Context, z: np.ndarray, count: int = 3) -> list[int]:
+    """The primary types most common among both poles' strongest nodes."""
+    fit = np.flatnonzero(ctx.fit)
+    order = np.argsort(z[fit])
+    extremes = np.concatenate([fit[order[:TOP]], fit[order[-TOP:]]])
+    tally = np.bincount(ctx.facts.nodes.primary_type[extremes], minlength=len(ctx.facts.nodes.type_names))
+    return [int(t) for t in np.argsort(-tally)[:count] if tally[t]]
 
 
 def render_markdown(d: dict) -> str:
@@ -234,7 +279,8 @@ def render_markdown(d: dict) -> str:
         f"mean {dist['mean']:.3f}, std {dist['std']:.3f}, positive at {dist['frac_positive']:.0%} of nodes.",
         "Quantiles: " + ", ".join(f"{k} {v:.2f}" for k, v in dist["quantiles"].items()),
         "",
-        f"**Node type alone** (mean per primary type) explains held-out R² = {d['type_only_r2']:.3f} of this unit.",
+        f"**Node type alone** (mean per primary type) explains held-out R² = {d['type_only_r2']:.3f} of this unit. "
+        "Labels get node type for free and are judged on what they add to this.",
         "",
     ]
     if d["importance"]:
@@ -269,6 +315,19 @@ def render_markdown(d: dict) -> str:
         for c in d["correlations"][sign]:
             lines.append(f"- r = {c['r']:+.3f}: `{json.dumps(c['feature'])}` (nodes_with_any {c['nodes_with_any']})")
         lines.append("")
+    lines += ["## Within the commonest types",
+              "Correlations among nodes of one type only, which can differ from the all-node picture.", ""]
+    for block in d["within_type"]:
+        lines.append(f"**{block['type']}** ({block['nodes']} fitting nodes)")
+        for sign in ("positive", "negative"):
+            for c in block[sign]:
+                lines.append(f"- r = {c['r']:+.3f}: `{json.dumps(c['feature'])}` (nodes_with_any {c['nodes_with_any']})")
+        lines.append("")
+    lines += ["## Mean by type and source vocabulary",
+              "The unit's mean in each (primary type / identifier prefix) group with at least 30 fitting nodes.", ""]
+    for side in ("highest", "lowest"):
+        lines.append(f"{side.capitalize()}: " + "; ".join(f"{g['group']} {g['mean']:+.2f} (n={g['nodes']})" for g in d["source_means"][side]))
+    lines.append("")
     lines += ["## Nodes from across the distribution", "Random nodes from each percentile band of the unit's values.", ""]
     for band, rows in d["middle"].items():
         lines.append(f"- **{band}**: " + "; ".join(f"{r['name'][:60]} ({r['type']}, {r['value']})" for r in rows))
@@ -278,32 +337,53 @@ def render_markdown(d: dict) -> str:
 def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8) -> dict:
     """How a label fits the unit on the fitting half, with its worst mistakes.
 
-    Reports R^2 on the fitting half only: the held-out half is for scoring.
+    Reports R^2 on the fitting half only (the held-out half is for scoring),
+    next to what node type alone gives there, since type is free.
+    Mistakes are by residual after the fit, so they mean the same for
+    graded and yes-or-no rules.
     """
     check_label(label)
     z = ctx.z(layer, channel)
     fit = ctx.fit
     prediction = predict(label, ctx.facts, z, fit)
-    values = prediction.values
-    residual = z[fit] - values[fit]
-    total = z[fit] - z[fit].mean()
-    out = {"fit_r2": 1.0 - float(residual @ residual) / float(total @ total), "coefficients": prediction.coefficients, "poles": {}}
+    base = type_design(ctx.facts, fit)
+    coef, *_ = np.linalg.lstsq(base[fit], z[fit], rcond=None)
+    fit_r2 = _r2_on(prediction.values, z, fit)
+    type_r2 = _r2_on(base @ coef, z, fit)
+    out = {"fit_r2": fit_r2, "type_only_fit_r2": type_r2, "added_by_label": fit_r2 - type_r2,
+           "coefficients": prediction.coefficients, "poles": {}}
     fit_nodes = np.flatnonzero(fit)
+    residual = z[fit_nodes] - prediction.values[fit_nodes]
     for pole, sign in (("positive", 1), ("negative", -1)):
         if not label.get(pole):
             continue
-        rule = evaluate(label[pole]["rule"], ctx.facts)
         strongest = fit_nodes[np.argsort(-sign * z[fit_nodes])[:TOP]]
-        flagged = fit_nodes[rule[fit_nodes] > 0]
-        strong = sign * z[fit_nodes] >= np.quantile(sign * z[fit_nodes], 0.99)
+        flags = np.any([evaluate(t, ctx.facts) != 0 for t in terms(label[pole])], axis=0)
         out["poles"][pole] = {
-            "share_of_top_200_the_rule_covers": float((rule[strongest] > 0).mean()),
-            "nodes_the_rule_flags": int(len(flagged)),
-            "share_of_flagged_in_top_1pct": float(strong[rule[fit_nodes] > 0].mean()) if len(flagged) else 0.0,
-            "missed": [_node_row(ctx, n, z[n]) for n in strongest[rule[strongest] <= 0][:examples]],
-            "false_alarms": [_node_row(ctx, n, z[n]) for n in flagged[np.argsort(sign * z[flagged])[:examples]]],
+            "share_of_top_200_the_rule_touches": float(flags[strongest].mean()),
+            "nodes_the_rule_touches": int(flags[fit_nodes].sum()),
         }
+    def rows(order):
+        return [{**_node_row(ctx, fit_nodes[i], z[fit_nodes[i]]), "predicted": round(float(prediction.values[fit_nodes[i]]), 3)}
+                for i in order[:examples]]
+    out["under_predicted"] = rows(np.argsort(-residual))
+    out["over_predicted"] = rows(np.argsort(residual))
     return out
+
+
+def brief(result: dict) -> str:
+    """The check result as a few lines of text."""
+    lines = [f"fit R² {result['fit_r2']:.3f}; node type alone {result['type_only_fit_r2']:.3f}; "
+             f"added by the label {result['added_by_label']:+.3f}",
+             "coefficients: " + ", ".join(f"{k} {v:+.3f}" for k, v in result["coefficients"].items())]
+    for pole, stats in result["poles"].items():
+        lines.append(f"{pole}: touches {stats['share_of_top_200_the_rule_touches']:.0%} of the top 200, "
+                     f"{stats['nodes_the_rule_touches']} fitting nodes")
+    for key in ("under_predicted", "over_predicted"):
+        lines.append(f"{key.replace('_', ' ')} (unit value, prediction):")
+        lines += [f"  {r['value']:+.2f} vs {r['predicted']:+.2f}  {r['name'][:70]} [{r['type']}, deg {r['degree']}, {r['id']}]"
+                  for r in result[key]]
+    return "\n".join(lines)
 
 
 def sample_units(seed: int, per_layer: int, layers: int = 3, channels: int = 256) -> list[tuple[int, int]]:
@@ -328,6 +408,7 @@ def main(argv: list[str] | None = None) -> None:
     chk = sub.choices["check"]
     chk.add_argument("--unit", required=True, help="layer:channel")
     chk.add_argument("--label", type=Path, required=True, help="a label JSON file")
+    chk.add_argument("--json", action="store_true", help="full JSON instead of the brief text")
     args = parser.parse_args(argv)
 
     ctx = load_context(args.inputs_dir, args.activations_dir, args.replacement_dir)
@@ -337,7 +418,7 @@ def main(argv: list[str] | None = None) -> None:
             result = check(ctx, layer, channel, json.loads(args.label.read_text()))
         except RuleError as error:
             raise SystemExit(f"label rejected: {error}") from error
-        print(json.dumps(result, indent=1))
+        print(json.dumps(result, indent=1) if args.json else brief(result))
         return
     units = [tuple(int(x) for x in u.split(":")) for u in args.units]
     if args.sample_per_layer:

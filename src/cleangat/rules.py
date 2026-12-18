@@ -7,16 +7,20 @@ the replacement test overwrites the unit with.
 Expressions
 -----------
 Values (a number per node):
-  {"count": {"dir": "in"|"out"|"any", "edge": NAME|[NAMES]|"*", "neighbour": TYPE|[TYPES]|"*"}}
-      neighbours through those edges, in that direction, of those primary types
+  {"count": {"dir": "in"|"out"|"any", "edge": NAME|[NAMES]|"*", "neighbour": NEIGHBOUR}}
+      neighbours through those edges, in that direction, that match NEIGHBOUR:
+      a primary type, a list of them, "*", or any predicate expression
+      (e.g. {"descendant_of": "GO:0009986"}), evaluated at the neighbour
   {"degree": {}}                 message edges in the training graph
   {"depth": {}}                  steps below a subclass root; -1 outside the hierarchy
+  {"const": NUMBER}
   {"log1p": EXPR}
-  {"mul": [EXPR, ...]}           e.g. a predicate times a graded count
-  {"add": [EXPR, ...]}
+  {"mul": [EXPR|NUMBER, ...]}    e.g. a predicate times a graded count
+  {"add": [EXPR|NUMBER, ...]}
 Predicates (0 or 1 per node):
   {"type": TYPE|[TYPES]}         primary type
   {"category": NAME}             Biolink category in the node's category set
+  {"prefix": PREFIX|[PREFIXES]}  identifier prefix, the node's source vocabulary
   {"descendant_of": CURIE}       at or below that term by subclass_of
   {"name": REGEX}                case-insensitive search in the node's name
   {"ge"|"gt"|"le"|"lt"|"eq": [EXPR, NUMBER]}
@@ -24,14 +28,18 @@ Predicates (0 or 1 per node):
 
 A label
 -------
-  {"positive": {"text": ..., "rule": EXPR} or null,
-   "negative": {"text": ..., "rule": EXPR} or null, ...}
+  {"positive": {"text": ..., "rule": EXPR or [EXPR, ...]} or null,
+   "negative": {"text": ..., "rule": EXPR or [EXPR, ...]} or null, ...}
 
-The prediction for the unit is ``b0 + b_pos * positive + b_neg * negative``,
-with the three numbers fitted by least squares on the fitting half of the
-nodes. So an explanation supplies the *shape* of the unit and three numbers
-set its scale; with at most ``MAX_LEAVES`` atoms per pole, the explanation,
-not the fit, has to do the work.
+A pole's rule is one expression or a list of up to ``MAX_TERMS``; each gets
+its own fitted coefficient, so a label can weight a type flag against a
+graded count without inventing constants.
+
+Node type is free. The prediction is one intercept per primary type plus one
+coefficient per term, fitted by least squares on the fitting half of the
+nodes. A label is therefore judged on what it adds to node type: a label
+that only restates type scores exactly the type-only baseline. With at most
+``MAX_LEAVES`` atoms per pole, the explanation, not the fit, does the work.
 
 Unknown names (relations, types, categories, terms) are errors, not empty
 matches: a misspelt rule would otherwise score as a bad explanation.
@@ -45,8 +53,9 @@ import numpy as np
 from cleangat.features import GraphFacts
 
 MAX_LEAVES = 8
-VALUE_OPS = {"count", "degree", "depth", "log1p", "mul", "add"}
-PREDICATE_OPS = {"type", "category", "descendant_of", "name", "ge", "gt", "le", "lt", "eq", "and", "or", "not"}
+MAX_TERMS = 3
+VALUE_OPS = {"count", "degree", "depth", "const", "log1p", "mul", "add"}
+PREDICATE_OPS = {"type", "category", "prefix", "descendant_of", "name", "ge", "gt", "le", "lt", "eq", "and", "or", "not"}
 COMPARISONS = {"ge": np.greater_equal, "gt": np.greater, "le": np.less_equal, "lt": np.less, "eq": np.equal}
 
 
@@ -54,8 +63,14 @@ class RuleError(ValueError):
     pass
 
 
-def leaves(expr: dict) -> int:
-    """Number of atoms in an expression, the measure of its complexity."""
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def leaves(expr) -> int:
+    """Number of atoms in an expression, the measure of its complexity. Numbers are free."""
+    if _is_number(expr):
+        return 0
     op, arg = _single(expr)
     if op in ("and", "or", "mul", "add"):
         return sum(leaves(e) for e in arg)
@@ -63,12 +78,16 @@ def leaves(expr: dict) -> int:
         return leaves(arg)
     if op in COMPARISONS:
         return leaves(arg[0])
+    if op == "const":
+        return 0
+    if op == "count" and isinstance(arg, dict) and isinstance(arg.get("neighbour"), dict):
+        return 1 + leaves(arg["neighbour"])
     return 1
 
 
-def _single(expr: dict) -> tuple[str, object]:
+def _single(expr) -> tuple[str, object]:
     if not isinstance(expr, dict) or len(expr) != 1:
-        raise RuleError(f"An expression is a one-key object, got {expr!r}")
+        raise RuleError(f"An expression is a one-key object such as {{\"type\": \"Gene\"}}, got {expr!r}")
     ((op, arg),) = expr.items()
     if op not in VALUE_OPS | PREDICATE_OPS:
         raise RuleError(f"Unknown operator {op!r}")
@@ -86,43 +105,73 @@ def _names(value, known: list[str], what: str) -> list[int] | None:
     return [known.index(n) for n in names]
 
 
-def evaluate(expr: dict, facts: GraphFacts) -> np.ndarray:
+def _count(spec: dict, facts: GraphFacts) -> np.ndarray:
+    unknown = set(spec) - {"dir", "edge", "neighbour"}
+    if unknown:
+        raise RuleError(f"count takes dir, edge and neighbour, not {sorted(unknown)}")
+    direction = spec.get("dir", "any")
+    if direction not in ("in", "out", "any"):
+        raise RuleError(f"dir must be in, out or any, got {direction!r}")
+    relations = _names(spec.get("edge", "*"), facts.relation_names, "relation")
+    relations = list(range(facts.num_relations)) if relations is None else relations
+    directions = ("in", "out") if direction == "any" else (direction,)
+    message_types = [facts.message_type(facts.relation_names[r], d) for r in relations for d in directions]
+    neighbour = spec.get("neighbour", "*")
+
+    if isinstance(neighbour, dict):
+        # neighbours satisfying a predicate: count message edges from them directly
+        matches = evaluate(neighbour, facts) > 0
+        type_ok = np.zeros(facts.graph.num_message_types, dtype=bool)
+        type_ok[message_types] = True
+        keep = type_ok[facts.graph.edge_type] & matches[facts.graph.src]
+        return np.bincount(facts.message_dst[keep], minlength=facts.nodes.num_nodes).astype(np.float64)
+
+    nodes = facts.nodes
+    types = _names(neighbour, nodes.type_names, "primary type")
+    types = range(len(nodes.type_names)) if types is None else types
+    columns = [facts.column(m, t) for m in message_types for t in types]
+    return np.asarray(facts.neighbour_counts[:, columns].sum(axis=1), dtype=np.float64).ravel()
+
+
+def _value(expr, facts: GraphFacts) -> np.ndarray | float:
+    return float(expr) if _is_number(expr) else evaluate(expr, facts)
+
+
+def evaluate(expr, facts: GraphFacts) -> np.ndarray:
     """float64 (N,) values of ``expr`` at every node."""
     op, arg = _single(expr)
     nodes = facts.nodes
+    n = nodes.num_nodes
     if op == "count":
-        spec = dict(arg)
-        unknown = set(spec) - {"dir", "edge", "neighbour"}
-        if unknown:
-            raise RuleError(f"count takes dir, edge and neighbour, not {sorted(unknown)}")
-        direction = spec.get("dir", "any")
-        if direction not in ("in", "out", "any"):
-            raise RuleError(f"dir must be in, out or any, got {direction!r}")
-        relations = _names(spec.get("edge", "*"), facts.relation_names, "relation")
-        relations = range(facts.num_relations) if relations is None else relations
-        types = _names(spec.get("neighbour", "*"), nodes.type_names, "primary type")
-        types = range(len(nodes.type_names)) if types is None else types
-        directions = ("in", "out") if direction == "any" else (direction,)
-        columns = [
-            facts.column(facts.message_type(facts.relation_names[r], d), t)
-            for r in relations for d in directions for t in types
-        ]
-        return np.asarray(facts.neighbour_counts[:, columns].sum(axis=1), dtype=np.float64).ravel()
+        if not isinstance(arg, dict):
+            raise RuleError(f"count takes an object, got {arg!r}")
+        return _count(arg, facts)
     if op == "degree":
         return facts.degree.astype(np.float64)
     if op == "depth":
         return facts.hierarchy.depth.astype(np.float64)
+    if op == "const":
+        if not _is_number(arg):
+            raise RuleError(f"const takes a number, got {arg!r}")
+        return np.full(n, float(arg))
     if op == "log1p":
         return np.log1p(evaluate(arg, facts))
-    if op == "mul":
-        return np.prod([evaluate(e, facts) for e in arg], axis=0)
-    if op == "add":
-        return np.sum([evaluate(e, facts) for e in arg], axis=0)
+    if op in ("mul", "add"):
+        out = np.full(n, 1.0 if op == "mul" else 0.0)
+        for part in arg:
+            out = out * _value(part, facts) if op == "mul" else out + _value(part, facts)
+        return out
     if op == "type":
         return np.isin(nodes.primary_type, _names(arg, nodes.type_names, "primary type")).astype(np.float64)
     if op == "category":
         (index,) = _names(arg, nodes.category_names, "category")
         return nodes.categories[:, index].astype(np.float64)
+    if op == "prefix":
+        wanted = [arg] if isinstance(arg, str) else list(arg)
+        missing = sorted(set(wanted) - set(np.unique(nodes.prefixes).tolist()))
+        if missing:
+            raise RuleError(f"Unknown identifier prefix {missing}")
+        return np.isin(nodes.prefixes, wanted).astype(np.float64)
     if op == "descendant_of":
         matches = np.flatnonzero(nodes.ids == arg)
         if not len(matches):
@@ -130,7 +179,7 @@ def evaluate(expr: dict, facts: GraphFacts) -> np.ndarray:
         return facts.hierarchy.descendants(matches).astype(np.float64)
     if op == "name":
         pattern = re.compile(arg, re.IGNORECASE)
-        return np.fromiter((pattern.search(n) is not None for n in nodes.names), dtype=bool, count=nodes.num_nodes).astype(np.float64)
+        return np.fromiter((pattern.search(name) is not None for name in nodes.names), dtype=bool, count=n).astype(np.float64)
     if op in COMPARISONS:
         inner, threshold = arg
         return COMPARISONS[op](evaluate(inner, facts), float(threshold)).astype(np.float64)
@@ -143,6 +192,12 @@ def evaluate(expr: dict, facts: GraphFacts) -> np.ndarray:
     raise AssertionError(op)  # every operator is handled above
 
 
+def terms(pole: dict) -> list:
+    """A pole's rule as a list of terms, each fitted its own coefficient."""
+    rule = pole["rule"]
+    return list(rule) if isinstance(rule, list) else [rule]
+
+
 def check_label(label: dict) -> None:
     """Fail fast on a label that the replacement test could not consume."""
     poles = [label.get(p) for p in ("positive", "negative")]
@@ -153,7 +208,10 @@ def check_label(label: dict) -> None:
             continue
         if not isinstance(pole.get("text"), str) or not pole["text"].strip():
             raise RuleError(f"{name} pole has no text")
-        size = leaves(pole["rule"])
+        parts = terms(pole)
+        if not 1 <= len(parts) <= MAX_TERMS:
+            raise RuleError(f"{name} rule has {len(parts)} terms; 1 to {MAX_TERMS} are allowed")
+        size = sum(leaves(t) for t in parts)
         if size > MAX_LEAVES:
             raise RuleError(f"{name} rule has {size} atoms; the limit is {MAX_LEAVES}")
 
@@ -161,30 +219,60 @@ def check_label(label: dict) -> None:
 @dataclass
 class Prediction:
     values: np.ndarray  # float64 (N,): the label's stand-in for the unit
-    coefficients: dict[str, float]
+    coefficients: dict[str, float]  # per term; type intercepts are not listed
     held_out_r2: float
     held_out_correlation: float
+    type_only_r2: float  # the same fit with no terms: what node type alone gives
+
+
+def _r2(values: np.ndarray, z: np.ndarray) -> float:
+    residual = z - values
+    total = z - z.mean()
+    return 1.0 - float(residual @ residual) / float(total @ total)
+
+
+def type_design(facts: GraphFacts, fit: np.ndarray) -> np.ndarray:
+    """A shared intercept plus one indicator per primary type that has fitting nodes.
+
+    A type with no fitting node (only the rarest types can miss the fitting
+    half) gets the shared intercept alone.
+    """
+    types = facts.nodes.primary_type
+    present = np.unique(types[fit])
+    indicators = (types[:, None] == present[None, :]).astype(np.float64)
+    return np.concatenate([np.ones((len(types), 1)), indicators], axis=1)
 
 
 def predict(label: dict, facts: GraphFacts, z: np.ndarray, fit: np.ndarray) -> Prediction:
-    """Fit the label's three numbers on ``fit`` nodes and predict every node.
+    """Fit type intercepts and the label's term coefficients on ``fit``; predict every node.
 
-    ``held_out_r2`` is measured on the nodes outside ``fit``.
+    ``held_out_r2`` is on the nodes outside ``fit``; ``type_only_r2`` is the
+    same with no terms, so ``held_out_r2 - type_only_r2`` is what the label adds.
     """
     check_label(label)
-    columns, names = [np.ones(len(z))], ["intercept"]
+    z = z.astype(np.float64)
+    base = type_design(facts, fit)
+    columns, names = [], []
     for pole in ("positive", "negative"):
         if label.get(pole):
-            columns.append(evaluate(label[pole]["rule"], facts))
-            names.append(pole)
-    design = np.stack(columns, axis=1)
-    coef, *_ = np.linalg.lstsq(design[fit], z[fit].astype(np.float64), rcond=None)
-    values = design @ coef
+            for i, term in enumerate(terms(label[pole])):
+                columns.append(evaluate(term, facts))
+                names.append(f"{pole}[{i}]")
+    design = np.concatenate([base, np.stack(columns, axis=1)], axis=1)
     held = ~fit
-    residual = z[held] - values[held]
-    total = z[held] - z[held].mean()
-    r2 = 1.0 - float(residual @ residual) / float(total @ total)
-    # a rule that flags every node or none predicts a constant (up to rounding), which has no correlation
+
+    def fitted(matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        coef, *_ = np.linalg.lstsq(matrix[fit], z[fit], rcond=None)
+        return matrix @ coef, coef
+
+    values, coef = fitted(design)
+    type_values, _ = fitted(base)
     constant = np.allclose(values[held], values[held][0], rtol=0.0, atol=1e-9)
     correlation = 0.0 if constant else float(np.corrcoef(values[held], z[held])[0, 1])
-    return Prediction(values, dict(zip(names, map(float, coef))), r2, correlation)
+    return Prediction(
+        values=values,
+        coefficients=dict(zip(names, map(float, coef[base.shape[1]:]))),
+        held_out_r2=_r2(values[held], z[held]),
+        held_out_correlation=correlation,
+        type_only_r2=_r2(type_values[held], z[held]),
+    )

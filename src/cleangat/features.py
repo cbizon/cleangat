@@ -7,7 +7,10 @@ Explanations are written in terms of these, and only these:
   - **degree** in the message graph;
   - **position in the subclass hierarchy**: depth below a root, and whether
     a node descends from a given term;
-  - its **name**, by pattern.
+  - its **name**, by pattern, and its identifier prefix (source vocabulary).
+
+Neighbour counts can also be restricted to neighbours satisfying any rule
+predicate (``rules.evaluate`` uses ``graph`` and ``message_dst`` for that).
 
 All graph facts come from the training edges only, the same graph the model
 passes messages over, so an explanation can only refer to what the model
@@ -38,6 +41,7 @@ class NodeTable:
     type_names: list[str]
     categories: np.ndarray  # uint8 (N, C)
     category_names: list[str]
+    prefixes: np.ndarray  # object (N,): identifier prefix, the node's source vocabulary (SMPDB, GO, ...)
 
     @property
     def num_nodes(self) -> int:
@@ -74,6 +78,7 @@ def load_node_table(inputs_dir: Path) -> NodeTable:
         type_names=type_names,
         categories=categories,
         category_names=[c.removeprefix("biolink:") for c in json.loads((inputs_dir / "categories.json").read_text())],
+        prefixes=np.array([i.split(":", 1)[0] for i in ids], dtype=object),
     )
 
 
@@ -99,7 +104,7 @@ class Hierarchy:
             mask[frontier] = True
         while len(frontier):
             starts, stops = self.child_ptr[frontier], self.child_ptr[frontier + 1]
-            reached = np.concatenate([self.children[a:b] for a, b in zip(starts, stops)]) if len(frontier) else frontier
+            reached = np.concatenate([self.children[a:b] for a, b in zip(starts, stops)])
             reached = np.unique(reached)
             reached = reached[~mask[reached]]
             mask[reached] = True
@@ -141,6 +146,8 @@ class GraphFacts:
     neighbour_counts: sparse.csr_matrix  # (N, 2R * T): column = direction_type * T + neighbour type
     degree: np.ndarray  # int64 (N,)
     hierarchy: Hierarchy
+    graph: MessageGraph  # for counting neighbours that satisfy an arbitrary predicate
+    message_dst: np.ndarray  # int32 (E,): destination of each message edge, aligned with graph.src
 
     @property
     def num_relations(self) -> int:
@@ -202,4 +209,6 @@ def build_graph_facts(inputs_dir: Path) -> GraphFacts:
         neighbour_counts=neighbour_count_matrix(graph, nodes.primary_type, len(nodes.type_names)),
         degree=np.diff(graph.indptr),
         hierarchy=build_hierarchy(inputs.triples["train"], inputs.num_nodes, relation_names.index(SUBCLASS_OF)),
+        graph=graph,
+        message_dst=np.repeat(np.arange(graph.num_nodes, dtype=np.int32), np.diff(graph.indptr)),
     )

@@ -28,9 +28,16 @@ A label has, for each pole you can explain:
   every node (the language is below).
 
 The rule is what gets tested. The replacement test overwrites the unit with
-`b0 + b_pos * positive_rule + b_neg * negative_rule` (three numbers fitted by
-least squares) and checks how much of the model's behaviour survives. The
-text must say what the rule says: no more, no less.
+
+> one intercept per primary type + one fitted coefficient per rule term
+
+and checks how much of the model's behaviour survives. **Node type is free**:
+every label gets the per-type means without asking, so a label is judged on
+what it adds to node type. A label that only restates type ("high on genes")
+scores exactly the type-only baseline and adds nothing. A pole's rule may be
+one expression or a list of up to 3 terms, each with its own fitted
+coefficient, so you never need to invent weights. The text must say what the
+rule says: no more, no less.
 
 A rule may give 0/1 (a yes-or-no description) or a graded number (such as a
 neighbour count). **Prefer graded rules when the unit is graded.** The
@@ -40,16 +47,23 @@ that also gets the slope right.
 
 ## What you can use
 
-Read the unit's dossier (`dossiers/L{layer}_C{channel}.md`). It gives:
+Read the unit's dossier (`data/labels/RUN/dossiers/L{layer}_C{channel:03d}.md`,
+channel zero-padded: `L1_C035.md`). A missing one can be written with
+`uv run label-tool write --run RUN --activations-dir ... --out-dir ... --units LAYER:CHANNEL`.
+It gives:
 
 - the distribution of the unit's values;
-- **type-only R²**: how much of the unit node type alone explains. This is
-  the bar. A label that claims more than node type should do better than this;
+- **type-only R²**: how much of the unit node type alone explains. Your
+  label starts from here and is judged on what it adds;
 - each pole's strongest nodes, grouped into **families** of near-duplicates,
   with family sizes. A pole whose top 200 is one or two families is owned by a
   redundant block of near-identical nodes; say so;
 - each pole's type mix, and neighbour patterns over-represented at the pole;
-- the graph features the unit correlates with most;
+- the graph features the unit correlates with most, over all nodes and
+  **within each of the commonest types** (these can disagree: in one pilot
+  unit, degree ran opposite ways in genes and small molecules);
+- the unit's **mean by type and source vocabulary** (identifier prefix), which
+  shows when one source (say SMPDB pathways) sits apart from the rest;
 - random nodes from across the distribution, not only the extremes.
 
 Then test candidate labels with the check tool:
@@ -60,10 +74,11 @@ uv run label-tool check --run RUN \
   --unit LAYER:CHANNEL --label path/to/label.json
 ```
 
-It reports `fit_r2`, the fitted coefficients, and for each pole: what share of
-the top 200 the rule covers, how many nodes it flags, and examples of strong
-nodes it **missed** and flagged nodes where the unit is actually low (**false
-alarms**). Use the misses and false alarms to revise. Its numbers come from
+It prints `fit R²`, what node type alone gives, and **what the label adds**;
+the fitted coefficients; how much of each pole's top 200 the rule touches;
+and the nodes the fitted label gets most wrong: **under-predicted** (the unit
+is higher than the label says) and **over-predicted**. Use those to revise.
+`--json` gives the full output. Its numbers come from
 half of the nodes; labels are scored on the other half, so improving `fit_r2`
 by piling on special cases will not carry over. Five or six revisions per
 unit is plenty.
@@ -75,10 +90,12 @@ Values, one number per node:
 | expression | meaning |
 |---|---|
 | `{"count": {"dir": "out", "edge": "treats", "neighbour": "Disease"}}` | number of neighbours the node reaches through that edge type, in that direction, of that primary type |
+| `{"count": {"dir": "in", "edge": "*", "neighbour": {"descendant_of": "GO:0009986"}}}` | `neighbour` may be any predicate, evaluated at the neighbour: here, neighbours that are cell-surface GO terms |
 | `{"degree": {}}` | number of message edges in the training graph |
 | `{"depth": {}}` | steps below a root of the subclass hierarchy; −1 if the node is not in it |
 | `{"log1p": EXPR}` | log(1 + value); use it for counts and degree |
-| `{"mul": [EXPR, ...]}`, `{"add": [EXPR, ...]}` | products and sums, e.g. a type predicate times a graded count |
+| `{"const": 2}` | a constant |
+| `{"mul": [EXPR, ...]}`, `{"add": [EXPR, ...]}` | products and sums, e.g. a type predicate times a graded count; plain numbers are allowed inside |
 
 Predicates, 0 or 1 per node:
 
@@ -86,6 +103,7 @@ Predicates, 0 or 1 per node:
 |---|---|
 | `{"type": "Gene"}` or `{"type": ["Gene", "Protein"]}` | primary type |
 | `{"category": "ChemicalEntity"}` | Biolink category in the node's category set (without the `biolink:` prefix) |
+| `{"prefix": "SMPDB"}` or `{"prefix": ["GO", "HP"]}` | identifier prefix, the node's source vocabulary |
 | `{"descendant_of": "GO:0008150"}` | at or below that node by subclass_of |
 | `{"name": "regex"}` | case-insensitive search in the node's name |
 | `{"ge": [EXPR, 3]}`, also `gt`, `le`, `lt`, `eq` | comparisons |
@@ -97,11 +115,28 @@ both. `edge` and `neighbour` take one name, a list, or `"*"` for all. Edge
 names are as in `data/gat_inputs_mf1_subclass_reduced/edge_types.json`;
 types are the primary types in the dossiers.
 
-At most 8 atoms per pole. Unknown names are errors, not empty matches.
+At most 8 atoms per pole, counting atoms inside a `neighbour` predicate, and
+at most 3 terms. Numbers are free. Unknown names are errors, not empty
+matches.
+
+`depth` is −1 for anything outside the subclass hierarchy, including some
+ontology terms (several GO molecular-activity terms), so do not use it as an
+"is this an ontology term" test; use `prefix` for that.
 
 Use `name` only when a pole really is about a naming pattern, typically a
-redundant block (lipid-species pathways). Long lists of names are not an
-explanation.
+redundant block (lipid-species pathways); then a short regex is the honest
+description, and `prefix` often says the same thing better. Long lists of
+names are not an explanation.
+
+## Units that read their own text
+
+In the residual model, every layer's output is added to a running sum that
+starts from the node's own input: its SapBERT text embedding and categories.
+So a residual unit, at layer 1 especially, can respond to what a node's text
+says, which no graph rule can see. When a pole's strongest nodes share a
+theme that cuts across types and neighbourhoods (cell-surface proteins,
+adhesion, a chemical class), say so in the text and in `evidence`, mark the
+part the rule cannot express, and do not force a structural rule onto it.
 
 ## The label file
 
@@ -116,27 +151,31 @@ Write one JSON file per unit, `labels/L{layer}_C{channel}.json`:
   "negative": {"text": "...", "rule": {...}},
   "summary": "One sentence on the unit as a whole.",
   "verdict": "feature",
+  "pole_verdicts": {"positive": "block", "negative": "feature"},
   "confidence": "medium",
   "evidence": "What supports the label, and what it does not explain. Quote the check numbers.",
-  "fit_r2": 0.0
+  "fit_r2": 0.0,
+  "type_only_fit_r2": 0.0
 }
 ```
 
 A pole you cannot explain is `null`, with the reason in `evidence`.
 
-**verdict**, for the unit as a whole:
+**verdict**, for the unit as a whole, and **pole_verdicts** for each pole
+(`null` for a pole you did not label), from the same list:
 
 - `feature`: a graph pattern beyond node type (neighbour structure, hierarchy
-  position, a combination), and the rule beats type-only R².
-- `type`: essentially node type; the best rule does not beat type-only R²
-  by much.
+  position, source, a combination) that adds clearly to type.
+- `type`: essentially node type; nothing you tried adds much to it.
+- `text`: a theme in the nodes' own names and descriptions that the rule
+  language cannot express (see above).
 - `block`: a pole is owned by a redundant family of near-identical nodes.
 - `mixed`: a pole covers several unrelated things no single rule captures.
 - `unclear`: nothing you tried explains it.
 
-**confidence**: `high` when the rule covers most of the pole, has few false
-alarms, and you could predict new nodes from the text alone; `low` when it is
-a partial account.
+**confidence**: `high` when the rule covers most of the pole, its worst
+mistakes are few and explicable, and you could predict new nodes from the
+text alone; `low` when it is a partial account.
 
 Be honest about failure. An `unclear` with a careful note is worth more than
 a confident label that will fail the replacement test.

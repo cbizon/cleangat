@@ -37,10 +37,12 @@ def test_dossier_has_every_section(inputs_dir, activations, tmp_path):
         assert all(ctx.fit[f["node"]] for f in p["families"])  # held-out nodes stay hidden
     values = [f["value"] for f in d["positive"]["families"]]
     assert values == sorted(values, reverse=True)
-    assert d["correlations"]["positive"][0]["r"] >= d["correlations"]["negative"][0]["r"]
+    assert all(c["r"] > 0 for c in d["correlations"]["positive"]) and all(c["r"] < 0 for c in d["correlations"]["negative"])
+    assert d["within_type"] and "highest" in d["source_means"]
     assert set(d["middle"]) == {"99.0-99.9%", "90-99%", "45-55%", "1-10%", "0.1-1%"}
     page = render_markdown(d)
     assert "## Positive pole" in page and "Importance" in page and "type alone" in page
+    assert "## Within the commonest types" in page and "source vocabulary" in page
 
 
 def test_type_only_r2_is_one_for_a_unit_that_is_its_type(inputs_dir, activations):
@@ -49,16 +51,30 @@ def test_type_only_r2_is_one_for_a_unit_that_is_its_type(inputs_dir, activations
     assert dossier.type_only_r2(ctx, z) == pytest.approx(1.0)
 
 
-def test_check_reports_fit_misses_and_false_alarms(inputs_dir, activations):
+def test_check_reports_fit_against_type_and_the_worst_residuals(inputs_dir, activations):
     ctx = load_context(inputs_dir, activations, None)
-    label = {"positive": {"text": "genes", "rule": {"type": "Gene"}}, "negative": {"text": "hubs", "rule": {"ge": [{"degree": {}}, 25]}}}
+    label = {"positive": {"text": "hubs", "rule": {"log1p": {"degree": {}}}}, "negative": {"text": "deep", "rule": [{"depth": {}}]}}
     out = check(ctx, 1, 0, label, examples=3)
     assert set(out["poles"]) == {"positive", "negative"}
-    pos = out["poles"]["positive"]
-    assert 0.0 <= pos["share_of_top_200_the_rule_covers"] <= 1.0
-    assert all(m["type"] != "Gene" for m in pos["missed"])
-    assert all(f["type"] == "Gene" for f in pos["false_alarms"]) and len(pos["false_alarms"]) <= 3
-    assert out["fit_r2"] <= 1.0
+    assert out["added_by_label"] == pytest.approx(out["fit_r2"] - out["type_only_fit_r2"])
+    assert out["added_by_label"] >= -1e-9  # type is free, so terms cannot make the fit worse
+    under, over = out["under_predicted"], out["over_predicted"]
+    assert len(under) == len(over) == 3
+    assert under[0]["value"] - under[0]["predicted"] >= under[-1]["value"] - under[-1]["predicted"]
+    assert over[0]["value"] - over[0]["predicted"] <= 0
+    text = dossier.brief(out)
+    assert "added by the label" in text and "under predicted" in text
+
+
+def test_within_type_and_source_means(inputs_dir, activations):
+    ctx = load_context(inputs_dir, activations, None)
+    z = ctx.z(2, 1)
+    blocks = dossier.within_type(ctx, z, [0, 1])
+    assert [b["type"] for b in blocks] == ctx.facts.nodes.type_names[:2]
+    assert all(c["r"] > 0 for b in blocks for c in b["positive"])
+    means = dossier.source_means(ctx, z, min_nodes=5)
+    assert means["highest"][0]["mean"] >= means["lowest"][0]["mean"]
+    assert means["highest"][0]["group"].endswith(" / N")
 
 
 def test_sample_units_is_reproducible_and_stratified():
@@ -75,8 +91,10 @@ def test_main_writes_dossiers_and_checks_labels(inputs_dir, activations, tmp_pat
     label = tmp_path / "label.json"
     label.write_text(json.dumps({"positive": {"text": "genes", "rule": {"type": "Gene"}}}))
     capsys.readouterr()
-    main(["check", *common, "--unit=3:1", f"--label={label}"])
+    main(["check", *common, "--unit=3:1", f"--label={label}", "--json"])
     assert "fit_r2" in json.loads(capsys.readouterr().out)
+    main(["check", *common, "--unit=3:1", f"--label={label}"])
+    assert capsys.readouterr().out.startswith("fit R²")
     label.write_text(json.dumps({"positive": {"text": "x", "rule": {"type": "Planet"}}}))
     with pytest.raises(SystemExit, match="label rejected"):
         main(["check", *common, "--unit=3:1", f"--label={label}"])

@@ -86,23 +86,68 @@ def test_check_label():
         check_label({"positive": {"text": "many", "rule": big}})
 
 
-def test_predict_recovers_a_unit_made_from_its_rule(facts):
+def test_count_by_neighbour_predicate_matches_a_direct_count(facts, inputs_dir):
+    from cleangat.graph_data import load_inputs
+
+    train = load_inputs(inputs_dir).triples["train"]
+    hubs = facts.degree >= np.median(facts.degree)
+    got = evaluate({"count": {"dir": "out", "edge": "treats", "neighbour": {"ge": [{"degree": {}}, float(np.median(facts.degree))]}}}, facts)
+    treats = facts.relation_names.index("treats")
+    expected = np.zeros(facts.nodes.num_nodes)
+    for s, r, d in zip(train.src, train.rel, train.dst):
+        if r == treats and hubs[d]:
+            expected[s] += 1
+    assert (got == expected).all()
+    # a predicate that is only a type agrees with the type form
+    by_type = evaluate({"count": {"dir": "any", "edge": "*", "neighbour": "Gene"}}, facts)
+    by_predicate = evaluate({"count": {"dir": "any", "edge": "*", "neighbour": {"type": "Gene"}}}, facts)
+    assert (by_type == by_predicate).all()
+
+
+def test_prefix_const_and_numbers(facts):
+    assert evaluate({"prefix": "N"}, facts).all()
+    with pytest.raises(RuleError, match="prefix"):
+        evaluate({"prefix": "GO"}, facts)
+    assert (evaluate({"const": 2.5}, facts) == 2.5).all()
+    with pytest.raises(RuleError, match="const"):
+        evaluate({"const": "x"}, facts)
     gene = evaluate({"type": "Gene"}, facts)
+    assert (evaluate({"mul": [0.5, {"type": "Gene"}]}, facts) == 0.5 * gene).all()
+    assert (evaluate({"add": [1, {"type": "Gene"}]}, facts) == 1 + gene).all()
+    assert leaves({"mul": [0.5, {"type": "Gene"}]}) == 1 and leaves({"const": 3}) == 0
+    assert leaves({"count": {"neighbour": {"and": [{"type": "Gene"}, {"name": "x"}]}}}) == 3
+
+
+def test_terms_are_limited():
+    pole = {"text": "t", "rule": [{"type": "Gene"}] * 4}
+    with pytest.raises(RuleError, match="terms"):
+        check_label({"positive": pole})
+    check_label({"positive": {"text": "t", "rule": [{"type": "Gene"}, {"degree": {}}]}})
+
+
+def test_predict_gets_type_for_free_and_fits_each_term(facts):
+    nodes = facts.nodes
     degree = np.log1p(facts.degree)
-    z = 0.5 + 2.0 * gene - 1.5 * degree
+    depth = facts.hierarchy.depth.astype(np.float64)
+    type_effect = np.array([1.0, -2.0, 0.5])[nodes.primary_type]
+    z = type_effect + 2.0 * degree - 1.5 * depth
     fit = np.arange(len(z)) % 2 == 0
     label = {
-        "positive": {"text": "genes", "rule": {"type": "Gene"}},
-        "negative": {"text": "hubs", "rule": {"log1p": {"degree": {}}}},
+        "positive": {"text": "hubs", "rule": [{"log1p": {"degree": {}}}]},
+        "negative": {"text": "deep terms", "rule": {"depth": {}}},
     }
     p = predict(label, facts, z, fit)
-    assert p.coefficients == pytest.approx({"intercept": 0.5, "positive": 2.0, "negative": -1.5})
+    assert p.coefficients == pytest.approx({"positive[0]": 2.0, "negative[0]": -1.5})
     assert p.held_out_r2 == pytest.approx(1.0) and p.held_out_correlation == pytest.approx(1.0)
-    assert np.allclose(p.values, z)
+    assert p.type_only_r2 < 1.0
+    # a label that only restates type adds nothing
+    type_label = {"positive": {"text": "genes", "rule": {"type": "Gene"}}}
+    restated = predict(type_label, facts, z, fit)
+    assert restated.held_out_r2 == pytest.approx(restated.type_only_r2)
 
 
 def test_predict_with_a_constant_rule_has_no_correlation(facts):
-    z = np.random.default_rng(0).standard_normal(facts.nodes.num_nodes)
-    label = {"positive": {"text": "everything", "rule": {"ge": [{"degree": {}}, -1]}}}
+    z = np.full(facts.nodes.num_nodes, 3.0) + 1e-12 * np.arange(facts.nodes.num_nodes)
+    label = {"positive": {"text": "everything", "rule": {"const": 1}}}
     p = predict(label, facts, z, np.arange(len(z)) % 2 == 0)
-    assert p.held_out_correlation == 0.0 and p.held_out_r2 <= 0.0
+    assert p.held_out_correlation == 0.0

@@ -42,6 +42,7 @@ spec:
         env:
         - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
         - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '2'}
         resources:
           requests: {cpu: '2', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
           limits: {cpu: '2', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}

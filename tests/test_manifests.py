@@ -86,6 +86,10 @@ def test_jobs_meet_the_ashe_requirements(name, document):
     assert _gibibytes(requests["memory"]) <= 8 and _gibibytes(limits["memory"]) <= 8
     assert _gibibytes(requests["ephemeral-storage"]) <= 2 and _gibibytes(limits["ephemeral-storage"]) <= 4
     assert int(requests["cpu"]) <= 4
+    # torch otherwise starts a thread per host core (256 on ASHE's GPU nodes) inside a 2-CPU quota,
+    # and its CPU-side work thrashes: the first replacement sweep ran at 0% GPU for this reason.
+    threads = {e["name"]: e["value"] for e in container["env"]}.get("OMP_NUM_THREADS")
+    assert threads == str(limits["cpu"]), f"{name}: OMP_NUM_THREADS must equal the CPU limit"
 
 
 def _gibibytes(value: str) -> float:
