@@ -1,5 +1,9 @@
-# Unit activations for one checkpoint: every (layer, channel) at every node.
-# Set --checkpoint to the epoch you want; one run writes ~1.7Gi to the PVC.
+# Unit activations: every (layer, channel) at every node, for each checkpoint.
+# Each one writes ~1.5Gi into its own subdirectory, so this set needs ~9Gi.
+#
+# The epochs are the training trajectory the design asks for: 1, 2, 3 and 5
+# cover the formation window, where nearly all the movement is; 12 is the best
+# checkpoint by validation MRR; 20 is the overfit endpoint, for comparison.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -22,8 +26,14 @@ spec:
         - -m
         - cleangat.extract
         - --inputs-dir=/workspace/data/inputs
-        - --checkpoint=/workspace/data/runs/residual_layernorm/checkpoint_epoch_0020.pt
-        - --output-dir=/workspace/data/activations/residual_layernorm_epoch_0020
+        - --output-dir=/workspace/data/activations/residual_layernorm
+        - --checkpoint
+        - /workspace/data/runs/residual_layernorm/checkpoint_epoch_0001.pt
+        - /workspace/data/runs/residual_layernorm/checkpoint_epoch_0002.pt
+        - /workspace/data/runs/residual_layernorm/checkpoint_epoch_0003.pt
+        - /workspace/data/runs/residual_layernorm/checkpoint_epoch_0005.pt
+        - /workspace/data/runs/residual_layernorm/checkpoint_epoch_0012.pt
+        - /workspace/data/runs/residual_layernorm/checkpoint_epoch_0020.pt
         env:
         - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
         - {name: HOME, value: /tmp}

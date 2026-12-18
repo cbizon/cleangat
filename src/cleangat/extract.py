@@ -23,6 +23,12 @@ Files, per checkpoint:
 
 Activations come from full neighborhoods (no sampling), so a unit is a
 deterministic function of the graph.
+
+Several checkpoints can be given at once, which is the normal case: the
+design asks whether channels grow by recursive generalization or absorb
+unrelated things, and that needs the trajectory, not one model. Each one gets
+a subdirectory named after its checkpoint file, and they share one load of the
+inputs and the message graph.
 """
 
 import argparse
@@ -82,6 +88,18 @@ def load_model(checkpoint_path: Path, device: torch.device) -> tuple[GATLinkPred
     return model, saved
 
 
+def code_version() -> str | None:
+    """The commit staged alongside the package, when stage.sh recorded one.
+
+    ASHE pods have no git and no network, so the staging step writes the
+    commit into the tree it copies. Without it there is no way to tell which
+    code produced an activation file, and a stale copy on the PVC is
+    invisible until a job fails on arguments it doesn't know.
+    """
+    commit = Path(__file__).resolve().parents[2] / "COMMIT"
+    return commit.read_text().strip() if commit.exists() else None
+
+
 def file_digest(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -136,6 +154,7 @@ def extract(
         "checkpoint": str(checkpoint_path),
         "epoch": saved.get("epoch"),
         "inputs_dir": str(inputs_dir),
+        "code_commit": code_version(),
         "nodes_tsv_sha256": file_digest(inputs_dir / "nodes.tsv"),
         "num_nodes": inputs.num_nodes,
         "model_config": saved["model_config"],
@@ -160,18 +179,20 @@ def extract(
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Extract unit activations for a checkpoint")
     parser.add_argument("--inputs-dir", type=Path, required=True)
-    parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path, required=True, nargs="+", help="one or more checkpoints")
+    parser.add_argument("--output-dir", type=Path, required=True, help="a subdirectory is made per checkpoint")
     parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K)
     parser.add_argument("--max-block-edges", type=int, default=DEFAULT_MAX_BLOCK_EDGES)
     parser.add_argument("--device", default="auto")
     args = parser.parse_args(argv)
     from cleangat.train import pick_device
 
-    manifest = extract(
-        args.inputs_dir, args.checkpoint, args.output_dir, pick_device(args.device), args.top_k, args.max_block_edges
-    )
-    print(json.dumps(manifest, indent=2))
+    device = pick_device(args.device)
+    for checkpoint in args.checkpoint:
+        manifest = extract(
+            args.inputs_dir, checkpoint, args.output_dir / checkpoint.stem, device, args.top_k, args.max_block_edges
+        )
+        print(json.dumps({k: v for k, v in manifest.items() if k not in ("quantiles", "layer_files")}), flush=True)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,14 @@ oc exec "$POD" -- mkdir -p /workspace/data/cleangat /workspace/data/inputs
 COPYFILE_DISABLE=1 tar --no-xattrs --exclude=__pycache__ -cf - -C "$ROOT" src |
   oc exec -i "$POD" -- tar -xf - -C /workspace/data/cleangat
 
+# Pods have no git, so record what was staged. It lands in every run's
+# config.json and every activation manifest, and it is the only way to catch
+# a PVC copy that has fallen behind the repository.
+COMMIT=$(git -C "$ROOT" rev-parse HEAD)
+git -C "$ROOT" diff --quiet || COMMIT="$COMMIT-dirty"
+echo "$COMMIT" | oc exec -i "$POD" -- sh -c 'cat > /workspace/data/cleangat/COMMIT'
+echo "staged code at $COMMIT"
+
 # Only what the job reads: no JSON is parsed on ASHE. nodes.tsv is hashed into
 # the activation manifest, so the labeling work can tell which graph it came from.
 for file in text_embeddings.npy node_categories.npy edges.npz nodes.tsv; do

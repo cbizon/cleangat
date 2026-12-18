@@ -55,13 +55,14 @@ def test_job_arguments_parse(name, document):
     elif module == "cleangat.extract":
         parser = argparse.ArgumentParser()
         parser.add_argument("--inputs-dir", type=Path, required=True)
-        parser.add_argument("--checkpoint", type=Path, required=True)
+        parser.add_argument("--checkpoint", type=Path, required=True, nargs="+")
         parser.add_argument("--output-dir", type=Path, required=True)
         parser.add_argument("--top-k", type=int)
         parser.add_argument("--max-block-edges", type=int)
         parser.add_argument("--device")
         args = parser.parse_args(argv)
-        assert args.checkpoint.name.startswith("checkpoint_epoch_")
+        assert all(c.name.startswith("checkpoint_epoch_") for c in args.checkpoint)
+        assert len(set(args.checkpoint)) == len(args.checkpoint), "a checkpoint is listed twice"
     else:
         pytest.fail(f"{name} runs {module}, which this test doesn't know how to check")
 

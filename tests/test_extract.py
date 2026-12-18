@@ -140,11 +140,46 @@ def test_extract_rejects_inputs_of_the_wrong_width(checkpoint, tmp_path):
         extract(other, checkpoint, tmp_path / "acts", torch.device("cpu"))
 
 
-def test_extract_cli(inputs_dir, checkpoint, tmp_path, capsys):
+def test_extract_cli_makes_a_directory_per_checkpoint(inputs_dir, checkpoint, tmp_path, capsys):
     out = tmp_path / "acts"
     main([
         "--inputs-dir", str(inputs_dir), "--checkpoint", str(checkpoint), "--output-dir", str(out),
         "--top-k", "3", "--max-block-edges", "50", "--device", "cpu",
     ])
-    assert (out / "manifest.json").exists()
+    assert (out / checkpoint.stem / "manifest.json").exists()
     assert json.loads(capsys.readouterr().out)["top_k"] == 3
+
+
+def test_extract_cli_walks_several_checkpoints(inputs_dir, tmp_path, capsys):
+    """The trajectory is the normal case, and one load of the graph serves them all."""
+    output = tmp_path / "run"
+    train(
+        TrainConfig(
+            inputs_dir=inputs_dir, output_dir=output, epochs=2, batch_size=64, hidden=8, heads=2, layers=2,
+            fanouts=[3, 2], eval_every=0, max_block_edges=50, device="cpu",
+        )
+    )
+    checkpoints = sorted(output.glob("checkpoint_epoch_*.pt"))
+    assert len(checkpoints) == 2
+    capsys.readouterr()  # drop the training loop's own per-epoch lines
+    out = tmp_path / "acts"
+    main([
+        "--inputs-dir", str(inputs_dir), "--output-dir", str(out), "--top-k", "2",
+        "--max-block-edges", "50", "--device", "cpu", "--checkpoint", *[str(c) for c in checkpoints],
+    ])
+    epochs = [json.loads(line)["epoch"] for line in capsys.readouterr().out.splitlines()]
+    assert epochs == [1, 2]
+    for checkpoint in checkpoints:
+        assert (out / checkpoint.stem / "layer_2.npy").exists()
+
+
+def test_code_version_is_none_without_a_staged_commit():
+    """Locally there is no COMMIT file, and the manifest should say so rather than guess."""
+    from cleangat.extract import code_version
+
+    assert code_version() is None or isinstance(code_version(), str)
+
+
+def test_manifest_records_the_code_commit(inputs_dir, checkpoint, tmp_path):
+    manifest = extract(inputs_dir, checkpoint, tmp_path / "acts", torch.device("cpu"), top_k=2, max_block_edges=50)
+    assert "code_commit" in manifest

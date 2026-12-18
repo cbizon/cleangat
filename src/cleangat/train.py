@@ -299,7 +299,10 @@ def train(config: TrainConfig) -> dict:
         print(f"Resuming from {resume_from.name} at epoch {start_epoch}", flush=True)
 
     log_path = config.output_dir / "metrics.jsonl"
-    (config.output_dir / "config.json").write_text(json.dumps(config.to_dict(), indent=2) + "\n")
+    from cleangat.extract import code_version
+
+    recorded = config.to_dict() | {"code_commit": code_version()}
+    (config.output_dir / "config.json").write_text(json.dumps(recorded, indent=2) + "\n")
     summary = {}
     for epoch in range(start_epoch + 1, config.epochs + 1):
         summary = {"epoch": epoch, **train_epoch(model, optimizer, inputs, tensors, graph, pools, known, config, rng, device)}
