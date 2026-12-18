@@ -268,6 +268,11 @@ rights to create a ServiceAccount and RoleBinding in the namespace, and it
 leaves a standing credential on a cluster built for sensitive data, so ask
 ACIS before setting one up.
 
+A longer write-up, for a reader who has not been following along, is in
+[docs/results.md](docs/results.md): the architecture with diagrams, the
+training and evaluation design and why they are shaped that way, the
+per-relation results, and the open confounds.
+
 ## Results so far
 
 The residual + LayerNorm run, 20 epochs at batch 4096 on one H100, 5h35m.
@@ -316,10 +321,13 @@ that the two aren't comparable models.
 
 Unit statistics at each run's best checkpoint:
 
-| | std (median) | range (median) | frac positive | purity | >=90% one type |
+Medians over each layer's 256 channels; purity is the share of a channel's
+top-100 nodes with one Biolink type.
+
+| | std | range | frac positive | purity | >=90% one type |
 |---|---|---|---|---|---|
-| residual, L3 | 1.17 | [-4.6, 5.0] | 0.48 | 0.63 | 54/256 |
-| plain, L3 | 2.64 | [-10.6, 10.8] | 0.49 | 0.79 | **130/256** |
+| residual, L3 | 1.17 | [-4.6, 5.0] | 0.48 | 0.61 | 54/256 |
+| plain, L3 | 2.64 | [-10.6, 10.8] | 0.49 | **0.90** | **130/256** |
 
 - **Neither run has a dead unit.** Not one channel of 768 in either, by std
   or by a threshold relative to the layer median. Removing the residuals did
@@ -327,8 +335,10 @@ Unit statistics at each run's best checkpoint:
 - Without LayerNorm the activations run about twice as wide and the layer-3
   range doubles. Anything that compares channels across layers or runs has
   to normalize first.
-- **The worse model has the more type-pure channels**: 130 of 256 layer-3
-  channels are >=90% a single node type, against 54 with residuals.
+- **The worse model has the more type-pure channels**: the median layer-3
+  channel's top 100 nodes are 90% one type against 61%, and 130 of 256
+  channels clear 90% against 54. Layer 1 is identical in the two runs
+  (0.58), so the gap opens as information moves up the stack.
 
 That last result wants care, for two reasons.
 
