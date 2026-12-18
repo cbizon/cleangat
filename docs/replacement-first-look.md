@@ -52,6 +52,55 @@ The value overwritten is `z`, a layer's own output, before the ELU (and
 after LayerNorm in the residual run). This is the quantity extracted for
 labelling, so the thing replaced is the thing labelled.
 
+The diagrams show one layer, layer k, of each model. Each box holds 256
+numbers per node, one per channel. The red box is where a replacement
+happens: for the channels being replaced, the layer's own `z` values are
+thrown away and the replacement's values take their place, at every node.
+Everything after the red box runs as usual on what it receives.
+
+**Residual + LayerNorm.** The layer's output is added to the stream it read
+from, so the previous state `h_{k-1}` reaches `h_k` by a path that does not go
+through `z`.
+
+```mermaid
+flowchart LR
+    H0["h_(k-1)<br/>stream entering layer k"] --> C["attention over<br/>neighbours (GATv2)"]
+    C --> N["LayerNorm"]
+    N --> Z["z_k<br/>the layer's own output"]
+    Z -. replaced .-> R["z_k with chosen channels<br/>overwritten at every node"]
+    R --> E["ELU"]
+    E --> P(("+"))
+    H0 -- "residual: skips the layer" --> P
+    P --> H1["h_k<br/>to layer k+1, or the scorer"]
+    style R fill:#f8d7da,stroke:#b02a37,stroke-width:2px
+```
+
+**Plain.** There is no skip path, so `h_k` is made from `z_k` alone.
+
+```mermaid
+flowchart LR
+    H0["h_(k-1)<br/>entering layer k"] --> C["attention over<br/>neighbours (GATv2)"]
+    C --> Z["z_k<br/>the layer's own output"]
+    Z -. replaced .-> R["z_k with chosen channels<br/>overwritten at every node"]
+    R --> E["ELU"]
+    E --> H1["h_k<br/>to layer k+1, or the scorer"]
+    style R fill:#f8d7da,stroke:#b02a37,stroke-width:2px
+```
+
+The same replacement does different damage in the two models, and the
+diagrams show why. Mean-ablation overwrites a channel with one constant, so
+it can no longer tell nodes apart. In the residual model, `h_k` still carries
+`h_(k-1)` through the skip path, so everything earlier layers and the input
+wrote into the stream survives, and only this layer's correction is lost. In
+the plain model, `h_k` is `ELU(z_k)` and nothing else, so whatever the
+replaced channels carried is gone from every later layer. Experiment 1
+(section 3) measures the difference.
+
+Which channels are replaced depends on the experiment: one channel (single
+units), all 256 (whole layers), or all of them with only their weak values
+changed (weak-activation flattening, where the replacement is each value or
+the channel's median).
+
 Changing `z` at layer k changes that layer's hidden state `h_k`, and from
 there everything downstream: layers k+1 onward recompute their outputs from
 the altered input, using every node's full neighbourhood with no sampling.
