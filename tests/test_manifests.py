@@ -40,6 +40,18 @@ def test_job_arguments_parse(name, document):
         args = parser.parse_args(argv)
         assert len(args.fanouts) == args.layers, f"{name}: {args.layers} layers but fanouts {args.fanouts}"
         assert args.inputs_dir.is_absolute() and args.output_dir.is_absolute()
+    elif module == "cleangat.evaluate":
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--inputs-dir", type=Path, required=True)
+        parser.add_argument("--checkpoint", type=Path, required=True)
+        parser.add_argument("--split", default="test", choices=["valid", "test"])
+        parser.add_argument("--num-candidates", type=int)
+        parser.add_argument("--limit", type=int)
+        parser.add_argument("--output", type=Path)
+        parser.add_argument("--seed", type=int)
+        parser.add_argument("--device")
+        args = parser.parse_args(argv)
+        assert args.checkpoint.name.startswith("checkpoint_epoch_")
     elif module == "cleangat.extract":
         parser = argparse.ArgumentParser()
         parser.add_argument("--inputs-dir", type=Path, required=True)
