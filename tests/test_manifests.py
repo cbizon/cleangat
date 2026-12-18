@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from cleangat import train
+from cleangat import replace, train
 
 MANIFEST_DIR = Path(__file__).resolve().parent.parent / "k8s" / "ashe"
 
@@ -63,6 +63,12 @@ def test_job_arguments_parse(name, document):
         args = parser.parse_args(argv)
         assert all(c.name.startswith("checkpoint_epoch_") for c in args.checkpoint)
         assert len(set(args.checkpoint)) == len(args.checkpoint), "a checkpoint is listed twice"
+    elif module == "cleangat.replace":
+        parser = argparse.ArgumentParser()
+        replace.add_arguments(parser)
+        args = parser.parse_args(argv)
+        assert args.checkpoint.name.startswith("checkpoint_epoch_")
+        assert args.inputs_dir.is_absolute() and args.output_dir.is_absolute()
     else:
         pytest.fail(f"{name} runs {module}, which this test doesn't know how to check")
 

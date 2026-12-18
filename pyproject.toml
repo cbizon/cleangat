@@ -17,6 +17,7 @@ embed-node-text = "cleangat.text_embeddings:main"
 train-gat = "cleangat.train:main"
 evaluate-gat = "cleangat.evaluate:main"
 extract-activations = "cleangat.extract:main"
+replace-units = "cleangat.replace:main"
 
 [dependency-groups]
 dev = [

@@ -45,3 +45,18 @@ def write_inputs(directory, num_nodes=NUM_NODES, num_relations=NUM_RELATIONS, nu
 @pytest.fixture
 def inputs_dir(tmp_path):
     return write_inputs(tmp_path / "inputs")
+
+
+@pytest.fixture
+def checkpoint(inputs_dir, tmp_path):
+    """A 3-layer, 8-channel model trained for one epoch on the synthetic inputs."""
+    from cleangat.train import TrainConfig, train
+
+    output = tmp_path / "run"
+    train(
+        TrainConfig(
+            inputs_dir=inputs_dir, output_dir=output, epochs=1, batch_size=64, hidden=8, heads=2, layers=3,
+            fanouts=[3, 2, 2], eval_every=0, max_block_edges=50, device="cpu",
+        )
+    )
+    return output / "checkpoint_epoch_0001.pt"

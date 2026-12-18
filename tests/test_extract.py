@@ -10,18 +10,6 @@ from cleangat.inference import full_forward
 from cleangat.train import TrainConfig, train
 
 
-@pytest.fixture
-def checkpoint(inputs_dir, tmp_path):
-    output = tmp_path / "run"
-    train(
-        TrainConfig(
-            inputs_dir=inputs_dir, output_dir=output, epochs=1, batch_size=64, hidden=8, heads=2, layers=3,
-            fanouts=[3, 2, 2], eval_every=0, max_block_edges=50, device="cpu",
-        )
-    )
-    return output / "checkpoint_epoch_0001.pt"
-
-
 def test_file_digest_changes_with_the_file(tmp_path):
     path = tmp_path / "f.txt"
     path.write_text("a")
