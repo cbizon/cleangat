@@ -239,22 +239,62 @@ Which effect dominates is an empirical question, and the point of running it.
 
 #### Where the question comes from
 
-The design note records this as a test of **[[Paper 18]]'s untested
-architecture claim**, the proposition that architectural choices affect how
-cleanly features align with individual neurons. It is untested because
-testing it means retraining, and nobody retrains a 35B-parameter model twice
-to settle a question about interpretability. This model is 1.4M parameters
-and trains in five and a half hours on one GPU, so we can — and can run
-variants beyond these two later.
+The claim comes from **[[Paper 18]]** — Nick Cammarata, "Neural Networks Are
+Already Clean" (Goodfire essay, 2026,
+<https://already-clean.goodfire.com/>). Its argument is that superposition
+was over-called: canonical polysemantic neurons turn out to be single patterns
+badly described, artefacts of weak tools, or *recursive generalization*,
+where a neuron branches into adjacent territory. Among the causes it gives
+for the old picture is **"bad architectures (InceptionV1 has no residual
+stream or LayerNorm)"**.
 
-Two caveats on that framing. The note's own warning applies: its sources on
-the Paper 18 debate are mostly secondary, and the primary posts should be
-read before the claim is stated precisely or cited. And the comparison turns
-out to be confounded in a way that follows directly from what residuals do —
-`z` is a correction in one architecture and the representation itself in the
-other, so the two runs' units are not the same kind of object. That is taken
-up in §9, and it needs settling before any result here is reported as being
-about interpretability.
+That is the leg we are testing, and it is the weakest one. From the reading
+notes on the essay:
+
+> The only matched comparison is InceptionV1 vs ConvNeXt, with several
+> changes bundled: residual connections, LayerNorm, "a couple other
+> improvements" and modern regularization. Nothing separates their effects.
+
+The ladder for InceptionV1's last layer runs 5% interpretable with the tools
+of the time → 50% with better tools → 70% with modern regularization *on the
+same architecture* → 99% with ConvNeXt. So architecture accounts for the last
+29 points of a 94-point gain, bundled with unspecified other changes, and the
+proposed mechanism — that both architectures grow neurons by recursive
+generalization but InceptionV1 lets them overgrow — is left at "may be
+related".
+
+Three things follow for us. **We can separate the components**, because they
+are flags over an otherwise identical model, which the one published
+comparison does not. **We can afford to**: settling this on a language model
+means retraining one, and nobody retrains a 35B-parameter model to answer an
+interpretability question. Ours is 1.4M parameters and 5h35m on one GPU, so
+the comparison is a day's work and further variants are affordable. And
+**we should not expect a large effect**: most of the reported gain came from
+tools and regularization, not from the architecture.
+
+A caveat that belongs with the claim: the reading notes are secondary, the
+essay is a working hypothesis its authors put at about 85% confidence, many
+of its audits are agent-run, and its percentages depend on thresholds. The
+primary source should be read before any of this is cited outside the group.
+
+#### What Paper 18 reads, and what we therefore extract
+
+The essay studies **neurons** — a conv channel, an MLP unit — not the
+residual stream. The stream appears in its method only as something to clean
+away: one listed tool is removing a residual-stream "sink" coordinate before
+visualizing.
+
+That settles which quantity is the faithful analogue here. Our `z` is a
+layer's own output, the GAT counterpart of a neuron; `h` is the stream. So
+`z` is what we extract and what the labelling should default to, with the
+stream read as a secondary view.
+
+It does not dissolve the confound. `z` is still a correction in one
+architecture and the representation itself in the other, so the two runs'
+units are not the same kind of object — which is also true of the
+InceptionV1-versus-ConvNeXt comparison the claim rests on, and may be part of
+why that comparison is hard to read. §9 takes it up; it needs settling before
+any result here is reported as being about interpretability.
 
 #### What would count as an answer
 
@@ -614,11 +654,16 @@ carries node type, so a unit has no reason to re-encode it. Without residuals, e
 re-represent whatever it wants to pass forward, type included. Some unknown
 share of the purity gap is that structural difference, not readability.
 
-The stream state is recoverable without retraining: we store `h0` as
-`layer_0.npy` and each layer's `z`, and `h_k = h_{k-1} + ELU(z_k)` exactly,
-so the residual run can be read either as deltas or as stream states. Which
-of those is "the unit" is a question the design note does not settle, and it
-should be settled before the architecture comparison is reported as a result
+*Which* quantity to read is settled (§4.2): Paper 18 studies neurons, not the
+residual stream, so `z` is the faithful analogue and the default. The stream
+is recoverable anyway, without retraining — we store `h0` as `layer_0.npy`
+and each layer's `z`, and `h_k = h_{k-1} + ELU(z_k)` exactly — so the
+residual run can be read both ways, and reading it as stream states is the
+obvious first probe of how much of the gap is structural.
+
+What is *not* settled is how to compare two runs whose `z` are different
+kinds of object. That is a problem about the comparison, not about which
+number to extract, and it needs an answer before this is reported as a result
 about interpretability.
 
 **Top-activation purity is precisely the measure the Paper 18 critics
@@ -671,8 +716,12 @@ Everything that answers the original question.
 4. **Attribution graphs**, and comparing them with the existing TracIn
    explanations. TracIn ran on a different slice, so that comparison needs
    work before it is apples to apples.
-5. The `z`-versus-`h` confound in §9 needs a decision before the architecture
-   comparison can be reported as a result about interpretability.
+5. **Making the architecture comparison commensurable.** Which quantity to
+   read is settled — `z`, the neuron analogue (§4.2) — but a correction to a
+   stream and a representation are not the same kind of object, so the two
+   runs' units still are not directly comparable (§9). Reading the residual
+   run as stream states is the cheapest probe of how much of the gap that
+   accounts for, and needs no retraining.
 
 ---
 
