@@ -55,9 +55,16 @@ It gives:
 - the distribution of the unit's values;
 - **type-only R²**: how much of the unit node type alone explains. Your
   label starts from here and is judged on what it adds;
-- each pole's strongest nodes, grouped into **families** of near-duplicates,
-  with family sizes. A pole whose top 200 is one or two families is owned by a
-  redundant block of near-identical nodes; say so;
+- **every one of each pole's 200 strongest nodes**, with its name, type,
+  degree, hierarchy depth, id and its full description — the same text
+  SapBERT embedded to make the model's input. They are grouped into
+  **families** of near-duplicates, largest family first, so what the pole is
+  mostly made of comes first. Nothing is sampled or omitted;
+- the **words shared** across those 200 names, and the **source
+  vocabularies** they come from. Read these before trusting the family
+  count: a series whose members are named by their differing parts (lipid
+  species, HPO digit phenotypes) splits into one family per member, so a
+  pole that is one series can still report 150 families;
 - each pole's type mix, and neighbour patterns over-represented at the pole;
 - the graph features the unit correlates with most, over all nodes and
   **within each of the commonest types** (these can disagree: in one pilot
@@ -121,8 +128,7 @@ those per-term numbers are what to prune on.
 **A caveat on family counts.** A dossier pole reporting many families is not
 necessarily varied: a chemical or phenotype series whose members are named
 by their differing parts splits into one family per member. Read the shared
-words the dossier prints above the family tables, and the line saying how
-many of the 200 nodes the displayed families actually hold.
+words and source vocabularies the dossier prints above the families.
 
 **Read the "gets right / gets wrong" line.** It names what the nodes your rule
 gets right have in common that the ones it gets wrong do not. If a word is in
@@ -167,6 +173,11 @@ Three more commands, same arguments as `check` minus `--label`:
   count is printed beside each.
 - `label-tool vocab` lists every relation, primary type, category and
   identifier prefix a rule may name.
+- `label-tool families --unit L:C --pole positive` prints the same 200 nodes
+  with the evidence for how they were grouped: each node's cosine to its
+  closest family member, whether it shares a name with one, and the near
+  misses that were kept apart. Use it when you need to judge whether a
+  "family" is really one thing.
 
 ## The rule language
 

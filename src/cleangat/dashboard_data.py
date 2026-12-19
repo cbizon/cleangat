@@ -108,8 +108,11 @@ def label_rows(run: str, data_dir: Path, scores: dict) -> list[dict]:
             row[f"{pole}_text"] = part["text"] if part else None
             row[f"{pole}_rule"] = json.dumps(part["rule"]) if part else None
             d = dossier[pole]
+            # a dossier family now carries every member; the page shows one row per family
             row[f"{pole}_families"] = json.dumps([
-                {k: f[k] for k in ("name", "type", "value", "family_size", "id")} for f in d["families"][:FAMILIES_SHOWN]
+                {"name": f["members"][0]["name"], "type": f["members"][0]["type"], "value": f["members"][0]["value"],
+                 "family_size": f["size"], "id": f["members"][0]["id"]}
+                for f in d["families"][:FAMILIES_SHOWN]
             ])
             row[f"{pole}_num_families"] = d["num_families"]
             row[f"{pole}_type_mix"] = json.dumps(d["type_mix"][:5])

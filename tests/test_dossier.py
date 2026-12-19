@@ -31,12 +31,15 @@ def test_dossier_has_every_section(inputs_dir, activations, tmp_path):
     assert -1.0 <= d["type_only_r2"] <= 1.0
     for pole in ("positive", "negative"):
         p = d[pole]
-        assert sum(f["family_size"] for f in p["families"]) <= 10
-        assert p["num_families"] >= len(p["families"]) >= 1
+        members = [m for f in p["families"] for m in f["members"]]
+        assert len(members) == 10  # TOP is patched to 10: every node is listed, none dropped
+        assert len(p["families"]) == p["num_families"]
+        sizes = [f["size"] for f in p["families"]]
+        assert sizes == sorted(sizes, reverse=True)  # largest family leads
+        assert all(f["size"] == len(f["members"]) for f in p["families"])
         assert sum(m["share"] for m in p["type_mix"]) == pytest.approx(1.0)
-        assert all(ctx.fit[f["node"]] for f in p["families"])  # held-out nodes stay hidden
-    values = [f["value"] for f in d["positive"]["families"]]
-    assert values == sorted(values, reverse=True)
+        assert all(ctx.fit[m["node"]] for m in members)  # held-out nodes stay hidden
+        assert all(m["description"] for m in members)  # every node carries its text, not just ten
     assert all(c["r"] > 0 for c in d["correlations"]["positive"]) and all(c["r"] < 0 for c in d["correlations"]["negative"])
     assert d["within_type"] and "highest" in d["source_means"]
     assert set(d["middle"]) == {"99.0-99.9%", "90-99%", "45-55%", "1-10%", "0.1-1%"}
@@ -292,22 +295,16 @@ def test_lookup_and_vocab_need_no_run_or_activations(inputs_dir, capsys):
     assert "relations" in json.loads(capsys.readouterr().out)
 
 
-def test_a_pole_shows_its_largest_families_and_shared_words(inputs_dir, activations):
-    """Ordering families by peak value alone once hid two thirds of a pole from its labeller."""
+def test_a_pole_lists_every_node_with_its_text(inputs_dir, activations):
+    """Showing a value-sorted sample once hid two thirds of a pole from its labeller."""
     ctx = load_context(inputs_dir, activations, None)
     d = build_dossier(ctx, "test", 2, 3)
-    for pole in ("positive", "negative"):
-        p = d[pole]
-        assert p["covered_by_shown"] == sum(f["family_size"] for f in p["families"])
-        assert all(f["family_size"] > 1 for f in p["largest_families"])
-        shown = {f["family"] for f in p["families"]}
-        assert all(f["family"] not in shown for f in p["largest_families"])  # no repeats
-        assert all(0.2 <= w["share"] <= 1.0 for w in p["shared_words"])
     page = render_markdown(d)
+    for pole in ("positive", "negative"):
+        for m in [m for f in d[pole]["families"] for m in f["members"]]:
+            assert m["name"] in page and m["id"] in page
+        assert all(0.2 <= w["share"] <= 1.0 for w in d[pole]["shared_words"])
+        assert sum(x["share"] for x in d[pole]["sources"]) <= 1.0001
     assert "does NOT mean a varied pole" in page
-    # every node of this graph is its own family, so there is no larger one to show
-    assert all(not d[pole]["largest_families"] for pole in ("positive", "negative"))
-    assert "LARGEST families" not in page
-    # with a real series present, the table appears
-    d["positive"]["largest_families"] = [dict(d["positive"]["families"][0], family_size=9, family=99)]
-    assert "LARGEST families" in render_markdown(d)
+    # the section whose sign six labellers found misleading is gone
+    assert "over-represented" not in page

@@ -181,29 +181,26 @@ def _node_row(ctx: Context, node: int, value: float) -> dict:
 
 
 def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
-    """The pole's strongest nodes, from the fitting half, with their families and patterns."""
+    """Every one of the pole's strongest nodes, grouped into families, largest family first.
+
+    The whole pole is listed. Showing a sample of it, chosen by peak value, once let a
+    labeller describe 25 gene names while two thirds of the pole was a lipid series that
+    never appeared: they described what was displayed, which is the tool's fault.
+    """
     nodes = ctx.facts.nodes
     candidates = np.flatnonzero(ctx.fit)
     order = candidates[np.argsort(-sign * z[candidates], kind="stable")[:TOP]]
     labels = family_labels(order, ctx.text, nodes.categories, nodes.names)
-
-    def family_row(family: int, described: bool) -> dict:
-        members = order[labels == family]
-        row = _node_row(ctx, members[0], z[members[0]])
-        row["family"] = int(family)
-        row["family_size"] = int(len(members))
-        if described:
-            row["description"] = ctx.descriptions[members[0]]
-        return row
-
     sizes = np.bincount(labels)
-    # Strongest by value, then largest by membership. Ordering by value alone once showed
-    # 25 gene families covering 37 of 200 nodes while two thirds of the pole, a lipid
-    # series, never appeared by name, and the label described only what was displayed.
-    strongest = list(range(min(labels.max() + 1, FAMILIES_SHOWN)))
-    families = [family_row(f, f < DESCRIBED) for f in strongest]
-    biggest = [int(f) for f in np.argsort(-sizes) if f not in strongest][:FAMILIES_SHOWN]
-    largest = [family_row(f, False) for f in biggest if sizes[f] > 1]
+
+    families = []
+    for family in np.argsort(-sizes):  # largest first: what the pole is mostly made of
+        members = order[labels == family]
+        families.append({
+            "family": int(family),
+            "size": int(len(members)),
+            "members": [{**_node_row(ctx, node, z[node]), "description": ctx.descriptions[node]} for node in members],
+        })
 
     type_counts = np.bincount(nodes.primary_type[order], minlength=len(nodes.type_names))
     base = np.bincount(nodes.primary_type[candidates], minlength=len(nodes.type_names)) / len(candidates)
@@ -211,37 +208,22 @@ def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
         {"type": nodes.type_names[t], "share": round(type_counts[t] / TOP, 3), "graph_share": round(float(base[t]), 3)}
         for t in np.argsort(-type_counts) if type_counts[t]
     ]
-    dominant = int(np.argmax(type_counts))
-    reference = candidates[nodes.primary_type[candidates] == dominant] if type_counts[dominant] >= TOP // 2 else candidates
-    at_pole = np.asarray((ctx.facts.neighbour_counts[order] > 0).mean(axis=0)).ravel()
-    in_reference = np.asarray((ctx.facts.neighbour_counts[reference] > 0).mean(axis=0)).ravel()
-    patterns = []
-    for column in np.argsort(-(at_pole - in_reference))[:12]:
-        if at_pole[column] < 0.2:
-            continue
-        patterns.append({
-            "count": ctx.facts.describe_column(int(column)),
-            "share_at_pole": round(float(at_pole[column]), 3),
-            "share_in_reference": round(float(in_reference[column]), 3),
-        })
     depths = ctx.facts.hierarchy.depth[order]
-    # What the pole's names have in common, whatever the families do: the family rule
-    # splits a chemical series whose members are named by their differing parts, so a
-    # pole that is one series can still report a high family count.
+    # What the names have in common, whatever the families do: the family rule splits a
+    # series whose members are named by their differing parts, so a pole that is one
+    # series can still report a high family count.
     counts = Counter()
     for name in nodes.names[order]:
         counts.update(_name_tokens(name))
-    shared = [{"word": w, "share": round(n / len(order), 3)} for w, n in counts.most_common(6) if n / len(order) >= 0.2]
+    shared = [{"word": w, "share": round(n / len(order), 3)} for w, n in counts.most_common(8) if n / len(order) >= 0.2]
+    prefixes = Counter(nodes.prefixes[order])
     return {
         "families": families,
-        "largest_families": largest,
-        "covered_by_shown": int(sum(f["family_size"] for f in families)),
         "shared_words": shared,
+        "sources": [{"prefix": str(k), "share": round(n / len(order), 3)} for k, n in prefixes.most_common(6)],
         "num_families": int(labels.max() + 1),
         "effective_families": round(effective_families(labels), 1),
         "type_mix": mix,
-        "reference": f"nodes of type {nodes.type_names[dominant]}" if len(reference) < len(candidates) else "all nodes",
-        "over_represented_neighbours": patterns,
         "in_hierarchy": round(float((depths >= 0).mean()), 3),
         "median_depth": int(np.median(depths[depths >= 0])) if (depths >= 0).any() else None,
     }
@@ -312,37 +294,28 @@ def render_markdown(d: dict) -> str:
     for pole in ("positive", "negative"):
         p = d[pole]
         lines += [f"## {pole.capitalize()} pole",
-                  f"Top {TOP} nodes (fitting half) form {p['num_families']} families "
-                  f"(effective number {p['effective_families']}). {p['in_hierarchy']:.0%} are in the subclass hierarchy"
+                  f"All {TOP} strongest nodes are listed below, grouped into {p['num_families']} families of "
+                  f"near-duplicates, largest family first (effective number {p['effective_families']}).",
+                  f"{p['in_hierarchy']:.0%} are in the subclass hierarchy"
                   + (f", median depth {p['median_depth']}." if p["median_depth"] is not None else "."),
-                  "A high family count does NOT mean a varied pole: a chemical or phenotype series whose "
-                  "members are named by their differing parts splits into many families. Read the shared "
-                  "words below before trusting it.", ""]
+                  "A high family count does NOT mean a varied pole: a series whose members are named by "
+                  "their differing parts splits into one family per member. Read the shared words.", ""]
         if p.get("shared_words"):
-            lines += ["Words shared across these 200 names: "
+            lines += ["Words shared across these names: "
                       + ", ".join(f"'{w['word']}' in {w['share']:.0%}" for w in p["shared_words"]), ""]
-        lines += [
-                  "Type mix (share of the top 200, share of the graph): "
-                  + ", ".join(f"{m['type']} {m['share']:.0%} ({m['graph_share']:.0%})" for m in p["type_mix"][:8]), "",
-                  "| value | family size | name | type | degree | depth | id |", "|---|---|---|---|---|---|---|"]
+        lines += ["Type mix (share of these 200, share of the graph): "
+                  + ", ".join(f"{m['type']} {m['share']:.0%} ({m['graph_share']:.0%})" for m in p["type_mix"][:8]), ""]
+        lines += ["Source vocabularies: "
+                  + ", ".join(f"{x['prefix']} {x['share']:.0%}" for x in p["sources"]), ""]
         for f in p["families"]:
-            name = f["name"].replace("|", "/")
-            lines.append(f"| {f['value']} | {f['family_size']} | {name} | {f['type']} | {f['degree']} | {f['depth']} | {f['id']} |")
-        lines += ["", f"These {len(p['families'])} families hold {p.get('covered_by_shown', 0)} of the {TOP} nodes."]
-        if p.get("largest_families"):
-            lines += ["", "The pole's LARGEST families, which the list above can miss entirely:",
-                      "| value | family size | name | type | id |", "|---|---|---|---|---|"]
-            for f in p["largest_families"]:
-                lines.append(f"| {f['value']} | {f['family_size']} | {f['name'].replace('|', '/')} | {f['type']} | {f['id']} |")
-        lines += ["", "Descriptions of the first families:"]
-        for f in p["families"][:DESCRIBED]:
-            lines.append(f"- **{f['name']}**: {f.get('description', '')}")
-        lines += ["", f"Neighbour patterns over-represented at this pole, against {p['reference']} "
-                  "(share of pole nodes with at least one such neighbour, share in the reference):"]
-        for pat in p["over_represented_neighbours"]:
-            c = pat["count"]
-            lines.append(f"- {c['dir']} `{c['edge']}` to {c['neighbour']}: {pat['share_at_pole']:.0%} vs {pat['share_in_reference']:.0%}")
-        lines.append("")
+            head = f["members"][0]
+            lines.append(f"**Family {f['family']} — {f['size']} node{'s' if f['size'] > 1 else ''}** "
+                         f"({head['type']})")
+            for m in f["members"]:
+                note = f" — {m['description']}" if m["description"] and m["description"] != m["name"] else ""
+                lines.append(f"- {m['value']:+.2f}  {m['name']}  [{m['type']}, degree {m['degree']}, "
+                             f"depth {m['depth']}, {m['id']}]{note}")
+            lines.append("")
     lines += ["## Correlations over all nodes (fitting half)",
               "Pearson r between the unit and each feature; counts are log1p. `nodes_with_any` is how many fitting nodes have a nonzero value.", ""]
     for sign in ("positive", "negative"):
