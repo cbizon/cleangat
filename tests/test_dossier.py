@@ -290,3 +290,24 @@ def test_lookup_and_vocab_need_no_run_or_activations(inputs_dir, capsys):
     assert "N:7" in out and "no node of that id" in out
     main(["vocab", f"--inputs-dir={inputs_dir}"])
     assert "relations" in json.loads(capsys.readouterr().out)
+
+
+def test_a_pole_shows_its_largest_families_and_shared_words(inputs_dir, activations):
+    """Ordering families by peak value alone once hid two thirds of a pole from its labeller."""
+    ctx = load_context(inputs_dir, activations, None)
+    d = build_dossier(ctx, "test", 2, 3)
+    for pole in ("positive", "negative"):
+        p = d[pole]
+        assert p["covered_by_shown"] == sum(f["family_size"] for f in p["families"])
+        assert all(f["family_size"] > 1 for f in p["largest_families"])
+        shown = {f["family"] for f in p["families"]}
+        assert all(f["family"] not in shown for f in p["largest_families"])  # no repeats
+        assert all(0.2 <= w["share"] <= 1.0 for w in p["shared_words"])
+    page = render_markdown(d)
+    assert "does NOT mean a varied pole" in page
+    # every node of this graph is its own family, so there is no larger one to show
+    assert all(not d[pole]["largest_families"] for pole in ("positive", "negative"))
+    assert "LARGEST families" not in page
+    # with a real series present, the table appears
+    d["positive"]["largest_families"] = [dict(d["positive"]["families"][0], family_size=9, family=99)]
+    assert "LARGEST families" in render_markdown(d)

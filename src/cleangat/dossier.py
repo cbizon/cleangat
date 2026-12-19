@@ -186,14 +186,24 @@ def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
     candidates = np.flatnonzero(ctx.fit)
     order = candidates[np.argsort(-sign * z[candidates], kind="stable")[:TOP]]
     labels = family_labels(order, ctx.text, nodes.categories, nodes.names)
-    families = []
-    for family in range(min(labels.max() + 1, FAMILIES_SHOWN)):
+
+    def family_row(family: int, described: bool) -> dict:
         members = order[labels == family]
         row = _node_row(ctx, members[0], z[members[0]])
+        row["family"] = int(family)
         row["family_size"] = int(len(members))
-        if family < DESCRIBED:
+        if described:
             row["description"] = ctx.descriptions[members[0]]
-        families.append(row)
+        return row
+
+    sizes = np.bincount(labels)
+    # Strongest by value, then largest by membership. Ordering by value alone once showed
+    # 25 gene families covering 37 of 200 nodes while two thirds of the pole, a lipid
+    # series, never appeared by name, and the label described only what was displayed.
+    strongest = list(range(min(labels.max() + 1, FAMILIES_SHOWN)))
+    families = [family_row(f, f < DESCRIBED) for f in strongest]
+    biggest = [int(f) for f in np.argsort(-sizes) if f not in strongest][:FAMILIES_SHOWN]
+    largest = [family_row(f, False) for f in biggest if sizes[f] > 1]
 
     type_counts = np.bincount(nodes.primary_type[order], minlength=len(nodes.type_names))
     base = np.bincount(nodes.primary_type[candidates], minlength=len(nodes.type_names)) / len(candidates)
@@ -215,8 +225,18 @@ def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
             "share_in_reference": round(float(in_reference[column]), 3),
         })
     depths = ctx.facts.hierarchy.depth[order]
+    # What the pole's names have in common, whatever the families do: the family rule
+    # splits a chemical series whose members are named by their differing parts, so a
+    # pole that is one series can still report a high family count.
+    counts = Counter()
+    for name in nodes.names[order]:
+        counts.update(_name_tokens(name))
+    shared = [{"word": w, "share": round(n / len(order), 3)} for w, n in counts.most_common(6) if n / len(order) >= 0.2]
     return {
         "families": families,
+        "largest_families": largest,
+        "covered_by_shown": int(sum(f["family_size"] for f in families)),
+        "shared_words": shared,
         "num_families": int(labels.max() + 1),
         "effective_families": round(effective_families(labels), 1),
         "type_mix": mix,
@@ -294,13 +314,26 @@ def render_markdown(d: dict) -> str:
         lines += [f"## {pole.capitalize()} pole",
                   f"Top {TOP} nodes (fitting half) form {p['num_families']} families "
                   f"(effective number {p['effective_families']}). {p['in_hierarchy']:.0%} are in the subclass hierarchy"
-                  + (f", median depth {p['median_depth']}." if p["median_depth"] is not None else "."), "",
+                  + (f", median depth {p['median_depth']}." if p["median_depth"] is not None else "."),
+                  "A high family count does NOT mean a varied pole: a chemical or phenotype series whose "
+                  "members are named by their differing parts splits into many families. Read the shared "
+                  "words below before trusting it.", ""]
+        if p.get("shared_words"):
+            lines += ["Words shared across these 200 names: "
+                      + ", ".join(f"'{w['word']}' in {w['share']:.0%}" for w in p["shared_words"]), ""]
+        lines += [
                   "Type mix (share of the top 200, share of the graph): "
                   + ", ".join(f"{m['type']} {m['share']:.0%} ({m['graph_share']:.0%})" for m in p["type_mix"][:8]), "",
                   "| value | family size | name | type | degree | depth | id |", "|---|---|---|---|---|---|---|"]
         for f in p["families"]:
             name = f["name"].replace("|", "/")
             lines.append(f"| {f['value']} | {f['family_size']} | {name} | {f['type']} | {f['degree']} | {f['depth']} | {f['id']} |")
+        lines += ["", f"These {len(p['families'])} families hold {p.get('covered_by_shown', 0)} of the {TOP} nodes."]
+        if p.get("largest_families"):
+            lines += ["", "The pole's LARGEST families, which the list above can miss entirely:",
+                      "| value | family size | name | type | id |", "|---|---|---|---|---|"]
+            for f in p["largest_families"]:
+                lines.append(f"| {f['value']} | {f['family_size']} | {f['name'].replace('|', '/')} | {f['type']} | {f['id']} |")
         lines += ["", "Descriptions of the first families:"]
         for f in p["families"][:DESCRIBED]:
             lines.append(f"- **{f['name']}**: {f.get('description', '')}")
@@ -360,8 +393,6 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
     for pole, sign in (("positive", 1), ("negative", -1)):
         if not label.get(pole):
             continue
-        strongest = fit_nodes[np.argsort(-sign * z[fit_nodes])[:TOP]]
-        flags = np.any([evaluate(t, ctx.facts) != 0 for t in terms(label[pole])], axis=0)
         weights = [prediction.coefficients[f"{pole}[{i}]"] for i in range(len(terms(label[pole])))]
         # the commonest mistake by far: a term written for one pole that fits pulling the other way
         for i, term in enumerate(terms(label[pole])):
@@ -377,10 +408,7 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
                     "If its own precision below is good, it is probably redundant with the free "
                     "per-type mean rather than wrong, and dropping it costs coverage; say so in the "
                     "evidence. Otherwise move it to the other pole, reword the text, or drop it")
-        out["poles"][pole] = {
-            "share_of_top_200_the_rule_touches": float(flags[strongest].mean()),
-            **pole_accuracy(ctx, z, label[pole], sign, weights=weights),
-        }
+        out["poles"][pole] = pole_accuracy(ctx, z, label[pole], sign, weights=weights)
     def rows(order):
         return [{**_node_row(ctx, fit_nodes[i], z[fit_nodes[i]]), "predicted": round(float(prediction.values[fit_nodes[i]]), 3)}
                 for i in order[:examples]]

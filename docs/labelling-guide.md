@@ -112,14 +112,17 @@ within-type correlations. `check` now prints a WARNING when that happens:
 move the term to the other pole, reword the text, or drop it. Never leave a
 label whose text states a direction the fit contradicts.
 
-**Two caveats on the other numbers.** "Touches N% of the top 200" counts
-nodes where a rule is nonzero and ignores the sign of its fitted
-coefficient, so a rule that works by absence reads low although it is doing
-its job, and a `degree` or `depth` term is nonzero everywhere and reads
-100%. And a term's carried R² understates near-collinear terms badly: one
+**A caveat on carried R².** It understates near-collinear terms badly: one
 label added +0.103 while no single term carried more than +0.009. Where a
 pole has more than one term, `check` also reports each term's own precision
-and recall, so a sharp term is not hidden by a broad one beside it.
+and recall, so a sharp term is not hidden by a broad one beside it, and
+those per-term numbers are what to prune on.
+
+**A caveat on family counts.** A dossier pole reporting many families is not
+necessarily varied: a chemical or phenotype series whose members are named
+by their differing parts splits into one family per member. Read the shared
+words the dossier prints above the family tables, and the line saying how
+many of the 200 nodes the displayed families actually hold.
 
 **Read the "gets right / gets wrong" line.** It names what the nodes your rule
 gets right have in common that the ones it gets wrong do not. If a word is in
