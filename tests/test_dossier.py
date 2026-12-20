@@ -308,3 +308,20 @@ def test_a_pole_lists_every_node_with_its_text(inputs_dir, activations):
     assert "does NOT mean a varied pole" in page
     # the section whose sign six labellers found misleading is gone
     assert "over-represented" not in page
+
+
+def test_a_broad_rule_reports_the_ceiling_its_breadth_imposes(inputs_dir, activations):
+    """A yes/no rule naming far more nodes than the target cannot beat target/named."""
+    ctx = load_context(inputs_dir, activations, None)
+    fit_nodes = np.flatnonzero(ctx.fit)
+    z = np.zeros(ctx.facts.nodes.num_nodes)
+    z[fit_nodes[:3]] = 5.0
+    high, _ = dossier.strongest_mask(ctx.fit, z, +1, quantile=0.1)
+    broad = np.zeros(len(z), bool)
+    broad[fit_nodes] = True  # names every fitting node
+    out = dossier.selection_accuracy(ctx.fit, high, broad, broad.astype(float))
+    assert out["ceiling"] == pytest.approx(int(high[ctx.fit].sum()) / out["names"])
+    assert out["precision_at_top"] <= out["ceiling"] + 1e-9
+    narrow = np.zeros(len(z), bool)
+    narrow[fit_nodes[:2]] = True  # names fewer than the target: breadth does not bind
+    assert dossier.selection_accuracy(ctx.fit, high, narrow, narrow.astype(float))["ceiling"] == 1.0

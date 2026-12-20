@@ -204,10 +204,18 @@ def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
 
     type_counts = np.bincount(nodes.primary_type[order], minlength=len(nodes.type_names))
     base = np.bincount(nodes.primary_type[candidates], minlength=len(nodes.type_names)) / len(candidates)
-    mix = [
-        {"type": nodes.type_names[t], "share": round(type_counts[t] / TOP, 3), "graph_share": round(float(base[t]), 3)}
-        for t in np.argsort(-type_counts) if type_counts[t]
-    ]
+    # Each type also carries its largest family, because a type mix reading as a balanced
+    # blend can be one redundant block wearing a type: two labellers were misled by
+    # "42% GeneFamily / 38% Pathway" when the Pathway half was a single 73-member family.
+    mix = []
+    for t in np.argsort(-type_counts):
+        if not type_counts[t]:
+            continue
+        of_type = labels[nodes.primary_type[order] == t]
+        biggest = int(np.bincount(of_type).max()) if len(of_type) else 0
+        mix.append({"type": nodes.type_names[t], "share": round(type_counts[t] / TOP, 3),
+                    "graph_share": round(float(base[t]), 3),
+                    "count": int(type_counts[t]), "largest_family": biggest})
     depths = ctx.facts.hierarchy.depth[order]
     # What the names have in common, whatever the families do: the family rule splits a
     # series whose members are named by their differing parts, so a pole that is one
@@ -217,7 +225,26 @@ def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
         counts.update(_name_tokens(name))
     shared = [{"word": w, "share": round(n / len(order), 3)} for w, n in counts.most_common(8) if n / len(order) >= 0.2]
     prefixes = Counter(nodes.prefixes[order])
+
+    # The listing is the strongest 200, but precision scores a rule against the strongest
+    # 1% (~1,589 nodes). Those populations can differ sharply: on one unit the top 200 was
+    # 91% Reactome while the top 1% was mostly lipids, so a labeller read one group and was
+    # graded on another. Summarise the wider group so the divergence is visible.
+    wide_n = max(int(len(candidates) * HIGH_QUANTILE), TOP)
+    wide = candidates[np.argsort(-sign * z[candidates], kind="stable")[:wide_n]]
+    wide_counts = np.bincount(nodes.primary_type[wide], minlength=len(nodes.type_names))
+    wide_words = Counter()
+    for name in nodes.names[wide]:
+        wide_words.update(_name_tokens(name))
+    wider = {
+        "nodes": int(wide_n),
+        "type_mix": [{"type": nodes.type_names[t], "share": round(float(wide_counts[t] / wide_n), 3)}
+                     for t in np.argsort(-wide_counts)[:6] if wide_counts[t]],
+        "shared_words": [{"word": w, "share": round(n / wide_n, 3)}
+                         for w, n in wide_words.most_common(6) if n / wide_n >= 0.2],
+    }
     return {
+        "wider": wider,
         "families": families,
         "shared_words": shared,
         "sources": [{"prefix": str(k), "share": round(n / len(order), 3)} for k, n in prefixes.most_common(6)],
@@ -303,10 +330,21 @@ def render_markdown(d: dict) -> str:
         if p.get("shared_words"):
             lines += ["Words shared across these names: "
                       + ", ".join(f"'{w['word']}' in {w['share']:.0%}" for w in p["shared_words"]), ""]
-        lines += ["Type mix (share of these 200, share of the graph): "
-                  + ", ".join(f"{m['type']} {m['share']:.0%} ({m['graph_share']:.0%})" for m in p["type_mix"][:8]), ""]
+        lines += ["Type mix (count of these 200, share of the graph, and the largest single family within that type):"]
+        for m in p["type_mix"][:8]:
+            flag = "  <- nearly all one family" if m["count"] >= 10 and m["largest_family"] >= 0.6 * m["count"] else ""
+            lines.append(f"- {m['type']}: {m['count']} ({m['share']:.0%}; graph {m['graph_share']:.0%}), "
+                         f"largest family {m['largest_family']}{flag}")
+        lines.append("")
         lines += ["Source vocabularies: "
                   + ", ".join(f"{x['prefix']} {x['share']:.0%}" for x in p["sources"]), ""]
+        w = p["wider"]
+        lines += [f"WIDER VIEW — your rule's precision is scored against this pole's strongest "
+                  f"{w['nodes']} nodes, not the {TOP} listed below. If these two disagree, trust this line "
+                  f"for what the rule must capture:",
+                  "- types: " + ", ".join(f"{m['type']} {m['share']:.0%}" for m in w["type_mix"]),
+                  "- words: " + (", ".join(f"'{x['word']}' in {x['share']:.0%}" for x in w["shared_words"]) or "none above 20%"),
+                  ""]
         for f in p["families"]:
             head = f["members"][0]
             lines.append(f"**Family {f['family']} — {f['size']} node{'s' if f['size'] > 1 else ''}** "
@@ -442,6 +480,10 @@ def selection_accuracy(fit: np.ndarray, high: np.ndarray, flagged: np.ndarray, r
         out["precision_at_top"] = float(high[picked].mean())
         out["judged_on"] = k
         out["tied_at_cut"] = int((values == values[order[k - 1]]).sum())
+        # A yes-or-no rule naming far more nodes than the target can never beat target/named,
+        # whatever it names: one pole's 18% was its ceiling, not its quality.
+        target = int(high[fit].sum())
+        out["ceiling"] = min(1.0, target / n) if n > target else 1.0
     return out
 
 
@@ -713,7 +755,9 @@ def brief(result: dict) -> str:
                      f"(its own strongest {stats.get('judged_on', 0)}, "
                      f"{stats.get('tied_at_cut', 0)} tied at the cut; "
                      f"{stats['precision']:.1%} over all "
-                     f"{stats['nodes_the_rule_touches']} it names, recall {stats['recall']:.1%})")
+                     f"{stats['nodes_the_rule_touches']} it names, recall {stats['recall']:.1%})"
+                     + (f"  [CEILING {stats['ceiling']:.1%}: it names more nodes than the target, "
+                        "so no rule this broad can score higher]" if stats.get("ceiling", 1.0) < 0.9 else ""))
     for pole, stats in result["poles"].items():
         for i, t in enumerate(stats["per_term"]):
             lines.append(f"  {pole} term[{i}] alone: PRECISION {t.get('precision_at_top', float('nan')):.1%} "

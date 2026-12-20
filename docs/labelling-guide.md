@@ -96,7 +96,10 @@ names, which says how broad it is; for a graded count that one sits at the
 base rate by construction, since such a rule names almost everything it
 touches, so read the headline.
 
-The brackets say how many nodes the headline judged the rule on. A rule
+A rule naming far more nodes than the target cannot beat target/named,
+however good it is; `check` prints that CEILING when it binds, and a score
+near its own ceiling is a rule doing as well as its breadth permits, not a
+weak one. The brackets say how many nodes the headline judged the rule on. A rule
 naming fewer nodes than the strongest 1% is judged only on the ones it
 names, so a narrow rule is not punished for being narrow; recall is what
 says how much of the pole it leaves out. The brackets also say how many
