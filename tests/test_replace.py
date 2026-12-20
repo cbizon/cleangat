@@ -172,7 +172,8 @@ def test_evaluation_is_deterministic():
     model, _, _, _, states, eval_set, _ = _setup()
     a = evaluate_embeddings(model, states.h[-1], eval_set)
     b = evaluate_embeddings(model, states.h[-1], eval_set)
-    assert compare(a, b) == {"loss_delta": 0.0, "loss_delta_se": 0.0, "mrr_delta": 0.0, "kl": pytest.approx(0.0, abs=1e-12)}
+    assert compare(a, b) == {"loss_delta": 0.0, "loss_delta_se": 0.0, "mrr_delta": 0.0, "kl": pytest.approx(0.0, abs=1e-12),
+                             "kl_se": pytest.approx(0.0, abs=1e-12)}
 
 
 def test_recovered():
@@ -239,6 +240,22 @@ def test_unit_sweep_reads_every_mode_against_the_ablation_and_restores_the_unit(
         assert torch.equal(z, original)
     with pytest.raises(ValueError, match="mean"):
         list(unit_sweep(harness, [(1, 0)], {"self": replacements["self"]}))
+
+
+def test_unit_sweep_contrasts_are_paired_kl_differences():
+    harness = _harness()
+    fit = torch.ones(40, dtype=torch.bool)
+    replacements = {
+        "mean": {k: mean_values(harness.states.z[k], fit) for k in (1, 2, 3)},
+        "self": {k: harness.states.z[k].clone() for k in (1, 2, 3)},
+    }
+    (record,) = unit_sweep(harness, [(2, 1)], replacements, contrasts=[("mean", "self")])
+    assert "contrasts" not in next(iter(unit_sweep(harness, [(2, 1)], replacements)))
+    contrast = record["contrasts"]["mean-self"]
+    # the unit's own values leave the model unchanged, so the whole of the ablation's KL is saved
+    assert contrast["delta"] == pytest.approx(record["modes"]["mean"]["kl"])
+    assert contrast["se"] == pytest.approx(record["modes"]["mean"]["kl_se"])
+    assert record["modes"]["self"]["kl"] == pytest.approx(0.0, abs=1e-12)
 
 
 def test_layer_replacements_and_weak_sweep():

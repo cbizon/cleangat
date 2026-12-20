@@ -170,3 +170,33 @@ def test_a_label_may_explain_neither_pole(facts):
     p = predict(empty, facts, z, fit)
     assert p.coefficients == {}
     assert p.held_out_r2 == pytest.approx(p.type_only_r2)
+
+
+def test_within_reaches_the_anchor_and_its_neighbourhood(facts):
+    anchor = int(np.argmax(facts.degree))
+    one = evaluate({"within": {"of": facts.nodes.ids[anchor], "hops": 1}}, facts) > 0
+    neighbours = np.zeros(facts.nodes.num_nodes, dtype=bool)
+    neighbours[anchor] = True
+    neighbours[facts.message_dst[facts.graph.src == anchor]] = True
+    assert one.tolist() == neighbours.tolist()
+    two = evaluate({"within": {"of": facts.nodes.ids[anchor], "hops": 2}}, facts) > 0
+    assert (two | ~one).all() and two.sum() > one.sum()  # two hops contain one hop, and go further
+
+
+@pytest.mark.parametrize("spec,message", [
+    ({"of": "X:0", "hops": 1}, "No node"),
+    ({"of": "N:0", "hops": 0}, "hops must be"),
+    ({"of": "N:0", "hops": 4}, "hops must be"),
+    ({"of": "N:0"}, "takes of and hops"),
+])
+def test_within_rejects_what_it_cannot_evaluate(facts, spec, message):
+    with pytest.raises(RuleError, match=message):
+        evaluate({"within": spec}, facts)
+
+
+def test_a_pole_may_name_one_anchor():
+    near = {"within": {"of": "N:0", "hops": 1}}
+    check_label({"positive": {"text": "near N:0", "rule": [near, {"degree": {}}]}, "negative": None})
+    nested = {"count": {"neighbour": {"within": {"of": "N:1", "hops": 2}}}}
+    with pytest.raises(RuleError, match="more than one anchor"):
+        check_label({"positive": {"text": "two anchors", "rule": [near, nested]}, "negative": None})

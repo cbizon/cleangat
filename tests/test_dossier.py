@@ -338,3 +338,58 @@ def test_per_term_precision_judges_the_term_as_written(inputs_dir, activations):
     for t in stats["per_term"]:
         assert t["judged_on"] > 1  # not collapsed to one node by an opposing coefficient
         assert 0.0 <= t["precision_at_top"] <= 1.0
+
+
+def test_every_value_shown_is_standardised(inputs_dir, activations):
+    ctx = load_context(inputs_dir, activations, None)
+    raw = np.load(activations / "layer_2.npy")[3].astype(np.float64)
+    z = ctx.z(2, 3)
+    assert z.mean() == pytest.approx(0.0, abs=1e-9) and z.std() == pytest.approx(1.0)
+    assert np.allclose(z, (raw - raw.mean()) / raw.std())
+    d = build_dossier(ctx, "test", 2, 3)
+    assert set(d["distribution"]) == {"quantiles"}  # no mean, spread or sign share: those name the model
+    shown = [m["value"] for pole in ("positive", "negative") for f in d[pole]["families"] for m in f["members"]]
+    assert max(shown) == pytest.approx(z[ctx.fit].max(), abs=1e-3) and min(shown) == pytest.approx(z[ctx.fit].min(), abs=1e-3)
+    assert "standardised" in render_markdown(d)
+
+
+@pytest.fixture
+def blind(activations, tmp_path):
+    """A blind store over the test model in which every channel is repeated on the other half."""
+    from cleangat.units import materialise, plan
+
+    models = {"test": activations}
+    units = materialise(plan(models, {}, per_stratum=4, rotated_per_model=3, random_init_per_model=0,
+                             duplicate_fraction=0.99, seed=0), models, {}, tmp_path / "blind")
+    return tmp_path / "blind", units
+
+
+def test_a_flipped_unit_is_shown_the_other_half(inputs_dir, blind):
+    store, units = blind
+    ctx = load_context(inputs_dir, store, None)
+    copy = next(u for u in units if u.flipped)
+    for unit, half in ((copy, ~ctx.fit), (next(u for u in units if u.layer == copy.layer and u.index == copy.duplicate_of), ctx.fit)):
+        d = build_dossier(ctx, "blind", unit.layer, unit.index)
+        nodes = [m["node"] for pole in ("positive", "negative") for f in d[pole]["families"] for m in f["members"]]
+        assert all(half[n] for n in nodes)
+    # the two labellers of one unit see disjoint strongest lists, and each check fits on its own half
+    label = {"positive": {"text": "hubs", "rule": {"log1p": {"degree": {}}}}, "negative": None}
+    flipped, plain = check(ctx, copy.layer, copy.index, label), check(ctx, copy.layer, copy.duplicate_of, label)
+    assert flipped["fit_r2"] != pytest.approx(plain["fit_r2"])
+    assert all((~ctx.fit)[row["node"]] for row in flipped["under_predicted"])
+
+
+def test_a_blind_store_cannot_be_read_with_a_replacement_sweep(inputs_dir, blind, tmp_path):
+    store, _ = blind
+    with pytest.raises(ValueError, match="blind store"):
+        load_context(inputs_dir, store, tmp_path)
+
+
+def test_a_rule_pointing_away_from_the_pole_is_judged_on_nothing():
+    fit = np.ones(200, dtype=bool)
+    high = np.zeros(200, dtype=bool)
+    high[:2] = True
+    flagged = np.ones(200, dtype=bool)
+    out = dossier.selection_accuracy(fit, high, flagged, -np.arange(200.0) - 1.0)
+    assert (out["precision_at_top"], out["judged_on"], out["tied_at_cut"]) == (0.0, 0, 0)
+    assert dossier.selection_accuracy(fit, high, flagged, 200.0 - np.arange(200.0))["precision_at_top"] == 1.0

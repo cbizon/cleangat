@@ -16,13 +16,19 @@ and for the unit as a whole:
 All statistics use the fitting half of the nodes (``replace.fit_mask``).
 The held-out half is kept for scoring labels, so a labeller iterating
 against ``label-tool check`` cannot tune to the numbers labels are judged on.
+
+Every value of a unit shown here is standardised to the unit's own mean and
+standard deviation. Nothing a labeller does depends on the scale (rule
+coefficients are fitted, precision is by rank), and the raw scale says which
+model a unit came from. In a blind store (``units``) some units are shown
+the complementary half of the nodes; ``Context.for_unit`` picks the half.
 """
 
 import argparse
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +37,7 @@ from cleangat.families import DEFAULT_THRESHOLD, effective_families, family_labe
 from cleangat.features import GraphFacts, build_graph_facts
 from cleangat.replace import fit_mask
 from cleangat.rules import RuleError, check_label, evaluate, predict, terms, type_design
+from cleangat.units import load_flipped
 
 TOP = 200
 FAMILIES_SHOWN = 25
@@ -49,9 +56,19 @@ class Context:
     fit: np.ndarray
     log_counts: object  # scipy csr, log1p of neighbour counts
     importance: dict[tuple[int, int], dict]
+    flipped: dict[tuple[int, int], bool]  # blind stores only: units shown the complementary half
 
     def z(self, layer: int, channel: int) -> np.ndarray:
-        return np.asarray(np.load(self.activations_dir / f"layer_{layer}.npy", mmap_mode="r")[channel], dtype=np.float64)
+        """The unit at every node, standardised to its own mean and standard deviation."""
+        z = np.asarray(np.load(self.activations_dir / f"layer_{layer}.npy", mmap_mode="r")[channel], dtype=np.float64)
+        std = z.std()
+        if std == 0:
+            raise ValueError(f"unit {layer}:{channel} never varies")
+        return (z - z.mean()) / std
+
+    def for_unit(self, layer: int, channel: int) -> "Context":
+        """This context with the fitting half that unit's labeller is shown."""
+        return replace(self, fit=~self.fit) if self.flipped.get((layer, channel), False) else self
 
 
 def load_descriptions(path: Path, limit: int = 160) -> list[str]:
@@ -67,6 +84,10 @@ def load_context(inputs_dir: Path, activations_dir: Path, replacement_dir: Path 
     facts = build_graph_facts(inputs_dir)
     fit = fit_mask(facts.nodes.num_nodes, seed)
     log_counts = facts.neighbour_counts.log1p().tocsr()
+    flipped = load_flipped(activations_dir) if activations_dir is not None else {}
+    if flipped and replacement_dir is not None:
+        # a blind store's rows are not channels, so a replacement sweep's records would attach to the wrong units
+        raise ValueError(f"{activations_dir} is a blind store; it cannot be read with a replacement directory")
     importance = {}
     if replacement_dir is not None and (replacement_dir / "units.jsonl").exists():
         for line in (replacement_dir / "units.jsonl").read_text().splitlines():
@@ -80,6 +101,7 @@ def load_context(inputs_dir: Path, activations_dir: Path, replacement_dir: Path 
         fit=fit,
         log_counts=log_counts,
         importance=importance,
+        flipped=flipped,
     )
 
 
@@ -271,6 +293,7 @@ def middle_samples(ctx: Context, z: np.ndarray, seed: int, per_band: int = 6) ->
 
 
 def build_dossier(ctx: Context, run: str, layer: int, channel: int) -> dict:
+    ctx = ctx.for_unit(layer, channel)
     z = ctx.z(layer, channel)
     q = np.quantile(z, [0.001, 0.01, 0.1, 0.5, 0.9, 0.99, 0.999])
     return {
@@ -278,7 +301,6 @@ def build_dossier(ctx: Context, run: str, layer: int, channel: int) -> dict:
         "layer": layer,
         "channel": channel,
         "distribution": {
-            "mean": float(z.mean()), "std": float(z.std()), "frac_positive": float((z > 0).mean()),
             "quantiles": dict(zip(["0.1%", "1%", "10%", "50%", "90%", "99%", "99.9%"], map(float, q))),
         },
         "type_only_r2": type_only_r2(ctx, z),
@@ -307,7 +329,7 @@ def render_markdown(d: dict) -> str:
     dist = d["distribution"]
     lines += [
         "## Distribution",
-        f"mean {dist['mean']:.3f}, std {dist['std']:.3f}, positive at {dist['frac_positive']:.0%} of nodes.",
+        "Every value on this page is standardised: 0 is the unit's mean and 1 is one standard deviation.",
         "Quantiles: " + ", ".join(f"{k} {v:.2f}" for k, v in dist["quantiles"].items()),
         "",
         f"**Node type alone** (mean per primary type) explains held-out R² = {d['type_only_r2']:.3f} of this unit. "
@@ -389,6 +411,7 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
     graded and yes-or-no rules.
     """
     check_label(label)
+    ctx = ctx.for_unit(layer, channel)
     z = ctx.z(layer, channel)
     fit = ctx.fit
     prediction = predict(label, ctx.facts, z, fit)
@@ -470,7 +493,13 @@ def selection_accuracy(fit: np.ndarray, high: np.ndarray, flagged: np.ndarray, r
         # fixed 1% would pad a rule naming fewer than that with nodes it says nothing
         # about, capping a sharp narrow rule far below 100% however right it is: a
         # perfect rule naming 618 nodes could not pass 39%.
-        k = min(int(high[fit].sum()), max(int((values > 0).sum()), 1))
+        named = int((values > 0).sum())
+        if named == 0:
+            # Nothing points towards this pole (a term that fits the other way, or names no node here).
+            # Judging it on one node drawn at random scored 0% or 100% by luck.
+            out.update(precision_at_top=0.0, judged_on=0, tied_at_cut=0, ceiling=out["recall"])
+            return out
+        k = min(int(high[fit].sum()), named)
         # Ties are broken at random, from a fixed seed. A yes-or-no rule gives one
         # value to every node it names, so ordering those by node index would make
         # the score depend on where in the graph they happen to sit.
@@ -833,11 +862,13 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "families":
         layer, channel = (int(x) for x in args.unit.split(":"))
+        ctx = ctx.for_unit(layer, channel)
         report = family_report(ctx, ctx.z(layer, channel), 1 if args.pole == "positive" else -1)
         print(json.dumps(report, indent=1) if args.json else render_families(report))
         return
     if args.command == "suggest":
         layer, channel = (int(x) for x in args.unit.split(":"))
+        ctx = ctx.for_unit(layer, channel)
         base = json.loads(args.label.read_text()) if args.label else None
         rows = suggest(ctx, ctx.z(layer, channel), base, top=40)
 

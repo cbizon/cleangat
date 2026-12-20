@@ -225,6 +225,20 @@ def evaluate_embeddings(
     )
 
 
+def edge_kl(reference: EvalResult, other: EvalResult) -> np.ndarray:
+    """Per-edge Bernoulli KL from the reference's predicted probabilities to ``other``'s."""
+    p = 1.0 / (1.0 + np.exp(-reference.logits))
+    q = 1.0 / (1.0 + np.exp(-other.logits))
+    eps = 1e-12
+    return p * np.log((p + eps) / (q + eps)) + (1 - p) * np.log((1 - p + eps) / (1 - q + eps))
+
+
+def paired(first: np.ndarray, second: np.ndarray) -> dict:
+    """Mean of ``first - second`` over the same edges, with its standard error."""
+    delta = first - second
+    return {"delta": float(delta.mean()), "se": float(delta.std(ddof=1) / np.sqrt(len(delta)))}
+
+
 def compare(reference: EvalResult, other: EvalResult) -> dict:
     """Paired change from ``reference`` to ``other``.
 
@@ -232,17 +246,17 @@ def compare(reference: EvalResult, other: EvalResult) -> dict:
     so a delta within a few SE of zero is not an effect. ``kl`` is the mean
     Bernoulli KL from the reference's predicted probabilities: how much the
     model's outputs moved, whether or not they moved toward the truth.
+    ``kl_se`` is its standard error over edges. KL is never negative, so the
+    standard error says how well the mean is known, not whether it is zero.
     """
     delta = other.example_loss - reference.example_loss
-    p = 1.0 / (1.0 + np.exp(-reference.logits))
-    q = 1.0 / (1.0 + np.exp(-other.logits))
-    eps = 1e-12
-    kl = p * np.log((p + eps) / (q + eps)) + (1 - p) * np.log((1 - p + eps) / (1 - q + eps))
+    kl = edge_kl(reference, other)
     return {
         "loss_delta": float(delta.mean()),
         "loss_delta_se": float(delta.std(ddof=1) / np.sqrt(len(delta))),
         "mrr_delta": other.mrr - reference.mrr,
         "kl": float(kl.mean()),
+        "kl_se": float(kl.std(ddof=1) / np.sqrt(len(kl))),
     }
 
 
@@ -403,29 +417,42 @@ class Harness:
 
 
 def unit_sweep(
-    harness: Harness, units: Iterable[tuple[int, int]], replacements: dict[str, torch.Tensor | dict[int, torch.Tensor]]
+    harness: Harness, units: Iterable[tuple[int, int]], replacements: dict[str, torch.Tensor | dict[int, torch.Tensor]],
+    contrasts: Iterable[tuple[str, str]] = (),
 ) -> Iterable[dict]:
     """Replace one unit at a time; yields one record per unit with every mode.
 
     ``replacements[mode][layer]`` is a (nodes, channels) matrix of values for
     that layer, from which each unit takes its own column. ``mean`` must be
     among the modes: it is the ablation every other mode is read against.
+
+    ``contrasts`` are pairs of modes ``(worse, better)``. For each, the record
+    carries the paired per-edge difference in KL, ``worse - better``, with its
+    standard error: positive, and several standard errors from zero, when
+    ``better`` leaves the model closer to its original behaviour. Single units
+    move the model so little that a recovery ratio alone cannot tell a good
+    replacement from a lucky one; the paired difference can.
     """
     if "mean" not in replacements:
         raise ValueError("unit_sweep needs a 'mean' replacement: recovery is measured against it")
+    contrasts = list(contrasts)
     for layer, channel in units:
         z = harness.states.z[layer]
         original = z[:, channel].clone()
         record: dict = {"layer": layer, "channel": channel, "modes": {}}
+        kl = {}
         try:
             for mode, by_layer in replacements.items():
                 z[:, channel] = by_layer[layer][:, channel]
                 result = harness.run(layer, z)
                 record["modes"][mode] = {**compare(harness.reference, result), "loss": result.loss, "mrr": result.mrr,
                                          "per_relation_mrr": {str(k): v for k, v in result.per_relation_mrr().items()}}
+                kl[mode] = edge_kl(harness.reference, result)
         finally:
             z[:, channel] = original
         add_recoveries(harness.reference, record["modes"])
+        if contrasts:
+            record["contrasts"] = {f"{worse}-{better}": paired(kl[worse], kl[better]) for worse, better in contrasts}
         yield record
 
 

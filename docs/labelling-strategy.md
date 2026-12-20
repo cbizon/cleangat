@@ -5,10 +5,11 @@ same day after critique. The previous pass produced 1,032 labels that had to
 be discarded; the reasons are in `data/labels/archive-pass1/README.md` and
 inform much of what follows.*
 
-*Status markers: **[in place]** is built and behind the current tag;
-**[to build]** is adopted here but not yet implemented. Nothing marked
-[to build] has been run. Counts given for the pilot, the null units and the
-duplicates are proposals, to be fixed before the pilot starts.*
+*Status markers: **[in place]** was built before this revision; **[built]**
+was built for it, is tested on synthetic graphs, and has not yet been run on
+a real label; **[to do]** is still ahead. Counts given for the pilot, the
+null units and the duplicates are proposals, to be fixed before the pilot
+starts.*
 
 ---
 
@@ -69,7 +70,7 @@ Per unit: the value distribution, correlations with about 20 graph features
 over all nodes and within the commonest types, means by type and source, and
 sampled nodes from across the distribution.
 
-**[to build]** The dossier does not say which model the unit comes from, or
+**[built]** The dossier does not say which model the unit comes from, or
 whether it is a real channel, a null unit or a duplicate (section 6). Every
 value of `z` it prints — the distribution, each node's value, the sampled
 nodes — is standardised to the unit's own mean and standard deviation.
@@ -77,7 +78,10 @@ Rules are fitted with free coefficients and precision is rank-based, so
 nothing a labeller does depends on the scale; but the raw scale gives the
 model away (the plain model's channels are about twice as wide: median
 standard deviation 2.06 against 1.08 at layer 1, 2.64 against 1.17 at
-layer 3).
+layer 3). The unit's mean, spread and share of positive values are no longer
+printed. The layer is still shown: a labeller needs it to know how far a
+unit can see. Units are handed out from a blind store (`build-blind-units`)
+in which each is a shuffled row number, and the key is kept outside it.
 
 ## 4. The rule language
 
@@ -91,12 +95,12 @@ directions in it would let any "explanation" be a linear probe. Its cost — a
 recurring class of text-themed unit that no rule can reach — is now measured
 rather than left as a residual category (section 5.4).
 
-**[to build, pilot decides]** One candidate atom: *within k hops of a single
+**[built; pilot decides whether it stays]** One candidate atom: *within k hops of a single
 named anchor node*. It is a graph fact, not a probe, and may reach
 cross-type themes such as cilia or chemokines through the ontology term they
 hang from. It adds capacity (any node can be the anchor), so it is limited to
-one anchor per pole and is kept only if the pilot shows it does not let null
-units pass.
+one anchor per pole, to at most three hops, and is kept only if the pilot
+shows it does not let null units pass.
 
 ## 5. How a label is scored
 
@@ -114,7 +118,8 @@ reported.
 - **Held-out by source.** The fit scored with whole source vocabularies
   (identifier prefixes) held out, so that naming a block is no longer free.
   Families are not used for this split because family detection is known to
-  fail (section 7). **[to build]**
+  fail (section 7). The source held out is the one holding most of the
+  pole's strongest nodes: the block a rule would be memorising. **[built]**
 
   Sources and types are nearly the same partition in this graph (SMPDB is
   91% of Pathway nodes, UBERON 97% of GrossAnatomicalStructure), so the
@@ -147,7 +152,11 @@ holds or as many as the rule names, whichever is fewer, and ask what share
 are in the unit's strongest 1% (1,589 fitting nodes). Ties are broken at
 random from a fixed seed. It is bounded above by recall. **[in place]**
 
-Changes: **[to build]**
+If the rule points away from the pole, or names no node, it is judged on
+nothing and scores zero. (It used to be judged on one node drawn at random,
+and scored 0% or 100% by luck.)
+
+Changes: **[built]**
 
 - **Scored on the held-out half as well.** Today the target and the ranking
   are both on the fitting half, so the number a labeller prunes on is the
@@ -184,19 +193,24 @@ on any label]**
 Single units barely move the model (largest KL seen 0.0018), so:
 
 - Single units are scored by **KL recovery**, and only where the ablation's
-  KL clears the noise floor. Units below it are reported as "no measurable
-  effect", not as passes.
+  KL clears a floor. Units below it are reported as "no measurable effect",
+  not as passes. KL is never negative, so there is no test of it against
+  zero; the floor is a threshold, set on the pilot with the others. **[built]**
 - The main test replaces **many units at once**: a whole layer, and every
   labelled unit together.
 - **A shuffled comparator.** Each label's prediction is also applied with its
   values permuted across nodes within primary type. A label has to beat its
-  own shuffle, as well as category means. **[to build]**
+  own shuffle, as well as category means. Beating it is a paired test: the
+  per-edge difference in KL between the shuffle and the label, over its
+  standard error. **[built]**
 
 ### 5.4 The text reference
 
 For every unit, a linear probe from the SapBERT embedding (with the same type
 intercepts) is fitted on the fitting half and scored on the held-out half,
-alone and alongside the rule. **[to build]**
+alone and alongside the rule. "Alongside" is sequential: the probe is fitted
+to what the label leaves unexplained, not jointly with it, so every unit can
+share one pass over the embedding. **[built]**
 
 This is a reference, not a label. It splits "unexplained" into *textual* (the
 probe explains it, the rule does not) and *unexplained by either*. SapBERT is
@@ -213,7 +227,18 @@ Verdicts are computed from measured quantities by fixed thresholds: held-out
 R² added over type, within-type precision, share of the target in its largest source,
 precision with the block removed, and the text probe's score. The thresholds
 are set once, on the pilot, before the full pass. The labeller's own verdict
-is kept and its agreement with the computed one is reported. **[to build]**
+is kept and its agreement with the computed one is reported. **[built;
+thresholds to do]**
+
+As built, per pole: `feature` if within-type precision reaches the threshold
+multiple of its base rate and the pole is either not mostly one source or
+still passes with that source removed; `block` if it passes only inside one
+source; otherwise `text` if the probe adds enough to the label, else `type`
+if type alone explains enough, else `unclear`. The unit is `feature` if
+either pole is, else `block` if either is. `mixed` is not computed: whether a
+pole's terms make one claim is a reading, and stays with the labeller. A
+label that adds to the fit while neither pole passes on precision is flagged
+as a mass shift.
 
 The first pass showed why: the share of units called `feature` moved 35
 points on the same layers from a change of instructions alone.
@@ -222,7 +247,9 @@ points on the same layers from a change of instructions alone.
 
 Report how many distinct things were found, not only how many units were
 labelled: cluster units by the correlation of their rules' predictions and
-give the number of clusters beside the feature rate. **[to build]**
+give the number of clusters beside the feature rate. Two labels are joined
+when what they add to type correlates above a threshold, in either sign,
+over 50,000 sampled nodes; clusters are the connected components. **[built]**
 
 ## 6. Process
 
@@ -232,14 +259,14 @@ The pass stays frozen at one git tag from first unit to last; a labeller
 reporting a fault brings it to the user rather than having it patched
 mid-run. That rule stands.
 
-What changes is when the freeze happens. Before it: **[to build]**
+What changes is when the freeze happens. Before it:
 
-1. Build the scoring in section 5 and the controls below.
+1. Build the scoring in section 5 and the controls below. **[built]**
 2. Run a pilot of about 64 units, stratified by layer and model, with
    duplicates and null units mixed in, through every score including
-   replacement.
+   replacement. **[to do]**
 3. Fix verdict thresholds, decide on the anchor atom, and fix anything the
-   pilot breaks.
+   pilot breaks. **[to do]**
 4. Tag, and run the full pass at that tag. Pilot units are relabelled in it.
 
 ### 6.2 Batches
@@ -247,7 +274,7 @@ What changes is when the freeze happens. Before it: **[to build]**
 Agents take 8 units each, four agents at a time. Within every batch the two
 models are interleaved, and null units and duplicates are mixed in. The
 labeller is not told which is which, and values are shown standardised
-(section 3). **[to build]**
+(section 3). **[built]**
 
 Standardising removes the scale, not the shape: a rotated direction is a
 mix of many channels and will look more Gaussian than a channel, and how
@@ -258,7 +285,8 @@ chance, the comparison is reported as unblinded.
 
 ### 6.3 Null units
 
-Labelled and scored exactly as real units: **[to build]**
+Labelled and scored exactly as real units: **[built; the
+random-initialisation activations are still to extract on ASHE]**
 
 - **Rotated directions.** Random unit directions in a layer's `z` after each
   channel is standardised, for each model. Without the standardising, the
@@ -273,6 +301,9 @@ Labelled and scored exactly as real units: **[to build]**
   passing produces without learning, so this is the floor for the rule
   language. These are scored on fit and precision only; replacement means
   nothing in a model that predicts nothing.
+
+Rotated directions are not put through replacement either. That would mean
+replacing a direction rather than a channel, which the harness does not do.
 
 Proposed: 32 rotated directions per model and 64 random-initialisation
 channels, 128 in all.
@@ -315,7 +346,7 @@ Trained channels against random-initialisation channels:
 5% of units (77) are labelled a second time by a different agent. Agreement
 is the correlation between the two rules' predictions over all nodes, and
 whether the computed verdicts match — not a comparison of the texts.
-**[to build]**
+**[built]**
 
 Two labellers given the same dossier are given the same steering: largest
 family first, shared words, the wider view. Their agreement is agreement
@@ -332,6 +363,10 @@ The gap between the arms is how much the dossier's particular evidence
 drives the label. Reordering families within the same dossier was the
 alternative; it varies the presentation but not the evidence, and ordering
 by value is close to what misled the first pass.
+
+Duplicates are scored on fit and precision like any unit, but only the
+original's label is put through replacement: two labels cannot both be
+written into one channel.
 
 With 128 null units and 77 duplicates the pass is about 1,741 dossiers, 218
 agents.
@@ -385,8 +420,11 @@ units. A group passing does not show that each member's label is right.
 **Verdict thresholds are still a choice.** Computing verdicts makes them
 reproducible, not correct. The thresholds will be set on a 64-unit pilot.
 
-**Nothing in section 5 marked [to build] has been run.** Everything reported
-so far is in-sample fit and precision on a nine-unit trial.
+**Nothing marked [built] has been run on a real label.** It is tested on
+synthetic graphs, and the blind store and the scoring have been run once on
+the real graph with a placeholder rule to check they work at full size.
+Everything reported so far is in-sample fit and precision on a nine-unit
+trial.
 
 ---
 

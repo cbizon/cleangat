@@ -15,8 +15,21 @@ neighbours, and layer 3 three steps out. A unit has a **positive pole**
 (nodes where `z` is high) and a **negative pole** (where it is low), and they
 can mean different things.
 
-Two models are labelled: `residual_layernorm` and `plain`. Channel numbers do
-not correspond between them.
+Two models are labelled: `residual_layernorm` and `plain`. You are not told
+which one a unit comes from. Units are handed out from a **blind store**, in
+which each is known only by its layer and a row number (`2:17`), written
+where a channel number would be. The row number means nothing: rows are
+shuffled.
+
+Some of the units you are given are not channels of a trained model at all.
+They are controls, there so that the labels of real channels have something
+to be read against, and they look the same on the page. Label every unit as
+carefully as any other and say what you find. A unit that nothing explains
+is a correct answer, for a control and for a real channel alike.
+
+Every value of `z` you are shown is **standardised**: 0 is the unit's mean
+and 1 is one standard deviation. Nothing you write depends on the scale,
+because each rule term gets a fitted coefficient.
 
 ## What a label is
 
@@ -47,9 +60,10 @@ that also gets the slope right.
 
 ## What you can use
 
-Read the unit's dossier (`data/labels/RUN/dossiers/L{layer}_C{channel:03d}.md`,
-channel zero-padded: `L1_C035.md`). A missing one can be written with
-`uv run label-tool write --run RUN --activations-dir ... --out-dir ... --units LAYER:CHANNEL`.
+Read the unit's dossier (`data/labels/PASS/dossiers/L{layer}_C{row:03d}.md`,
+row zero-padded: `L1_C035.md`; PASS is the pass you were given, such as
+`pilot`). A missing one can be written with
+`uv run label-tool write --run PASS --activations-dir data/labels/PASS/blind --out-dir data/labels/PASS/dossiers --units LAYER:ROW`.
 It gives:
 
 - the distribution of the unit's values;
@@ -76,9 +90,9 @@ It gives:
 Then test candidate labels with the check tool:
 
 ```bash
-uv run label-tool check --run RUN \
-  --activations-dir data/activations/RUN/checkpoint_epoch_EPOCH \
-  --unit LAYER:CHANNEL --label path/to/label.json
+uv run label-tool check --run PASS \
+  --activations-dir data/labels/PASS/blind \
+  --unit LAYER:ROW --label path/to/label.json
 ```
 
 It prints `fit R²`, what node type alone gives, and **what the label adds**;
@@ -206,6 +220,7 @@ Predicates, 0 or 1 per node:
 | `{"category": "ChemicalEntity"}` | Biolink category in the node's category set (without the `biolink:` prefix) |
 | `{"prefix": "SMPDB"}` or `{"prefix": ["GO", "HP"]}` | identifier prefix, the node's source vocabulary |
 | `{"descendant_of": "GO:0008150"}` | at or below that node by subclass_of |
+| `{"within": {"of": "GO:0005929", "hops": 2}}` | at most that many edges (1 to 3) from the named node, through any edge type in either direction. **One per pole.** For a theme that runs across types around one term: genes, processes and phenotypes about cilia. Find the id with `label-tool lookup`. A hub as the anchor reaches most of the graph in two hops and says nothing |
 | `{"name": "regex"}` | case-insensitive search in the node's name |
 | `{"ge": [EXPR, 3]}`, also `gt`, `le`, `lt`, `eq` | comparisons |
 | `{"and": [...]}`, `{"or": [...]}`, `{"not": PRED}` | logic |
@@ -216,8 +231,8 @@ both. `edge` and `neighbour` take one name, a list, or `"*"` for all. Edge
 names are as in `data/gat_inputs_mf1_subclass_reduced/edge_types.json`;
 types are the primary types in the dossiers.
 
-At most 8 atoms per pole, counting atoms inside a `neighbour` predicate, and
-at most 3 terms. Numbers are free. Unknown names are errors, not empty
+At most 8 atoms per pole, counting atoms inside a `neighbour` predicate, at
+most 3 terms, and at most one `within`. Numbers are free. Unknown names are errors, not empty
 matches.
 
 `depth` is −1 for anything outside the subclass hierarchy, including some
@@ -241,11 +256,12 @@ part the rule cannot express, and do not force a structural rule onto it.
 
 ## The label file
 
-Write one JSON file per unit, `labels/L{layer}_C{channel}.json`:
+Write one JSON file per unit, `labels/L{layer}_C{channel:03d}.json`, with the
+unit's row number as the channel:
 
 ```json
 {
-  "run": "residual_layernorm",
+  "run": "pilot",
   "layer": 3,
   "channel": 26,
   "positive": {"text": "...", "rule": {...}},
@@ -254,11 +270,21 @@ Write one JSON file per unit, `labels/L{layer}_C{channel}.json`:
   "verdict": "feature",
   "pole_verdicts": {"positive": "block", "negative": "feature"},
   "confidence": "medium",
+  "guess": {"model": "plain", "real": true},
   "evidence": "What supports the label, and what it does not explain. Quote the check numbers.",
   "fit_r2": 0.0,
   "type_only_fit_r2": 0.0
 }
 ```
+
+**guess** is required and is written last, after the label is finished: which
+model you think the unit came from (`residual_layernorm` or `plain`), and
+whether you think it is a real channel of a trained model (`true`) or a
+control (`false`). It is not part of the label and is never scored as one.
+It measures whether the units can be told apart, which decides how the
+results may be reported. Guess even when you have no idea, and do not go
+looking for the answer: do not read anything outside the blind store, the
+dossiers and the commands here.
 
 A pole you cannot explain is `null`, with the reason in `evidence`. Both
 poles may be `null`: that is the right record for a unit nothing explains,

@@ -24,6 +24,10 @@ Predicates (0 or 1 per node):
   {"category": NAME}             Biolink category in the node's category set
   {"prefix": PREFIX|[PREFIXES]}  identifier prefix, the node's source vocabulary
   {"descendant_of": CURIE}       at or below that term by subclass_of
+  {"within": {"of": CURIE, "hops": K}}
+                                 at most K (1 to 3) message edges from that node, any
+                                 edge type, either direction. One per pole: any node
+                                 can be the anchor, so a second would be a lookup table
   {"name": REGEX}                case-insensitive search in the node's name
   {"ge"|"gt"|"le"|"lt"|"eq": [EXPR, NUMBER]}
   {"and": [PRED, ...]}, {"or": [PRED, ...]}, {"not": PRED}
@@ -56,8 +60,9 @@ from cleangat.features import GraphFacts
 
 MAX_LEAVES = 8
 MAX_TERMS = 3
+MAX_HOPS = 3  # the model has three layers, so nothing further can reach a unit
 VALUE_OPS = {"count", "degree", "depth", "const", "log1p", "mul", "add", "min", "max"}
-PREDICATE_OPS = {"type", "category", "prefix", "descendant_of", "name", "ge", "gt", "le", "lt", "eq", "and", "or", "not"}
+PREDICATE_OPS = {"type", "category", "prefix", "descendant_of", "within", "name", "ge", "gt", "le", "lt", "eq", "and", "or", "not"}
 COMPARISONS = {"ge": np.greater_equal, "gt": np.greater, "le": np.less_equal, "lt": np.less, "eq": np.equal}
 
 
@@ -85,6 +90,41 @@ def leaves(expr) -> int:
     if op == "count" and isinstance(arg, dict) and isinstance(arg.get("neighbour"), dict):
         return 1 + leaves(arg["neighbour"])
     return 1
+
+
+def anchors(expr) -> int:
+    """Number of ``within`` atoms in an expression."""
+    if _is_number(expr):
+        return 0
+    op, arg = _single(expr)
+    if op == "within":
+        return 1
+    if op in ("and", "or", "mul", "add", "min", "max"):
+        return sum(anchors(e) for e in arg)
+    if op in ("not", "log1p"):
+        return anchors(arg)
+    if op in COMPARISONS:
+        return anchors(arg[0])
+    if op == "count" and isinstance(arg, dict) and isinstance(arg.get("neighbour"), dict):
+        return anchors(arg["neighbour"])
+    return 0
+
+
+def _within(spec, facts: GraphFacts) -> np.ndarray:
+    if not isinstance(spec, dict) or set(spec) != {"of", "hops"}:
+        raise RuleError(f"within takes of and hops, got {spec!r}")
+    hops = spec["hops"]
+    if not isinstance(hops, int) or isinstance(hops, bool) or not 1 <= hops <= MAX_HOPS:
+        raise RuleError(f"hops must be 1 to {MAX_HOPS}, got {hops!r}")
+    start = np.flatnonzero(facts.nodes.ids == spec["of"])
+    if not len(start):
+        raise RuleError(f"No node with id {spec['of']!r}")
+    reached = np.zeros(facts.nodes.num_nodes, dtype=bool)
+    reached[start] = True
+    # the message graph holds every training edge in both directions, so one pass is one hop either way
+    for _ in range(hops):
+        reached[facts.message_dst[reached[facts.graph.src]]] = True
+    return reached.astype(np.float64)
 
 
 def _single(expr) -> tuple[str, object]:
@@ -187,6 +227,8 @@ def evaluate(expr, facts: GraphFacts) -> np.ndarray:
         if not len(matches):
             raise RuleError(f"No node with id {arg!r}")
         return facts.hierarchy.descendants(matches).astype(np.float64)
+    if op == "within":
+        return _within(arg, facts)
     if op == "name":
         pattern = re.compile(arg, re.IGNORECASE)
         return np.fromiter((pattern.search(name) is not None for name in nodes.names), dtype=bool, count=n).astype(np.float64)
@@ -227,6 +269,8 @@ def check_label(label: dict) -> None:
         size = sum(leaves(t) for t in parts)
         if size > MAX_LEAVES:
             raise RuleError(f"{name} rule has {size} atoms; the limit is {MAX_LEAVES}")
+        if sum(anchors(t) for t in parts) > 1:
+            raise RuleError(f"{name} rule names more than one anchor; a pole may use `within` once")
 
 
 @dataclass

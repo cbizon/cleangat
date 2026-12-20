@@ -60,16 +60,28 @@ def test_job_arguments_parse(name, document):
         parser.add_argument("--top-k", type=int)
         parser.add_argument("--max-block-edges", type=int)
         parser.add_argument("--device")
+        parser.add_argument("--random-init-seed", type=int)
         args = parser.parse_args(argv)
         assert all(c.name.startswith("checkpoint_epoch_") for c in args.checkpoint)
         assert len(set(args.checkpoint)) == len(args.checkpoint), "a checkpoint is listed twice"
+        if args.random_init_seed is not None:
+            # it reads only the architecture, and names its directory by the seed: two checkpoints would overwrite each other
+            assert len(args.checkpoint) == 1, f"{name}: a random-initialisation extract takes one checkpoint"
+            assert args.output_dir.name in str(args.checkpoint[0]), f"{name} mixes runs"
     elif module == "cleangat.score":
         parser = argparse.ArgumentParser()
         score.add_arguments(parser)
         args = parser.parse_args(argv)
         assert args.checkpoint.name.startswith("checkpoint_epoch_")
-        run = args.labels_dir.parent.name
-        assert run in str(args.checkpoint) and run in str(args.activations_dir) and run in str(args.output), f"{name} mixes runs"
+        if args.key is not None:
+            # a blind store holds both models: the pass is what must agree, and --model must be the checkpoint's
+            labelling_pass = args.labels_dir.parent
+            assert args.activations_dir.parent == labelling_pass and args.output.parent == labelling_pass, f"{name} mixes passes"
+            assert labelling_pass not in args.key.parents, f"{name}: the key sits inside what labellers read"
+            assert args.model in str(args.checkpoint) and args.model in args.output.name, f"{name} mixes runs"
+        else:
+            run = args.labels_dir.parent.name
+            assert run in str(args.checkpoint) and run in str(args.activations_dir) and run in str(args.output), f"{name} mixes runs"
     elif module == "cleangat.replace":
         parser = argparse.ArgumentParser()
         replace.add_arguments(parser)

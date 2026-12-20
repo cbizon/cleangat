@@ -1,0 +1,121 @@
+import json
+
+import numpy as np
+import pytest
+
+from cleangat.units import load_flipped, load_key, main, materialise, plan, rotated_direction, source_values
+
+NODES, CHANNELS, LAYERS = 400, 12, 3
+
+
+def write_activations(directory, seed, scale=1.0):
+    """An activations directory of random values: layer_0 (the input projection) and three layers."""
+    directory.mkdir(parents=True)
+    rng = np.random.default_rng(seed)
+    for layer in range(LAYERS + 1):
+        widths = scale * rng.uniform(0.5, 4.0, size=(CHANNELS, 1))
+        np.save(directory / f"layer_{layer}.npy", (widths * rng.standard_normal((CHANNELS, NODES)) + 3.0).astype(np.float32))
+    return directory
+
+
+@pytest.fixture
+def sources(tmp_path):
+    models = {"plain": write_activations(tmp_path / "plain", 0, scale=2.0), "residual": write_activations(tmp_path / "residual", 1)}
+    random_init = {"plain": write_activations(tmp_path / "plain_init", 2), "residual": write_activations(tmp_path / "residual_init", 3)}
+    return models, random_init
+
+
+def test_rotated_direction_counts_every_channel_equally():
+    rng = np.random.default_rng(0)
+    values = rng.standard_normal((6, 5000)) * np.array([[1.0], [1.0], [1.0], [1.0], [1.0], [50.0]])
+    z = rotated_direction(values, seed=4)
+    assert z.mean() == pytest.approx(0.0, abs=1e-9)
+    assert z.std() == pytest.approx(1.0, abs=0.05)  # a unit direction over standardised, nearly uncorrelated channels
+    # the wide channel does not own the direction: its correlation is its weight, like any other's
+    weights = np.random.default_rng(4).standard_normal(6)
+    weights /= np.linalg.norm(weights)
+    correlation = [np.corrcoef(z, channel)[0, 1] for channel in values]
+    assert np.allclose(correlation, weights, atol=0.05)
+    assert np.array_equal(z, rotated_direction(values, seed=4)) and not np.allclose(z, rotated_direction(values, seed=5))
+
+
+def test_rotated_direction_ignores_a_dead_channel():
+    values = np.random.default_rng(0).standard_normal((4, 300))
+    values[2] = 7.0
+    z = rotated_direction(values, seed=1)
+    assert np.isfinite(z).all() and z.std() > 0
+
+
+def test_plan_draws_every_kind_and_keeps_duplicates_apart(sources):
+    models, random_init = sources
+    units = plan(models, random_init, per_stratum=4, rotated_per_model=3, random_init_per_model=3,
+                 duplicate_fraction=0.25, seed=0, batch_size=8)
+    originals = [u for u in units if u.duplicate_of is None]
+    copies = [u for u in units if u.duplicate_of is not None]
+    assert sum(u.kind == "channel" for u in originals) == 2 * LAYERS * 4
+    assert sum(u.kind == "rotated" for u in units) == 6 and sum(u.kind == "random_init" for u in units) == 6
+    assert len(copies) == 6 and sum(u.flipped for u in copies) == 3  # half on the same nodes, half on the other half
+    assert not any(u.flipped for u in originals)
+    by_row = {(u.layer, u.index): u for u in units}
+    assert len(by_row) == len(units)
+    for layer in range(1, LAYERS + 1):
+        rows = sorted(u.index for u in units if u.layer == layer)
+        assert rows == list(range(len(rows)))
+    for copy in copies:
+        original = by_row[(copy.layer, copy.duplicate_of)]
+        assert (original.kind, original.model, original.channel) == ("channel", copy.model, copy.channel)
+        assert original.batch != copy.batch  # a batch is one agent
+    for batch in range(max(u.batch for u in units)):  # every full batch holds both models
+        assert {u.model for u in units if u.batch == batch} == {"plain", "residual"}
+    assert max(sum(u.batch == b for u in units) for b in {u.batch for u in units}) == 8
+    assert units == plan(models, random_init, 4, 3, 3, 0.25, seed=0, batch_size=8)
+    assert units != plan(models, random_init, 4, 3, 3, 0.25, seed=1, batch_size=8)
+
+
+def test_plan_takes_every_channel_without_a_stratum_size(sources):
+    models, _ = sources
+    units = plan(models, {}, per_stratum=None, rotated_per_model=0, random_init_per_model=0, duplicate_fraction=0.0, seed=0)
+    assert len(units) == 2 * LAYERS * CHANNELS
+    assert {(u.model, u.layer, u.channel) for u in units} == {(m, k, c) for m in models for k in range(1, LAYERS + 1) for c in range(CHANNELS)}
+
+
+def test_plan_rejects_a_null_for_a_model_that_is_not_labelled(sources):
+    models, random_init = sources
+    with pytest.raises(ValueError, match="not being labelled"):
+        plan({"plain": models["plain"]}, random_init, 2, 0, 1, 0.0, seed=0)
+
+
+def test_the_store_is_standardised_and_the_key_restores_each_unit(sources, tmp_path):
+    models, random_init = sources
+    units = materialise(plan(models, random_init, 4, 3, 3, 0.25, seed=0), models, random_init, tmp_path / "blind")
+    flipped = load_flipped(tmp_path / "blind")
+    for unit in units:
+        row = np.load(tmp_path / "blind" / f"layer_{unit.layer}.npy", mmap_mode="r")[unit.index]
+        assert row.mean() == pytest.approx(0.0, abs=1e-5) and row.std() == pytest.approx(1.0, abs=1e-5)
+        # nothing of the model's scale survives, and the key puts it back
+        assert np.allclose(row * unit.std + unit.mean, source_values(unit, models, random_init), atol=1e-4)
+        assert flipped[(unit.layer, unit.index)] == unit.flipped
+    copy = next(u for u in units if u.duplicate_of is not None)
+    layer = np.load(tmp_path / "blind" / f"layer_{copy.layer}.npy")
+    assert np.array_equal(layer[copy.index], layer[copy.duplicate_of])
+    batches = json.loads((tmp_path / "blind" / "batches.json").read_text())
+    assert sorted(name for batch in batches for name in batch) == sorted(u.name for u in units)
+    assert load_flipped(models["plain"]) == {}  # an ordinary activations directory flips nothing
+
+
+def test_cli_writes_store_and_key_apart(sources, tmp_path, capsys):
+    models, random_init = sources
+    common = [f"--model=plain={models['plain']}", f"--model=residual={models['residual']}",
+              f"--random-init=plain={random_init['plain']}", f"--random-init=residual={random_init['residual']}",
+              "--per-stratum=4", "--rotated-per-model=3", "--random-init-per-model=3", "--duplicate-fraction=0.25", "--seed=0"]
+    with pytest.raises(SystemExit, match="must not be inside"):
+        main(common + [f"--out-dir={tmp_path / 'blind'}", f"--key={tmp_path / 'blind' / 'key.json'}"])
+    main(common + [f"--out-dir={tmp_path / 'blind'}", f"--key={tmp_path / 'secret' / 'key.json'}"])
+    summary = json.loads(capsys.readouterr().out)
+    assert summary == {"units": 42, "channel": 24, "rotated": 6, "random_init": 6, "duplicates": 6, "batches": 6}
+    key = load_key(tmp_path / "secret" / "key.json")
+    assert len(key) == 42 and all(unit.std > 0 for unit in key.values())
+    assert not list((tmp_path / "blind").glob("*key*"))
+    # the store itself names no model
+    public = (tmp_path / "blind" / "batches.json").read_text() + (tmp_path / "blind" / "flipped.json").read_text()
+    assert "plain" not in public and "residual" not in public
