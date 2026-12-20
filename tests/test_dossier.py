@@ -393,3 +393,37 @@ def test_a_rule_pointing_away_from_the_pole_is_judged_on_nothing():
     out = dossier.selection_accuracy(fit, high, flagged, -np.arange(200.0) - 1.0)
     assert (out["precision_at_top"], out["judged_on"], out["tied_at_cut"]) == (0.0, 0, 0)
     assert dossier.selection_accuracy(fit, high, flagged, 200.0 - np.arange(200.0))["precision_at_top"] == 1.0
+
+
+def test_a_negative_pole_term_is_ranked_by_its_own_value(inputs_dir, activations):
+    """Signing a term by its pole judged every negative-pole term on no nodes: 0% whatever it named."""
+    ctx = load_context(inputs_dir, activations, None)
+    degree = np.log1p(ctx.facts.degree)
+    z = -degree + 0.01 * np.random.default_rng(0).standard_normal(len(degree))
+    pole = {"text": "hubs sit low", "rule": [{"log1p": {"degree": {}}}, {"type": "Gene"}]}
+    stats = dossier.pole_accuracy(ctx, z, pole, sign=-1, quantile=0.2, weights=[-1.0, 0.0])
+    by_degree, by_type = stats["per_term"]
+    assert by_degree["judged_on"] > 0 and by_degree["precision_at_top"] >= 0.8  # the term that is the pole
+    assert by_type["judged_on"] > 0 and by_type["precision_at_top"] < by_degree["precision_at_top"]
+    # and the same term on the pole it does not describe picks out none of it
+    wrong = dossier.pole_accuracy(ctx, z, pole, sign=+1, quantile=0.2, weights=[-1.0, 0.0])["per_term"][0]
+    assert wrong["precision_at_top"] == 0.0
+
+
+def test_suggest_scores_negative_candidates(inputs_dir, activations):
+    ctx = load_context(inputs_dir, activations, None)
+    z = -np.log1p(ctx.facts.degree) + 0.01 * np.random.default_rng(0).standard_normal(ctx.facts.nodes.num_nodes)
+    negative = [row for row in dossier.suggest(ctx, z, top=40) if row["pole"] == "negative"]
+    assert negative and all(row["judged_on"] > 0 for row in negative)
+
+
+def test_counts_are_shown_to_two_figures_and_a_full_pole_is_not_sized():
+    assert [dossier._about(n) for n in (7, 99, 158909, 158043, 1589, 1580, 57244, 56937)] == [7, 99, 160000, 160000, 1600, 1600, 57000, 57000]
+    fit = np.ones(1000, dtype=bool)
+    high = np.zeros(1000, dtype=bool)
+    high[:10] = True
+    broad = dossier.selection_accuracy(fit, high, np.ones(1000, dtype=bool), 1000.0 - np.arange(1000.0))
+    narrow = dossier.selection_accuracy(fit, high, np.arange(1000) < 4, (np.arange(1000) < 4).astype(float))
+    assert broad["full_pole"] and not narrow["full_pole"] and narrow["judged_on"] == 4
+    # the size of a full pole differs between the two halves of the nodes, so the check does not print it
+    assert "10" not in dossier._judged(broad) and dossier._judged(narrow) == "4"

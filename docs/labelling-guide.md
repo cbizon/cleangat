@@ -232,7 +232,13 @@ names are as in `data/gat_inputs_mf1_subclass_reduced/edge_types.json`;
 types are the primary types in the dossiers.
 
 At most 8 atoms per pole, counting atoms inside a `neighbour` predicate, at
-most 3 terms, and at most one `within`. Numbers are free. Unknown names are errors, not empty
+most 3 terms, and at most one `within`. An atom is one thing the rule looks
+up: a `type` (a list of types is still one), `category`, `prefix`,
+`descendant_of`, `within`, `name`, `degree`, `depth`, or a `count`, which
+costs one plus the atoms of its `neighbour` predicate. The wrappers (`log1p`,
+`not`, the comparisons, `and`, `or`, `mul`, `add`, `min`, `max`) are free, but
+everything inside them counts, so an `or` of five `descendant_of` roots is
+five atoms. Numbers are free. Unknown names are errors, not empty
 matches.
 
 `depth` is −1 for anything outside the subclass hierarchy, including some

@@ -105,6 +105,21 @@ def load_context(inputs_dir: Path, activations_dir: Path, replacement_dir: Path 
     )
 
 
+def _about(count: int) -> int:
+    """A node count to two significant figures.
+
+    The two halves of the nodes are not the same size (158,909 and 158,043), so
+    exact counts differ between a unit shown one half and a unit shown the
+    other, and a labeller reading several dossiers could see which was the odd
+    one. Two figures are all a labeller uses a count for.
+    """
+    count = int(count)
+    if count < 100:
+        return count
+    scale = 10 ** (len(str(count)) - 2)
+    return int(round(count / scale) * scale)
+
+
 def _r2_on(prediction: np.ndarray, z: np.ndarray, nodes: np.ndarray) -> float:
     """R^2 of ``prediction`` for ``z`` over the nodes in the mask ``nodes``."""
     residual = z[nodes] - prediction[nodes]
@@ -148,17 +163,17 @@ def correlations(ctx: Context, z: np.ndarray, top: int = 10, within: np.ndarray 
         if r[column] == 0:
             break
         found.append({"feature": {"log1p": {"count": ctx.facts.describe_column(int(column))}}, "r": float(r[column]),
-                      "nodes_with_any": int(support[column])})
+                      "nodes_with_any": _about(support[column])})
     nodes = ctx.facts.nodes
     if within is None:
         for t, name in enumerate(nodes.type_names):
             indicator = (nodes.primary_type[rows_mask] == t).astype(np.float64)
             if indicator.sum() >= MIN_SUPPORT:
-                found.append({"feature": {"type": name}, "r": float(np.corrcoef(indicator, zf)[0, 1]), "nodes_with_any": int(indicator.sum())})
+                found.append({"feature": {"type": name}, "r": float(np.corrcoef(indicator, zf)[0, 1]), "nodes_with_any": _about(indicator.sum())})
     for feature, values in (({"log1p": {"degree": {}}}, np.log1p(ctx.facts.degree[rows_mask])), ({"depth": {}}, ctx.facts.hierarchy.depth[rows_mask])):
         values = values.astype(np.float64)
         if values.std() > 0:
-            found.append({"feature": feature, "r": float(np.corrcoef(values, zf)[0, 1]), "nodes_with_any": int(n)})
+            found.append({"feature": feature, "r": float(np.corrcoef(values, zf)[0, 1]), "nodes_with_any": _about(n)})
     found.sort(key=lambda f: -f["r"])
     return {"positive": [f for f in found[:top] if f["r"] > 0], "negative": [f for f in sorted(found[-top:], key=lambda f: f["r"]) if f["r"] < 0]}
 
@@ -168,7 +183,7 @@ def within_type(ctx: Context, z: np.ndarray, types: list[int], top: int = 6) -> 
     out = []
     for t in types:
         mask = ctx.facts.nodes.primary_type == t
-        out.append({"type": ctx.facts.nodes.type_names[t], "nodes": int((mask & ctx.fit).sum()),
+        out.append({"type": ctx.facts.nodes.type_names[t], "nodes": _about((mask & ctx.fit).sum()),
                     **correlations(ctx, z, top=top, within=mask)})
     return out
 
@@ -184,7 +199,7 @@ def source_means(ctx: Context, z: np.ndarray, min_nodes: int = 30, shown: int = 
                        nodes.prefixes[fit].astype(str))
     unique, inverse, counts = np.unique(keys, return_inverse=True, return_counts=True)
     means = np.bincount(inverse, weights=z[fit]) / counts
-    groups = [{"group": str(unique[i]), "nodes": int(counts[i]), "mean": round(float(means[i]), 3)}
+    groups = [{"group": str(unique[i]), "nodes": _about(counts[i]), "mean": round(float(means[i]), 3)}
               for i in np.argsort(-means) if counts[i] >= min_nodes]
     return {"highest": groups[:shown], "lowest": groups[::-1][:shown]}
 
@@ -236,7 +251,7 @@ def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
         of_type = labels[nodes.primary_type[order] == t]
         biggest = int(np.bincount(of_type).max()) if len(of_type) else 0
         mix.append({"type": nodes.type_names[t], "share": round(type_counts[t] / TOP, 3),
-                    "graph_share": round(float(base[t]), 3),
+                    "graph_share": round(float(base[t]), 2),
                     "count": int(type_counts[t]), "largest_family": biggest})
     depths = ctx.facts.hierarchy.depth[order]
     # What the names have in common, whatever the families do: the family rule splits a
@@ -259,7 +274,7 @@ def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
     for name in nodes.names[wide]:
         wide_words.update(_name_tokens(name))
     wider = {
-        "nodes": int(wide_n),
+        "nodes": _about(wide_n),
         "type_mix": [{"type": nodes.type_names[t], "share": round(float(wide_counts[t] / wide_n), 3)}
                      for t in np.argsort(-wide_counts)[:6] if wide_counts[t]],
         "shared_words": [{"word": w, "share": round(n / wide_n, 3)}
@@ -362,7 +377,7 @@ def render_markdown(d: dict) -> str:
                   + ", ".join(f"{x['prefix']} {x['share']:.0%}" for x in p["sources"]), ""]
         w = p["wider"]
         lines += [f"WIDER VIEW — your rule's precision is scored against this pole's strongest "
-                  f"{w['nodes']} nodes, not the {TOP} listed below. If these two disagree, trust this line "
+                  f"1% of nodes (about {w['nodes']}), not the {TOP} listed below. If these two disagree, trust this line "
                   f"for what the rule must capture:",
                   "- types: " + ", ".join(f"{m['type']} {m['share']:.0%}" for m in w["type_mix"]),
                   "- words: " + (", ".join(f"'{x['word']}' in {x['share']:.0%}" for x in w["shared_words"]) or "none above 20%"),
@@ -377,7 +392,7 @@ def render_markdown(d: dict) -> str:
                              f"depth {m['depth']}, {m['id']}]{note}")
             lines.append("")
     lines += ["## Correlations over all nodes (fitting half)",
-              "Pearson r between the unit and each feature; counts are log1p. `nodes_with_any` is how many fitting nodes have a nonzero value.", ""]
+              "Pearson r between the unit and each feature; counts are log1p. `nodes_with_any` is about how many fitting nodes have a nonzero value. Node counts on this page are given to two significant figures.", ""]
     for sign in ("positive", "negative"):
         lines.append(f"Most {sign}:")
         for c in d["correlations"][sign]:
@@ -386,7 +401,7 @@ def render_markdown(d: dict) -> str:
     lines += ["## Within the commonest types",
               "Correlations among nodes of one type only, which can differ from the all-node picture.", ""]
     for block in d["within_type"]:
-        lines.append(f"**{block['type']}** ({block['nodes']} fitting nodes)")
+        lines.append(f"**{block['type']}** (about {block['nodes']} fitting nodes)")
         for sign in ("positive", "negative"):
             for c in block[sign]:
                 lines.append(f"- r = {c['r']:+.3f}: `{json.dumps(c['feature'])}` (nodes_with_any {c['nodes_with_any']})")
@@ -497,7 +512,7 @@ def selection_accuracy(fit: np.ndarray, high: np.ndarray, flagged: np.ndarray, r
         if named == 0:
             # Nothing points towards this pole (a term that fits the other way, or names no node here).
             # Judging it on one node drawn at random scored 0% or 100% by luck.
-            out.update(precision_at_top=0.0, judged_on=0, tied_at_cut=0, ceiling=out["recall"])
+            out.update(precision_at_top=0.0, judged_on=0, full_pole=False, tied_at_cut=0, ceiling=out["recall"])
             return out
         k = min(int(high[fit].sum()), named)
         # Ties are broken at random, from a fixed seed. A yes-or-no rule gives one
@@ -508,6 +523,7 @@ def selection_accuracy(fit: np.ndarray, high: np.ndarray, flagged: np.ndarray, r
         picked = fit_nodes[order[:k]]
         out["precision_at_top"] = float(high[picked].mean())
         out["judged_on"] = k
+        out["full_pole"] = bool(k == int(high[fit].sum()))
         out["tied_at_cut"] = int((values == values[order[k - 1]]).sum())
         # The best this rule could do if it ranked its own hits first. Since the target has
         # k members, precision@k <= recall, with equality when every node it names that is
@@ -561,12 +577,14 @@ def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: 
         **selection_accuracy(ctx.fit, high, flagged, contribution),
         "base_rate": base,  # the realized share called strongest, which precision is read against
         # per term as well: a sharp term's precision is otherwise hidden by a broad one it sits beside
-        # Ranked by the term's own value in this pole's direction, NOT by its fitted
-        # coefficient: a term whose fit opposes its pole would otherwise have no node with
-        # a positive contribution and be judged on a single one. The sign warning reports
-        # that disagreement separately; this answers "does the term, as written, pick the
-        # pole out?"
-        "per_term": [selection_accuracy(ctx.fit, high, part, v * sign)
+        # Ranked by the term's own value, NOT by its fitted coefficient and NOT signed by the
+        # pole: a term names its pole's nodes with high values whichever pole it is written
+        # for. Signing by the pole turned every negative-pole term's values negative, so none
+        # pointed at the pole and each was judged on a single node, then on none: per-term
+        # precision read 0% for every negative term, the number labellers are told to prune on.
+        # A term whose fit opposes its pole is reported by the sign warning; this answers
+        # "does the term, as written, pick the pole out?"
+        "per_term": [selection_accuracy(ctx.fit, high, part, v)
                      for part, v in zip(parts, values)] if len(parts) > 1 else [],
         "hits_share": shared[:3],
     }
@@ -637,7 +655,8 @@ def suggest(ctx: Context, z: np.ndarray, label: dict | None = None, top: int = 1
         """
         added, sign = gain(x)
         high = high_pos if sign > 0 else high_neg
-        accuracy = selection_accuracy(ctx.fit, high, x != 0, x * sign)
+        # by the candidate's own value: high values name the pole it points to, positive or negative
+        accuracy = selection_accuracy(ctx.fit, high, x != 0, x)
         base = float(high[ctx.fit].mean())
         # A term that buys R^2 while naming nodes no better than chance is shifting a
         # whole population's mean, not detecting anything: the commonest wrong turn here.
@@ -774,6 +793,11 @@ def vocabulary(ctx: Context) -> dict[str, list[str]]:
     }
 
 
+def _judged(stats: dict) -> str:
+    """How many nodes a precision was judged on. A full pole's size differs between the halves, so it is not printed."""
+    return "1%, a full pole's worth" if stats.get("full_pole") else str(stats.get("judged_on", 0))
+
+
 def brief(result: dict) -> str:
     """The check result as a few lines of text."""
     lines = [f"fit R² {result['fit_r2']:.3f}; node type alone {result['type_only_fit_r2']:.3f}; "
@@ -788,7 +812,7 @@ def brief(result: dict) -> str:
     for pole, stats in result["poles"].items():
         lines.append(f"{pole}: PRECISION {stats.get('precision_at_top', float('nan')):.1%} "
                      f"against a {stats['base_rate']:.0%} base rate "
-                     f"(its own strongest {stats.get('judged_on', 0)}, "
+                     f"(its own strongest {_judged(stats)}, "
                      f"{stats.get('tied_at_cut', 0)} tied at the cut; "
                      f"{stats['precision']:.1%} over all "
                      f"{stats['nodes_the_rule_touches']} it names, recall {stats['recall']:.1%})"
@@ -797,7 +821,7 @@ def brief(result: dict) -> str:
     for pole, stats in result["poles"].items():
         for i, t in enumerate(stats["per_term"]):
             lines.append(f"  {pole} term[{i}] alone: PRECISION {t.get('precision_at_top', float('nan')):.1%} "
-                         f"(its own strongest {t.get('judged_on', 0)}; {t['precision']:.1%} over all "
+                         f"(its own strongest {_judged(t)}; {t['precision']:.1%} over all "
                          f"{t['names']} it names, recall {t['recall']:.1%})")
         for w in stats["hits_share"]:
             lines.append(f"  {pole}: '{w['word']}' is in {w['in_hits']:.0%} of the nodes it gets right "
