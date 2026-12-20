@@ -417,8 +417,7 @@ def test_suggest_scores_negative_candidates(inputs_dir, activations):
     assert negative and all(row["judged_on"] > 0 for row in negative)
 
 
-def test_counts_are_shown_to_two_figures_and_a_full_pole_is_not_sized():
-    assert [dossier._about(n) for n in (7, 99, 158909, 158043, 1589, 1580, 57244, 56937)] == [7, 99, 160000, 160000, 1600, 1600, 57000, 57000]
+def test_a_full_pole_is_not_sized_in_the_check_output():
     fit = np.ones(1000, dtype=bool)
     high = np.zeros(1000, dtype=bool)
     high[:10] = True
@@ -427,3 +426,34 @@ def test_counts_are_shown_to_two_figures_and_a_full_pole_is_not_sized():
     assert broad["full_pole"] and not narrow["full_pole"] and narrow["judged_on"] == 4
     # the size of a full pole differs between the two halves of the nodes, so the check does not print it
     assert "10" not in dossier._judged(broad) and dossier._judged(narrow) == "4"
+
+
+def test_counts_of_graph_facts_do_not_depend_on_the_half_shown(inputs_dir, blind):
+    """A duplicate shown the complementary half must not print different counts from the rest of its batch."""
+    store, units = blind
+    ctx = load_context(inputs_dir, store, None)
+    copy = next(u for u in units if u.flipped)
+    flipped, plain = build_dossier(ctx, "blind", copy.layer, copy.index), build_dossier(ctx, "blind", copy.layer, copy.duplicate_of)
+
+    def graph_counts(d):
+        found = {}
+        for block in d["within_type"]:
+            found[("type", block["type"])] = block["nodes"]
+        for side in ("highest", "lowest"):
+            for group in d["source_means"][side]:
+                found[("source", group["group"])] = group["nodes"]
+        for row in d["correlations"]["positive"] + d["correlations"]["negative"]:
+            found[("feature", json.dumps(row["feature"], sort_keys=True))] = row["nodes_with_any"]
+        for pole in ("positive", "negative"):
+            for mix in d[pole]["type_mix"]:
+                found[("share", mix["type"])] = mix["graph_share"]
+            assert d[pole]["wider"]["share"] == 0.01 and "nodes" not in d[pole]["wider"]
+        return found
+
+    a, b = graph_counts(flipped), graph_counts(plain)
+    shared = set(a) & set(b)
+    assert len(shared) >= 5 and all(a[k] == b[k] for k in shared)
+    nodes = ctx.facts.nodes
+    for (kind, name), count in a.items():
+        if kind == "type":
+            assert count == int((nodes.primary_type == nodes.type_id(name)).sum())  # the whole graph, not a half

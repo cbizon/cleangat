@@ -17,6 +17,13 @@ All statistics use the fitting half of the nodes (``replace.fit_mask``).
 The held-out half is kept for scoring labels, so a labeller iterating
 against ``label-tool check`` cannot tune to the numbers labels are judged on.
 
+Node counts that describe the graph and not the unit (how many nodes a type
+or a source has, how many have a given neighbour) are taken over every node.
+They involve no activation, so they give nothing away about the held-out
+half, and they are then the same whichever half a unit is shown. Counted on
+the fitting half they differed between the halves, and a duplicate shown the
+complementary half stood out from the rest of its batch.
+
 Every value of a unit shown here is standardised to the unit's own mean and
 standard deviation. Nothing a labeller does depends on the scale (rule
 coefficients are fitted, precision is by rank), and the raw scale says which
@@ -105,21 +112,6 @@ def load_context(inputs_dir: Path, activations_dir: Path, replacement_dir: Path 
     )
 
 
-def _about(count: int) -> int:
-    """A node count to two significant figures.
-
-    The two halves of the nodes are not the same size (158,909 and 158,043), so
-    exact counts differ between a unit shown one half and a unit shown the
-    other, and a labeller reading several dossiers could see which was the odd
-    one. Two figures are all a labeller uses a count for.
-    """
-    count = int(count)
-    if count < 100:
-        return count
-    scale = 10 ** (len(str(count)) - 2)
-    return int(round(count / scale) * scale)
-
-
 def _r2_on(prediction: np.ndarray, z: np.ndarray, nodes: np.ndarray) -> float:
     """R^2 of ``prediction`` for ``z`` over the nodes in the mask ``nodes``."""
     residual = z[nodes] - prediction[nodes]
@@ -142,8 +134,11 @@ def correlations(ctx: Context, z: np.ndarray, top: int = 10, within: np.ndarray 
 
     Over the fitting half, or over the fitting nodes in ``within`` (a mask).
     Within one type the picture can reverse: in residual 3:26, degree runs
-    one way in genes and the other in small molecules.
+    one way in genes and the other in small molecules. ``nodes_with_any`` is
+    a fact about the graph, counted over every node (in ``within``).
     """
+    everywhere = np.ones(len(z), dtype=bool) if within is None else within
+    graph_support = np.asarray((ctx.log_counts[everywhere] > 0).sum(axis=0)).ravel()
     rows_mask = ctx.fit if within is None else ctx.fit & within
     zf = z[rows_mask]
     if len(zf) < MIN_SUPPORT or zf.std() == 0:
@@ -163,17 +158,17 @@ def correlations(ctx: Context, z: np.ndarray, top: int = 10, within: np.ndarray 
         if r[column] == 0:
             break
         found.append({"feature": {"log1p": {"count": ctx.facts.describe_column(int(column))}}, "r": float(r[column]),
-                      "nodes_with_any": _about(support[column])})
+                      "nodes_with_any": int(graph_support[column])})
     nodes = ctx.facts.nodes
     if within is None:
         for t, name in enumerate(nodes.type_names):
             indicator = (nodes.primary_type[rows_mask] == t).astype(np.float64)
             if indicator.sum() >= MIN_SUPPORT:
-                found.append({"feature": {"type": name}, "r": float(np.corrcoef(indicator, zf)[0, 1]), "nodes_with_any": _about(indicator.sum())})
+                found.append({"feature": {"type": name}, "r": float(np.corrcoef(indicator, zf)[0, 1]), "nodes_with_any": int((nodes.primary_type == t).sum())})
     for feature, values in (({"log1p": {"degree": {}}}, np.log1p(ctx.facts.degree[rows_mask])), ({"depth": {}}, ctx.facts.hierarchy.depth[rows_mask])):
         values = values.astype(np.float64)
         if values.std() > 0:
-            found.append({"feature": feature, "r": float(np.corrcoef(values, zf)[0, 1]), "nodes_with_any": _about(n)})
+            found.append({"feature": feature, "r": float(np.corrcoef(values, zf)[0, 1]), "nodes_with_any": int(everywhere.sum())})
     found.sort(key=lambda f: -f["r"])
     return {"positive": [f for f in found[:top] if f["r"] > 0], "negative": [f for f in sorted(found[-top:], key=lambda f: f["r"]) if f["r"] < 0]}
 
@@ -183,7 +178,7 @@ def within_type(ctx: Context, z: np.ndarray, types: list[int], top: int = 6) -> 
     out = []
     for t in types:
         mask = ctx.facts.nodes.primary_type == t
-        out.append({"type": ctx.facts.nodes.type_names[t], "nodes": _about((mask & ctx.fit).sum()),
+        out.append({"type": ctx.facts.nodes.type_names[t], "nodes": int(mask.sum()),
                     **correlations(ctx, z, top=top, within=mask)})
     return out
 
@@ -194,13 +189,12 @@ def source_means(ctx: Context, z: np.ndarray, min_nodes: int = 30, shown: int = 
     Found the pilot's lipid block: SMPDB pathways high, every other pathway source low.
     """
     nodes = ctx.facts.nodes
-    fit = np.flatnonzero(ctx.fit)
-    keys = np.char.add(np.char.add(np.array([nodes.type_names[t] for t in nodes.primary_type[fit]]), " / "),
-                       nodes.prefixes[fit].astype(str))
-    unique, inverse, counts = np.unique(keys, return_inverse=True, return_counts=True)
-    means = np.bincount(inverse, weights=z[fit]) / counts
-    groups = [{"group": str(unique[i]), "nodes": _about(counts[i]), "mean": round(float(means[i]), 3)}
-              for i in np.argsort(-means) if counts[i] >= min_nodes]
+    keys = np.char.add(np.char.add(np.array([nodes.type_names[t] for t in nodes.primary_type]), " / "), nodes.prefixes.astype(str))
+    unique, inverse, in_graph = np.unique(keys, return_inverse=True, return_counts=True)
+    fitting = np.bincount(inverse[ctx.fit], minlength=len(unique))
+    means = np.bincount(inverse[ctx.fit], weights=z[ctx.fit], minlength=len(unique)) / np.maximum(fitting, 1)
+    groups = [{"group": str(unique[i]), "nodes": int(in_graph[i]), "mean": round(float(means[i]), 3)}
+              for i in np.argsort(-means) if fitting[i] >= min_nodes]
     return {"highest": groups[:shown], "lowest": groups[::-1][:shown]}
 
 
@@ -240,7 +234,7 @@ def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
         })
 
     type_counts = np.bincount(nodes.primary_type[order], minlength=len(nodes.type_names))
-    base = np.bincount(nodes.primary_type[candidates], minlength=len(nodes.type_names)) / len(candidates)
+    base = np.bincount(nodes.primary_type, minlength=len(nodes.type_names)) / nodes.num_nodes
     # Each type also carries its largest family, because a type mix reading as a balanced
     # blend can be one redundant block wearing a type: two labellers were misled by
     # "42% GeneFamily / 38% Pathway" when the Pathway half was a single 73-member family.
@@ -251,7 +245,7 @@ def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
         of_type = labels[nodes.primary_type[order] == t]
         biggest = int(np.bincount(of_type).max()) if len(of_type) else 0
         mix.append({"type": nodes.type_names[t], "share": round(type_counts[t] / TOP, 3),
-                    "graph_share": round(float(base[t]), 2),
+                    "graph_share": round(float(base[t]), 3),
                     "count": int(type_counts[t]), "largest_family": biggest})
     depths = ctx.facts.hierarchy.depth[order]
     # What the names have in common, whatever the families do: the family rule splits a
@@ -274,7 +268,7 @@ def pole_summary(ctx: Context, z: np.ndarray, sign: int) -> dict:
     for name in nodes.names[wide]:
         wide_words.update(_name_tokens(name))
     wider = {
-        "nodes": _about(wide_n),
+        "share": HIGH_QUANTILE,
         "type_mix": [{"type": nodes.type_names[t], "share": round(float(wide_counts[t] / wide_n), 3)}
                      for t in np.argsort(-wide_counts)[:6] if wide_counts[t]],
         "shared_words": [{"word": w, "share": round(n / wide_n, 3)}
@@ -377,7 +371,7 @@ def render_markdown(d: dict) -> str:
                   + ", ".join(f"{x['prefix']} {x['share']:.0%}" for x in p["sources"]), ""]
         w = p["wider"]
         lines += [f"WIDER VIEW — your rule's precision is scored against this pole's strongest "
-                  f"1% of nodes (about {w['nodes']}), not the {TOP} listed below. If these two disagree, trust this line "
+                  f"{w['share']:.0%} of nodes, not the {TOP} listed below. If these two disagree, trust this line "
                   f"for what the rule must capture:",
                   "- types: " + ", ".join(f"{m['type']} {m['share']:.0%}" for m in w["type_mix"]),
                   "- words: " + (", ".join(f"'{x['word']}' in {x['share']:.0%}" for x in w["shared_words"]) or "none above 20%"),
@@ -392,7 +386,7 @@ def render_markdown(d: dict) -> str:
                              f"depth {m['depth']}, {m['id']}]{note}")
             lines.append("")
     lines += ["## Correlations over all nodes (fitting half)",
-              "Pearson r between the unit and each feature; counts are log1p. `nodes_with_any` is about how many fitting nodes have a nonzero value. Node counts on this page are given to two significant figures.", ""]
+              "Pearson r between the unit and each feature; counts are log1p. `nodes_with_any` is how many nodes in the graph have a nonzero value.", ""]
     for sign in ("positive", "negative"):
         lines.append(f"Most {sign}:")
         for c in d["correlations"][sign]:
@@ -401,13 +395,13 @@ def render_markdown(d: dict) -> str:
     lines += ["## Within the commonest types",
               "Correlations among nodes of one type only, which can differ from the all-node picture.", ""]
     for block in d["within_type"]:
-        lines.append(f"**{block['type']}** (about {block['nodes']} fitting nodes)")
+        lines.append(f"**{block['type']}** ({block['nodes']} nodes in the graph)")
         for sign in ("positive", "negative"):
             for c in block[sign]:
                 lines.append(f"- r = {c['r']:+.3f}: `{json.dumps(c['feature'])}` (nodes_with_any {c['nodes_with_any']})")
         lines.append("")
     lines += ["## Mean by type and source vocabulary",
-              "The unit's mean in each (primary type / identifier prefix) group with at least 30 fitting nodes.", ""]
+              "The unit's mean in each (primary type / identifier prefix) group; n is the group's size in the graph.", ""]
     for side in ("highest", "lowest"):
         lines.append(f"{side.capitalize()}: " + "; ".join(f"{g['group']} {g['mean']:+.2f} (n={g['nodes']})" for g in d["source_means"][side]))
     lines.append("")
