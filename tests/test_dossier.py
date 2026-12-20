@@ -310,18 +310,31 @@ def test_a_pole_lists_every_node_with_its_text(inputs_dir, activations):
     assert "over-represented" not in page
 
 
-def test_a_broad_rule_reports_the_ceiling_its_breadth_imposes(inputs_dir, activations):
-    """A yes/no rule naming far more nodes than the target cannot beat target/named."""
+def test_precision_cannot_beat_recall_and_the_bound_is_reported(inputs_dir, activations):
+    """A rule is judged on as many nodes as the target holds, so recall bounds precision."""
     ctx = load_context(inputs_dir, activations, None)
     fit_nodes = np.flatnonzero(ctx.fit)
-    z = np.zeros(ctx.facts.nodes.num_nodes)
-    z[fit_nodes[:3]] = 5.0
-    high, _ = dossier.strongest_mask(ctx.fit, z, +1, quantile=0.1)
+    # distinct values throughout, so "ranked perfectly" is unambiguous
+    z = np.linspace(1.0, 0.0, ctx.facts.nodes.num_nodes)
+    high, _ = dossier.strongest_mask(ctx.fit, z, +1, quantile=0.2)
     broad = np.zeros(len(z), bool)
-    broad[fit_nodes] = True  # names every fitting node
+    broad[fit_nodes] = True  # names everything: it reaches every strong node but orders none
     out = dossier.selection_accuracy(ctx.fit, high, broad, broad.astype(float))
-    assert out["ceiling"] == pytest.approx(int(high[ctx.fit].sum()) / out["names"])
+    assert out["ceiling"] == out["recall"] == pytest.approx(1.0)
     assert out["precision_at_top"] <= out["ceiling"] + 1e-9
-    narrow = np.zeros(len(z), bool)
-    narrow[fit_nodes[:2]] = True  # names fewer than the target: breadth does not bind
-    assert dossier.selection_accuracy(ctx.fit, high, narrow, narrow.astype(float))["ceiling"] == 1.0
+    # the same nodes, ordered by the unit itself, reach that bound
+    perfect = dossier.selection_accuracy(ctx.fit, high, broad, z)
+    assert perfect["precision_at_top"] == pytest.approx(perfect["ceiling"])
+    assert perfect["precision_at_top"] > out["precision_at_top"]
+
+
+def test_per_term_precision_judges_the_term_as_written(inputs_dir, activations):
+    """A term whose fit opposes its pole was being judged on a single node."""
+    ctx = load_context(inputs_dir, activations, None)
+    z = ctx.facts.degree.astype(np.float64)
+    pole = {"text": "t", "rule": [{"log1p": {"degree": {}}}, {"depth": {}}]}
+    # a target of more than one node, which this 60-node fixture needs stating explicitly
+    stats = dossier.pole_accuracy(ctx, z, pole, +1, quantile=0.3, weights=[1.0, -5.0])
+    for t in stats["per_term"]:
+        assert t["judged_on"] > 1  # not collapsed to one node by an opposing coefficient
+        assert 0.0 <= t["precision_at_top"] <= 1.0

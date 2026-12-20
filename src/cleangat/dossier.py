@@ -480,10 +480,12 @@ def selection_accuracy(fit: np.ndarray, high: np.ndarray, flagged: np.ndarray, r
         out["precision_at_top"] = float(high[picked].mean())
         out["judged_on"] = k
         out["tied_at_cut"] = int((values == values[order[k - 1]]).sum())
-        # A yes-or-no rule naming far more nodes than the target can never beat target/named,
-        # whatever it names: one pole's 18% was its ceiling, not its quality.
-        target = int(high[fit].sum())
-        out["ceiling"] = min(1.0, target / n) if n > target else 1.0
+        # The best this rule could do if it ranked its own hits first. Since the target has
+        # k members, precision@k <= recall, with equality when every node it names that is
+        # really strong comes first; the gap is what its ordering wastes. An earlier
+        # version used target/named, which is the bound for a rule whose nodes are ALL
+        # tied, and printed it for graded rules too, contradicting their own precision.
+        out["ceiling"] = out["recall"]
     return out
 
 
@@ -530,8 +532,13 @@ def pole_accuracy(ctx: Context, z: np.ndarray, pole: dict, sign: int, quantile: 
         **selection_accuracy(ctx.fit, high, flagged, contribution),
         "base_rate": base,  # the realized share called strongest, which precision is read against
         # per term as well: a sharp term's precision is otherwise hidden by a broad one it sits beside
-        "per_term": [selection_accuracy(ctx.fit, high, part, c * v * sign)
-                     for part, c, v in zip(parts, coefs, values)] if len(parts) > 1 else [],
+        # Ranked by the term's own value in this pole's direction, NOT by its fitted
+        # coefficient: a term whose fit opposes its pole would otherwise have no node with
+        # a positive contribution and be judged on a single one. The sign warning reports
+        # that disagreement separately; this answers "does the term, as written, pick the
+        # pole out?"
+        "per_term": [selection_accuracy(ctx.fit, high, part, v * sign)
+                     for part, v in zip(parts, values)] if len(parts) > 1 else [],
         "hits_share": shared[:3],
     }
 
@@ -756,8 +763,8 @@ def brief(result: dict) -> str:
                      f"{stats.get('tied_at_cut', 0)} tied at the cut; "
                      f"{stats['precision']:.1%} over all "
                      f"{stats['nodes_the_rule_touches']} it names, recall {stats['recall']:.1%})"
-                     + (f"  [CEILING {stats['ceiling']:.1%}: it names more nodes than the target, "
-                        "so no rule this broad can score higher]" if stats.get("ceiling", 1.0) < 0.9 else ""))
+                     + (f"  [at best {stats['ceiling']:.1%} if it ranked its own hits first; "
+                        "the gap is what its ordering wastes]" if stats.get("ceiling", 1.0) < 0.95 else ""))
     for pole, stats in result["poles"].items():
         for i, t in enumerate(stats["per_term"]):
             lines.append(f"  {pole} term[{i}] alone: PRECISION {t.get('precision_at_top', float('nan')):.1%} "
