@@ -70,7 +70,14 @@ over all nodes and within the commonest types, means by type and source, and
 sampled nodes from across the distribution.
 
 **[to build]** The dossier does not say which model the unit comes from, or
-whether it is a real channel, a null unit or a duplicate (section 6).
+whether it is a real channel, a null unit or a duplicate (section 6). Every
+value of `z` it prints — the distribution, each node's value, the sampled
+nodes — is standardised to the unit's own mean and standard deviation.
+Rules are fitted with free coefficients and precision is rank-based, so
+nothing a labeller does depends on the scale; but the raw scale gives the
+model away (the plain model's channels are about twice as wide: median
+standard deviation 2.06 against 1.08 at layer 1, 2.64 against 1.17 at
+layer 3).
 
 ## 4. The rule language
 
@@ -104,10 +111,34 @@ reported.
   type, so it is judged on what it adds to type. **[in place]**
 - **Held-out R²**, as the amount added over type, on the half of the nodes
   the labeller never saw. **[in place]**
-- **Held-out by source.** The same fit scored with whole source vocabularies
+- **Held-out by source.** The fit scored with whole source vocabularies
   (identifier prefixes) held out, so that naming a block is no longer free.
   Families are not used for this split because family detection is known to
   fail (section 7). **[to build]**
+
+  Sources and types are nearly the same partition in this graph (SMPDB is
+  91% of Pathway nodes, UBERON 97% of GrossAnatomicalStructure), so the
+  held-out source cannot also be held out of the type baseline: the Pathway
+  intercept would be fitted on almost nothing and the split would measure
+  the baseline collapsing. The construction is therefore:
+
+  1. Fit the rule's coefficients, with type intercepts, on the fitting nodes
+     outside the held-out source. Keep the coefficients, discard the
+     intercepts.
+  2. On the held-out source, refit the type intercepts alone, once for the
+     baseline and once on what is left after the rule's frozen prediction.
+  3. Report the difference in R² on the held-out source.
+
+  Both sides get the same intercepts' worth of freedom, so only the rule
+  terms are tested out of source. A term that is zero everywhere outside the
+  held-out source has no coefficient to carry in and scores nothing, which
+  is the penalty intended.
+
+  Because source is nearly type, this mostly asks whether a rule's slope
+  carries from one type to another. For a pole confined to one type that is
+  one source, nothing outside can inform the slope and the split says
+  nothing either way. Those units are reported as *not testable by source*,
+  not as failures.
 
 ### 5.2 Precision
 
@@ -121,9 +152,18 @@ Changes: **[to build]**
 - **Scored on the held-out half as well.** Today the target and the ranking
   are both on the fitting half, so the number a labeller prunes on is the
   number reported. The reported one moves to the held-out half.
-- **Read against type, not against 1%.** A rule may name a type and earns
-  precision for it, although type is free in the fit. Each pole reports the
-  precision of its best single-type rule, and the label's gain over that.
+- **Within type.** A rule may name a type and earns precision for it,
+  although type is free in the fit. So precision is also computed inside a
+  type: restrict both the target and the candidates to that type and ask
+  whether the rule orders the nodes within it. A rule that only names the
+  type is constant there and scores the base rate. This is done for each
+  type holding at least 20% of the pole's target, and reported with that
+  type's own base rate (the share of the type's nodes that are in the
+  target), since in a pole that is 98% SmallMolecule the base rate is far
+  above 1%. The whole-graph precision is still reported beside it.
+
+  This replaces an earlier idea, gain over the best single-type rule, which
+  goes negative for a real sub-population inside a dominant type.
 - **Reported at 0.1%, 1% and 5%.** Labellers still work against 1%; the
   other two are computed afterwards and need no relabelling.
 - **With the dominant block removed.** Precision recomputed after dropping
@@ -165,11 +205,12 @@ informative is where it falls with depth and where the rule adds to it.
 
 ### 5.5 Verdicts
 
-The headline is continuous: held-out R² added over type, precision gain over
-type, and replacement recovery, each as a distribution over units.
+The headline is continuous: held-out R² added over type, within-type
+precision against its base rate, and replacement recovery, each as a
+distribution over units.
 
-Verdicts are computed from measured quantities by fixed thresholds: gain over
-type (fit and precision), share of the target in its largest source,
+Verdicts are computed from measured quantities by fixed thresholds: held-out
+R² added over type, within-type precision, share of the target in its largest source,
 precision with the block removed, and the text probe's score. The thresholds
 are set once, on the pilot, before the full pass. The labeller's own verdict
 is kept and its agreement with the computed one is reported. **[to build]**
@@ -205,29 +246,92 @@ What changes is when the freeze happens. Before it: **[to build]**
 
 Agents take 8 units each, four agents at a time. Within every batch the two
 models are interleaved, and null units and duplicates are mixed in. The
-labeller is blind to all three. **[to build]**
+labeller is not told which is which, and values are shown standardised
+(section 3). **[to build]**
+
+Standardising removes the scale, not the shape: a rotated direction is a
+mix of many channels and will look more Gaussian than a channel, and how
+much type alone explains may differ by model. So blinding is checked rather
+than assumed. Each labeller ends a unit by guessing its model and whether it
+is a real channel; the guesses are scored against the truth. If they beat
+chance, the comparison is reported as unblinded.
 
 ### 6.3 Null units
 
 Labelled and scored exactly as real units: **[to build]**
 
-- **Rotated directions.** Random unit directions in a layer's 256-dimensional
-  `z`, for each model. If these label as well as channels do, the channel
-  basis is not special.
+- **Rotated directions.** Random unit directions in a layer's `z` after each
+  channel is standardised, for each model. Without the standardising, the
+  plain model's channel scales differ several-fold and a random direction is
+  mostly a noisy copy of its few widest channels, which is not an arbitrary
+  direction. Standardising per channel makes every channel count equally.
+  Full whitening was considered and not used: it also gives equal weight to
+  the lowest-variance principal directions, which may be mostly noise, and a
+  null unit that is hard to label for that reason would flatter the channels.
 - **Random-initialisation channels.** Channels of the same architecture with
   untrained weights. Type, degree and neighbour counts are what message
   passing produces without learning, so this is the floor for the rule
-  language.
+  language. These are scored on fit and precision only; replacement means
+  nothing in a model that predicts nothing.
 
 Proposed: 32 rotated directions per model and 64 random-initialisation
-channels, 128 in all. Their feature rate is the false-positive rate that the
-real feature rate is read against.
+channels, 128 in all.
+
+**What each outcome will be taken to mean.** Written before any null unit is
+labelled. Comparisons are on the continuous measures (held-out R² added over
+type, within-type precision), with an interval on the difference; the
+computed feature rate is secondary. With this few null units only large
+differences will be visible, and "no difference seen" is not "no difference".
+
+Channels against rotated directions of the same model:
+
+- *Channels label better.* The channel basis is special. This is what the
+  hypothesis predicts.
+- *No difference.* The layer's space can be described by rules, but a
+  channel is no more describable than any mix of channels. The per-channel
+  claim fails; what remains is a claim about the layer.
+- *Rotated directions label better.* The rules are picking up a few factors
+  shared across many channels (type, degree), which a mix averages towards
+  and a single channel departs from. Labels are then describing those
+  factors, not units, and per-channel labels are not evidence of anything.
+
+Trained channels against random-initialisation channels:
+
+- *Trained label better.* Training adds structure the rule language can
+  state, beyond what aggregation over this graph gives for free. The feature
+  rate is read as the excess over the random-initialisation rate.
+- *No difference.* The feature rate is a property of the graph and the rule
+  language, not of what the model learned. No claim about learned features
+  can rest on rule labels; this is a result about the instrument.
+- *Random-initialisation label better.* Training moves units away from what
+  the rule language can express. A high feature rate then indicates a unit
+  that learned little, and the rule language is the wrong instrument for the
+  hypothesis. The evidence would have to come from replacement and the text
+  reference instead, and the feature rate would not be reported as a measure
+  of interpretability.
 
 ### 6.4 Duplicates
 
 5% of units (77) are labelled a second time by a different agent. Agreement
-is the correlation between the two rules' predictions, and whether the
-computed verdicts match — not a comparison of the texts. **[to build]**
+is the correlation between the two rules' predictions over all nodes, and
+whether the computed verdicts match — not a comparison of the texts.
+**[to build]**
+
+Two labellers given the same dossier are given the same steering: largest
+family first, shared words, the wider view. Their agreement is agreement
+given that evidence, an upper bound on agreement about the unit. So the
+duplicates are split into two arms:
+
+- **Same dossier** (38 units). Labeller variance alone.
+- **Complementary half** (39 units). The second labeller's dossier is built
+  from the other half of the nodes, so the two see disjoint strongest-200
+  lists, and each label is scored on the half its own labeller did not see.
+  This is the estimate of agreement about the unit.
+
+The gap between the arms is how much the dossier's particular evidence
+drives the label. Reordering families within the same dossier was the
+alternative; it varies the presentation but not the evidence, and ordering
+by value is close to what misled the first pass.
 
 With 128 null units and 77 duplicates the pass is about 1,741 dossiers, 218
 agents.
@@ -241,7 +345,7 @@ rule and the unit. The null units give that agreement a floor and replacement
 ties it to the model's behaviour, but a rule can still be a restatement of
 the unit rather than an account of it.
 
-**One model per architecture.** Interleaving and blinding remove the labeller
+**One model per architecture.** Interleaving and blinding reduce the labeller
 confound, but there is still one training run of each. Any difference
 between the residual and plain models is a description of these two runs, not
 a finding about architectures. Establishing more needs seeds.
@@ -258,7 +362,16 @@ dossier still does, so a labeller can still be shown a block as variety.
 
 **A source-vocabulary split is coarse.** One vocabulary can hold several
 unrelated blocks, and one block can span vocabularies. Holding sources out
-penalises memorising a block; it does not identify blocks.
+penalises memorising a block; it does not identify blocks. And because
+source is nearly type here, it cannot test a rule whose pole lies inside one
+type from one source, which is exactly where blocks live. For those units
+precision with the block removed is the only check.
+
+**Blinding is partial.** Standardised values hide the scale, not the shape
+of the distribution. The labellers' guesses will say how much leaks.
+
+**The duplicate arms are small.** 38 and 39 units give a rough agreement
+figure for each arm and a rougher one for the gap between them.
 
 **Precision and recall are traded without an agreed rule.** A narrow sharp
 rule and a broad complete one both have a claim to being the explanation. We
@@ -296,7 +409,5 @@ so far is in-sample fit and precision on a nine-unit trial.
 ## 9. Still open
 
 - The counts for the pilot, null units and duplicates.
-- Whether the random-initialisation control needs LayerNorm statistics
-  matched to the trained model to be a fair comparison.
 - Whether more seeds are worth training, which decides whether the
   architecture comparison can be made at all.
