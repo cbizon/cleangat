@@ -11,6 +11,9 @@ a real label; **[to do]** is still ahead. Counts given for the pilot, the
 null units and the duplicates are proposals, to be fixed before the pilot
 starts.*
 
+*The pilot has since been run: see [pilot-results.md](pilot-results.md). This
+document has not been revised in light of it.*
+
 ---
 
 ## 1. What we are trying to establish
