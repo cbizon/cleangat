@@ -96,6 +96,15 @@ The labeller writes a **label**, which has two parts for each pole:
   node. Example: "count of neighbours that sit under the GO term
   *nucleoplasm*".
 
+**A rule gives a number at every node, not just yes or no.** A rule is made
+of up to three *terms* per pole. A term can be yes-or-no ("is a small
+molecule": 1 or 0) or graded ("how many genes affect this node's transport":
+0, 1, 2, ...). To turn the rule into a prediction of the unit, each term gets
+a weight, fitted to the data, and the weighted terms are added to the average
+for the node's type. So the prediction is a continuous number. Six worked
+examples, with the real values beside the predicted ones, are in
+[pilot/examples.md](pilot/examples.md).
+
 The rule is what gets tested. Rules may only refer to facts about the graph:
 a node's type, its source vocabulary, counts of neighbours by edge type, its
 degree, its place in the ontology hierarchy, patterns in its name.
@@ -185,6 +194,13 @@ kinds, and they test different things.
   explainable as trained channels, the explanations describe the graph, not
   anything the model learned.
 
+  An untrained channel is not empty. The network's input is the text
+  embedding, so before training each channel is a random mix of the text of a
+  node and its neighbours, plus a random score for each kind of edge the node
+  has. Yes, that means it is largely the text embeddings. What that implies
+  for the rule against using text is in
+  [pilot/untrained-channels.md](pilot/untrained-channels.md).
+
 ### Duplicates
 
 Some real units are labelled a second time by a different agent, to see how
@@ -249,6 +265,9 @@ on the ASHE cluster.
 Read all of this with one caveat in mind: there were only **6 null units of
 each kind per model**. Differences have to be large to show at that size.
 
+Each result below ends with a link to a page that says exactly what was run,
+how the number was calculated, and shows the data behind it.
+
 ### 9.1 Did the machinery work? Yes.
 
 - All 98 labels are valid and all were scored.
@@ -286,15 +305,50 @@ What this says:
 - **Untrained channels look worse than real ones on the first measure, but
   not on the second.** That hints training adds something an explanation can
   capture, but not something you can see by checking the top 1%.
-- **None of these differences is statistically solid.** Every one has an
-  uncertainty range that includes "no difference".
+- **Random blends: no detectable difference at all.** Pick a real channel and
+  a blend at random, and the real one scores higher about half the time on
+  every measure.
+- **Untrained channels: probably worse on the first measure.** A real channel
+  beats an untrained one 71% of the time on it (p = 0.02 with both models
+  pooled). That is modest evidence from 12 units. On precision there is no
+  difference.
+- **It is not a few lucky units.** The distributions overlap across their
+  whole range; the plot of every unit is on the linked page.
 - Labellers called 17 of the 24 fake units `feature`.
+
+Detail, with every unit plotted: [pilot/real-against-fake.md](pilot/real-against-fake.md).
+
+### 9.2a Are a unit's strongest nodes different from random nodes?
+
+A new check, run after the pilot, needing no labels. For each unit, compare
+the 200 nodes where it is strongest with 200 nodes picked at random, and
+with 200 picked at random but matching the same node types.
+
+- **Real channels:** for about a third of poles the strongest 200 are clearly
+  more alike than random nodes of the same types. For the other two thirds
+  they are not, on text, source or near-duplicate families.
+- **Random blends:** the same picture as real channels.
+- **Untrained channels:** indistinguishable from random nodes of the same
+  types in what they are about.
+- **All three kinds** pick nodes that are alike in how *connected* they are,
+  untrained channels most of all. That is something a rule can always
+  describe, for a real unit or a fake one.
+
+Detail: [pilot/strongest-against-random.md](pilot/strongest-against-random.md).
 
 ### 9.3 Do two labellers agree? Moderately.
 
-On the 8 duplicated units, the two labellers' rules correlate at about 0.7
-to 0.75 on average, ranging from 0.41 to 0.97. Eight pairs is too few to say
-more.
+A rule can be run at every node to give a column of numbers. Two labellers'
+rules for the same unit give two columns, and the correlation between them
+says whether they pick out the same nodes.
+
+On the 8 duplicated units that correlation is about 0.7 to 0.75 on average,
+ranging from 0.41 to 0.97. In words, the two labellers described the same
+thing in all eight cases; where the number is low, they turned the same idea
+into different rules. Eight pairs is too few to say more.
+
+Detail, with a scatter plot for each pair and what each labeller wrote:
+[pilot/duplicates.md](pilot/duplicates.md).
 
 ### 9.4 How much is in the text? A lot.
 
@@ -304,16 +358,23 @@ about 30%. This holds for every one of the 98 units, fake ones included.
 So roughly half of what these units do, that we can account for at all, is
 in the nodes' text and out of reach of any rule.
 
+Detail: [pilot/text-reference.md](pilot/text-reference.md).
+
 ### 9.5 Do the labels describe what the model uses? Partly.
 
 Replacement test, real channels only:
 
 - A single unit barely affects the model. Switching one off changes its
   predictions very slightly. This was already known.
-- **57 of 66 labels beat their own shuffle.** So the labels are pointing at
-  nodes the model cares about, not just any nodes.
+- **57 of 66 labels beat their own shuffle.** A shuffle takes the label's
+  predicted values and reassigns them at random among nodes of the same
+  type: same values, wrong nodes. If the real label is no better than that,
+  its rule was not picking out nodes the model cares about. Most labels are
+  better, **but only by about 10%.**
 - **A label recovers about a quarter** of what its unit contributes. Node
   type alone recovers a sixth to a tenth.
+
+Detail: [pilot/replacement.md](pilot/replacement.md).
 
 ### 9.6 Other things that showed up
 
@@ -330,10 +391,18 @@ Replacement test, real channels only:
 
 Nothing below has been decided.
 
-1. **What to make of fake units being explainable.** The pilot cannot settle
-   it with 6 of each. Options: run more null units before anything else;
-   treat precision as an unreliable gate and lean on fit and replacement; or
-   rethink what would count as evidence for the hypothesis.
+1. **What to make of fake units being explainable.** Your direction on 21
+   December, and where each part stands:
+   - *Are the similar averages driven by a few lucky units?* Checked: no.
+     See 9.2 and its linked page.
+   - *Show examples, with the node values, not only the rules.* Done for six
+     units: [pilot/examples.md](pilot/examples.md).
+   - *Is picking a unit's strongest nodes different from picking random
+     nodes, or random nodes with a type bias?* Checked without labels: see
+     9.2a. Whether labellers would write rules for such random sets needs a
+     labelling run.
+   - *More runs to sort out the statistics.* Not yet run. It needs a decision
+     on size, because labelling is what uses your usage limit.
 2. **Whether the full 1,536-unit pass should run at all yet.** The pilot's 98
    units ran into your usage limit twice. The full pass, with controls, is
    about 18 times the size.
@@ -394,6 +463,9 @@ Nothing below has been decided.
   after critique. Not yet revised in light of the pilot.
 - [pilot-results.md](pilot-results.md): the pilot in full detail, with every
   number behind section 9.
+- `pilot/`: one page per conclusion in section 9, each with what ran, the
+  calculation and a plot, plus [worked examples](pilot/examples.md) and
+  [what an untrained channel is](pilot/untrained-channels.md).
 - [replacement-first-look.md](replacement-first-look.md): how the replacement
   test works.
 
