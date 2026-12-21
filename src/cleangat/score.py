@@ -495,7 +495,7 @@ def null_comparison(records: list[dict], seed: int = 0) -> dict:
     for model in sorted({r["model"] for r in records}):
         mine = [r for r in records if r["model"] == model and r["duplicate_of"] is None]
         real = [r for r in mine if r["kind"] == "channel"]
-        for kind in ("rotated", "random_init"):
+        for kind in ("rotated", "random_init", "type_shuffled"):
             null = [r for r in mine if r["kind"] == kind]
             if real and null:
                 out.setdefault(model, {})[f"channel-{kind}"] = {

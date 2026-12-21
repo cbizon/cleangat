@@ -9,6 +9,11 @@ them works if the labeller can tell which is which:
   special;
 - **random_init**: a channel of the same architecture with untrained weights.
   Whatever labels these is what message passing gives without learning;
+- **type_shuffled**: a real channel's values dealt out again at random among
+  nodes of the same type. It keeps the channel's average for every node type
+  and its spread within each, and nothing else, so its strongest nodes are a
+  random draw with the channel's type bias. No rule should describe it
+  beyond node type; a labeller who writes one has invented a pattern;
 - a **duplicate** of a channel, labelled by a second agent, either from the
   same half of the nodes or from the other half.
 
@@ -38,7 +43,7 @@ from pathlib import Path
 
 import numpy as np
 
-KINDS = ("channel", "rotated", "random_init")
+KINDS = ("channel", "rotated", "random_init", "type_shuffled")
 
 
 @dataclass(frozen=True)
@@ -47,8 +52,8 @@ class Unit:
     index: int  # row in the blind store's layer file
     kind: str  # one of KINDS
     model: str  # architecture name; for random_init, the architecture that was not trained
-    channel: int | None = None  # channel and random_init: the source channel
-    seed: int | None = None  # rotated: the direction's seed
+    channel: int | None = None  # channel, random_init and type_shuffled: the source channel
+    seed: int | None = None  # rotated: the direction's seed; type_shuffled: the shuffle's
     flipped: bool = False  # the labeller sees the complementary half of the nodes
     duplicate_of: int | None = None  # index, in the same layer, of the unit this repeats
     batch: int | None = None
@@ -97,9 +102,19 @@ def _spread(count: int, layers: int) -> list[int]:
     return [1 + i % layers for i in range(count)]
 
 
+def shuffled_within_type(values: np.ndarray, types: np.ndarray, seed: int) -> np.ndarray:
+    """``values`` dealt out again at random among nodes of the same type."""
+    rng = np.random.default_rng(seed)
+    out = np.empty_like(values)
+    for t in np.unique(types):
+        members = np.flatnonzero(types == t)
+        out[members] = values[rng.permutation(members)]
+    return out
+
+
 def plan(
     models: dict[str, Path], random_init: dict[str, Path], per_stratum: int | None, rotated_per_model: int,
-    random_init_per_model: int, duplicate_fraction: float, seed: int, batch_size: int = 8,
+    random_init_per_model: int, duplicate_fraction: float, seed: int, batch_size: int = 8, type_shuffled_per_model: int = 0,
 ) -> list[Unit]:
     """Choose the units, shuffle them into rows, and deal them into batches.
 
@@ -122,6 +137,10 @@ def plan(
             picked = range(channels) if per_stratum is None else sorted(rng.choice(channels, per_stratum, replace=False))
             chosen += [Unit(layer, -1, "channel", model, channel=int(c)) for c in picked]
         chosen += [Unit(layer, -1, "rotated", model, seed=int(rng.integers(2**31))) for layer in _spread(rotated_per_model, layers)]
+        by_layer = np.bincount(_spread(type_shuffled_per_model, layers), minlength=layers + 1)
+        for layer in range(1, layers + 1):
+            chosen += [Unit(layer, -1, "type_shuffled", model, channel=int(c), seed=int(rng.integers(2**31)))
+                       for c in sorted(rng.choice(channels, by_layer[layer], replace=False))]
     for model, directory in random_init.items():
         layers, channels = layer_count(directory)
         by_layer = np.bincount(_spread(random_init_per_model, layers), minlength=layers + 1)
@@ -183,16 +202,22 @@ def _deal(units: list[Unit], batch_size: int, rng: np.random.Generator) -> list[
     return [replace(unit, batch=batch[i]) for i, unit in enumerate(order)]
 
 
-def source_values(unit: Unit, models: dict[str, Path], random_init: dict[str, Path]) -> np.ndarray:
-    """A unit's values at every node, on its own scale. float64 (nodes,)."""
+def source_values(unit: Unit, models: dict[str, Path], random_init: dict[str, Path], types: np.ndarray | None = None) -> np.ndarray:
+    """A unit's values at every node, on its own scale. float64 (nodes,). ``types`` is each node's primary type, for type_shuffled."""
     directory = (random_init if unit.kind == "random_init" else models)[unit.model]
     layer = np.load(directory / f"layer_{unit.layer}.npy", mmap_mode="r")
     if unit.kind == "rotated":
         return rotated_direction(layer, unit.seed)
-    return np.asarray(layer[unit.channel], dtype=np.float64)
+    values = np.asarray(layer[unit.channel], dtype=np.float64)
+    if unit.kind == "type_shuffled":
+        if types is None:
+            raise ValueError("a type_shuffled unit needs every node's primary type")
+        return shuffled_within_type(values, types, unit.seed)
+    return values
 
 
-def materialise(units: list[Unit], models: dict[str, Path], random_init: dict[str, Path], out_dir: Path) -> list[Unit]:
+def materialise(units: list[Unit], models: dict[str, Path], random_init: dict[str, Path], out_dir: Path,
+                types: np.ndarray | None = None) -> list[Unit]:
     """Write the blind store; returns the units with their source mean and standard deviation filled in."""
     out_dir.mkdir(parents=True, exist_ok=True)
     done = []
@@ -201,10 +226,10 @@ def materialise(units: list[Unit], models: dict[str, Path], random_init: dict[st
         rows = sorted((unit for unit in units if unit.layer == layer), key=lambda unit: unit.index)
         if [unit.index for unit in rows] != list(range(len(rows))):
             raise ValueError(f"layer {layer} rows are not 0..{len(rows) - 1}")
-        first = source_values(rows[0], models, random_init)
+        first = source_values(rows[0], models, random_init, types)
         store = np.lib.format.open_memmap(out_dir / f"layer_{layer}.npy", mode="w+", dtype=np.float32, shape=(len(rows), len(first)))
         for unit in rows:
-            z = first if unit is rows[0] else source_values(unit, models, random_init)
+            z = first if unit is rows[0] else source_values(unit, models, random_init, types)
             mean, std = float(z.mean()), float(z.std())
             if std == 0:
                 raise ValueError(f"unit {unit.name} ({unit.kind} {unit.model} {unit.channel}) never varies; it cannot be labelled")
@@ -257,6 +282,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--per-stratum", type=int, default=None, help="channels per layer per model; omit for every channel")
     parser.add_argument("--rotated-per-model", type=int, required=True)
     parser.add_argument("--random-init-per-model", type=int, required=True)
+    parser.add_argument("--type-shuffled-per-model", type=int, default=0,
+                        help="real channels with their values shuffled among nodes of the same type; needs --inputs-dir")
+    parser.add_argument("--inputs-dir", type=Path, default=None, help="the GAT inputs, for node types")
     parser.add_argument("--duplicate-fraction", type=float, required=True)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--seed", type=int, required=True)
@@ -269,9 +297,16 @@ def main(argv: list[str] | None = None) -> None:
     models, random_init = _named_paths(args.model, "--model"), _named_paths(args.random_init, "--random-init")
     if args.random_init_per_model and not random_init:
         raise SystemExit("--random-init-per-model needs --random-init activations")
+    types = None
+    if args.type_shuffled_per_model:
+        if args.inputs_dir is None:
+            raise SystemExit("--type-shuffled-per-model needs --inputs-dir, for node types")
+        from cleangat.features import load_node_table
+
+        types = load_node_table(args.inputs_dir).primary_type
     units = plan(models, random_init, args.per_stratum, args.rotated_per_model, args.random_init_per_model,
-                 args.duplicate_fraction, args.seed, args.batch_size)
-    units = materialise(units, models, random_init, args.out_dir)
+                 args.duplicate_fraction, args.seed, args.batch_size, args.type_shuffled_per_model)
+    units = materialise(units, models, random_init, args.out_dir, types)
     write_key(args.key, units, {
         "seed": args.seed, "models": {k: str(v) for k, v in models.items()},
         "random_init": {k: str(v) for k, v in random_init.items()},

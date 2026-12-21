@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from cleangat.units import load_flipped, load_key, main, materialise, plan, rotated_direction, source_values
+from cleangat.units import load_flipped, load_key, main, materialise, plan, rotated_direction, shuffled_within_type, source_values
 
 NODES, CHANNELS, LAYERS = 400, 12, 3
 
@@ -112,10 +112,39 @@ def test_cli_writes_store_and_key_apart(sources, tmp_path, capsys):
         main(common + [f"--out-dir={tmp_path / 'blind'}", f"--key={tmp_path / 'blind' / 'key.json'}"])
     main(common + [f"--out-dir={tmp_path / 'blind'}", f"--key={tmp_path / 'secret' / 'key.json'}"])
     summary = json.loads(capsys.readouterr().out)
-    assert summary == {"units": 42, "channel": 24, "rotated": 6, "random_init": 6, "duplicates": 6, "batches": 6}
+    assert summary == {"units": 42, "channel": 24, "rotated": 6, "random_init": 6, "type_shuffled": 0, "duplicates": 6, "batches": 6}
     key = load_key(tmp_path / "secret" / "key.json")
     assert len(key) == 42 and all(unit.std > 0 for unit in key.values())
     assert not list((tmp_path / "blind").glob("*key*"))
     # the store itself names no model
     public = (tmp_path / "blind" / "batches.json").read_text() + (tmp_path / "blind" / "flipped.json").read_text()
     assert "plain" not in public and "residual" not in public
+
+
+def test_a_type_shuffled_unit_keeps_each_types_values_and_loses_the_nodes(sources, tmp_path):
+    models, _ = sources
+    types = np.arange(NODES) % 3
+    units = plan(models, {}, per_stratum=2, rotated_per_model=0, random_init_per_model=0, duplicate_fraction=0.0, seed=0,
+                 type_shuffled_per_model=3)
+    shuffled = [u for u in units if u.kind == "type_shuffled"]
+    assert len(shuffled) == 6 and sorted(u.layer for u in shuffled) == [1, 1, 2, 2, 3, 3]
+    with pytest.raises(ValueError, match="primary type"):
+        source_values(shuffled[0], models, {})
+    for unit in shuffled:
+        real = np.load(models[unit.model] / f"layer_{unit.layer}.npy")[unit.channel].astype(np.float64)
+        z = source_values(unit, models, {}, types)
+        for t in range(3):
+            assert np.array_equal(np.sort(z[types == t]), np.sort(real[types == t]))  # the same values within each type
+        assert abs(np.corrcoef(z, real)[0, 1]) < 0.2  # on other nodes
+    done = materialise(units, models, {}, tmp_path / "blind", types)
+    assert sum(u.kind == "type_shuffled" for u in done) == 6 and all(u.std > 0 for u in done)
+    values = np.arange(12.0)
+    assert np.array_equal(shuffled_within_type(values, np.zeros(12, int), 1), shuffled_within_type(values, np.zeros(12, int), 1))
+
+
+def test_cli_needs_node_types_for_type_shuffled_units(sources, tmp_path):
+    models, _ = sources
+    with pytest.raises(SystemExit, match="--inputs-dir"):
+        main([f"--model=plain={models['plain']}", "--per-stratum=2", "--rotated-per-model=0", "--random-init-per-model=0",
+              "--type-shuffled-per-model=3", "--duplicate-fraction=0", "--seed=0",
+              f"--out-dir={tmp_path / 'blind'}", f"--key={tmp_path / 'key.json'}"])
