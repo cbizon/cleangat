@@ -336,6 +336,10 @@ with 200 picked at random but matching the same node types.
 
 Detail: [pilot/strongest-against-random.md](pilot/strongest-against-random.md).
 
+Every rule the labellers wrote, with its scores and whether it uses
+connectedness, named biology or both, is tabulated by kind of unit in
+[pilot/rule-kinds.md](pilot/rule-kinds.md).
+
 ### 9.3 Do two labellers agree? Moderately.
 
 A rule can be run at every node to give a column of numbers. Two labellers'

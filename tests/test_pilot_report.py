@@ -7,7 +7,9 @@ import torch
 from cleangat import pilot_report
 from cleangat.extract import extract
 from cleangat.features import build_graph_facts
-from cleangat.pilot_report import examples_markdown, likeness, main, pick_examples, top_nodes, type_matched, unit_measures
+from cleangat.pilot_report import (
+    atoms, examples_markdown, likeness, main, pick_examples, rule_traits, rules_markdown, top_nodes, type_matched, unit_measures,
+)
 from cleangat.score import main as score_main
 from cleangat.units import materialise, plan, write_key
 from tests.conftest import write_inputs
@@ -110,3 +112,39 @@ def test_report_runs_on_a_scored_pilot(tmp_path, monkeypatch):
     assert page == examples_markdown(computed["examples"]) and page.count("## Unit ") == len(computed["examples"])
     assert all(f"figures/example-{item['layer']}-{item['index']}.png" in page for item in computed["examples"])
     assert "| Node | Type | Value | Type alone | Label |" in page
+    rules = (figures.parent / "rule-kinds.md").read_text()
+    # every unit here carries the same one-term rule, log degree: connectedness and no named biology
+    assert rules.count("| yes | no | degree |") == len(originals) and "| counts only |" in rules
+
+
+@pytest.mark.parametrize("rule,counts,biology,names_by,found", [
+    ({"type": "Gene"}, False, False, [], ["type"]),
+    ({"log1p": {"degree": {}}}, True, False, [], ["degree"]),
+    ({"mul": [{"type": "SmallMolecule"}, {"log1p": {"count": {"dir": "in", "edge": "treats", "neighbour": "Gene"}}}]}, True, False, [], ["count", "type"]),
+    ({"descendant_of": "GO:1"}, False, True, ["ontology term"], ["descendant_of"]),
+    # a named thing counts as biology whether it is the node or its neighbour
+    ({"count": {"neighbour": {"or": [{"descendant_of": "GO:1"}, {"name": "^JAK"}]}}}, True, True, ["name pattern", "ontology term"], ["count", "descendant_of", "name"]),
+    ([{"and": [{"prefix": "SMPDB"}, {"le": [{"degree": {}}, 40]}]}, {"within": {"of": "N:1", "hops": 1}}], True, True, ["anchor node"],
+     ["degree", "prefix", "within"]),
+    ({"min": [{"depth": {}}, 3]}, False, False, [], ["depth"]),
+])
+def test_rule_traits_are_read_off_the_rule(rule, counts, biology, names_by, found):
+    traits = rule_traits(rule)
+    assert (traits["counts"], traits["biology"], traits["names_by"], traits["atoms"]) == (counts, biology, names_by, found)
+
+
+def test_atoms_ignore_wrappers_and_numbers():
+    assert atoms({"add": [{"const": 2}, 3, {"not": {"category": "Cat1"}}]}) == ["category"]
+    assert atoms(5) == []
+
+
+def test_rules_page_counts_poles_by_what_they_use():
+    row = {"unit": "1:0", "model": "plain", "pole": "positive", "text": "a | b", "added_r2": 0.1, "precision": 0.5, "lift": 10.0, "terms": 1}
+    rows = [{**row, "kind": "channel", "counts": True, "biology": False, "names_by": [], "atoms": ["count"]},
+            {**row, "kind": "channel", "counts": True, "biology": True, "names_by": ["name pattern"], "atoms": ["count", "name"], "precision": 0.3},
+            {**row, "kind": "rotated", "counts": False, "biology": True, "names_by": ["ontology term"], "atoms": ["descendant_of"]}]
+    page = rules_markdown(rows)
+    assert "| counts only | 1 (50%, ×10) | – | – |" in page
+    assert "| biology only | – | 1 (50%, ×10) | – |" in page
+    assert "| Counts and no biology | 1 of 2 (50%) | 0 of 1 (0%) | – |" in page
+    assert "a / b" in page and "a | b" not in page  # a bar in the text would break the table
