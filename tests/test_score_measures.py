@@ -12,7 +12,7 @@ from cleangat.replace import fit_mask
 from cleangat.rules import predict
 from cleangat.score import (
     blinding_check, block_removed_precision, computed_verdict, duplicate_agreement, label_precision, load_thresholds,
-    median_difference, null_comparison, redundancy, shuffled_within_type, source_held_out, text_probe_residual, type_values,
+    median_difference, null_comparison, pole_added_r2, redundancy, shuffled_within_type, source_held_out, text_probe_residual, type_values,
 )
 from tests.conftest import write_inputs
 
@@ -316,3 +316,25 @@ def test_redundancy_counts_distinct_labels_per_model():
     assert out == {"plain": {"labels_with_a_rule": 4, "clusters": 2, "features": 3, "feature_clusters": 2}}
     assert records[0]["cluster"] == records[1]["cluster"] == records[2]["cluster"] != records[3]["cluster"]
     assert [records[i]["cluster"] for i in (4, 5, 6)] == [None, None, None]
+
+
+def test_fit_is_split_by_pole(facts, fit):
+    gene, degree = _gene(facts), np.log1p(facts.degree)
+    disease = (facts.nodes.primary_type == facts.nodes.type_id("Disease")).astype(np.float64)
+    # high among well-connected genes, low among well-connected diseases, twice as strongly
+    z = gene * degree - 2.0 * disease * degree + _noise(12)
+    label = {"positive": {"text": "gene hubs", "rule": {"mul": [{"type": "Gene"}, {"log1p": {"degree": {}}}]}},
+             "negative": {"text": "disease hubs", "rule": {"mul": [{"type": "Disease"}, {"log1p": {"degree": {}}}]}}}
+    whole = predict(label, facts, z, fit)
+    parts = pole_added_r2(label, facts, z, fit, whole.held_out_r2)
+    assert set(parts) == {"positive", "negative"} and parts["negative"] > 2 * parts["positive"] > 0
+    # the two terms name different nodes, so here the parts add up to what the label adds
+    assert parts["positive"] + parts["negative"] == pytest.approx(whole.held_out_r2 - whole.type_only_r2, abs=1e-6)
+    # one pole labelled: it is the whole of what the label adds
+    alone = {**label, "negative": None}
+    fitted = predict(alone, facts, z, fit)
+    assert pole_added_r2(alone, facts, z, fit, fitted.held_out_r2) == {"positive": pytest.approx(fitted.held_out_r2 - fitted.type_only_r2)}
+    # two poles saying the same thing: each can stand in for the other, so each adds nothing alone
+    same = {"positive": label["positive"], "negative": {"text": "the same", "rule": label["positive"]["rule"]}}
+    both = pole_added_r2(same, facts, z, fit, predict(same, facts, z, fit).held_out_r2)
+    assert abs(both["positive"]) < 1e-6 and abs(both["negative"]) < 1e-6

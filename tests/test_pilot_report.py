@@ -115,6 +115,7 @@ def test_report_runs_on_a_scored_pilot(tmp_path, monkeypatch):
     rules = (figures.parent / "rule-kinds.md").read_text()
     # every unit here carries the same one-term rule, log degree: connectedness and no named biology
     assert rules.count("| yes | no | degree |") == len(originals) and "| counts only |" in rules
+    assert "Added R²: this pole" in rules and "By pole (the label's fit minus" in page
 
 
 @pytest.mark.parametrize("rule,counts,biology,names_by,found", [
@@ -139,7 +140,8 @@ def test_atoms_ignore_wrappers_and_numbers():
 
 
 def test_rules_page_counts_poles_by_what_they_use():
-    row = {"unit": "1:0", "model": "plain", "pole": "positive", "text": "a | b", "added_r2": 0.1, "precision": 0.5, "lift": 10.0, "terms": 1}
+    row = {"unit": "1:0", "model": "plain", "pole": "positive", "text": "a | b", "added_r2": 0.1, "pole_added_r2": 0.07, "precision": 0.5,
+           "lift": 10.0, "terms": 1}
     rows = [{**row, "kind": "channel", "counts": True, "biology": False, "names_by": [], "atoms": ["count"]},
             {**row, "kind": "channel", "counts": True, "biology": True, "names_by": ["name pattern"], "atoms": ["count", "name"], "precision": 0.3},
             {**row, "kind": "rotated", "counts": False, "biology": True, "names_by": ["ontology term"], "atoms": ["descendant_of"]}]

@@ -148,6 +148,7 @@ def example(unit: Unit, label: dict, record: dict, store: Path, facts: GraphFact
         "rules": {pole: (label.get(pole) or {}).get("rule") for pole in ("positive", "negative")},
         "type_only_r2": record["type_only_r2"], "held_out_r2": record["held_out_r2"], "added_r2": record["added_r2"],
         "precision": {pole: stats["precision_at_top"] for pole, stats in record["precision"].items()},
+        "pole_added_r2": record["pole_added_r2"],
         "highest": listed(held[np.argsort(-z[held])]), "lowest": listed(held[np.argsort(z[held])]),
         "sample_value": z[shown].round(3).tolist(), "sample_label": prediction.values[shown].round(3).tolist(),
         "histogram": np.histogram(z, bins=80)[0].tolist(), "histogram_edges": [float(z.min()), float(z.max())],
@@ -424,6 +425,7 @@ def rule_rows(labels: dict[tuple[int, int], dict], records: list[dict], units: d
             rows.append({
                 "unit": f"{name[0]}:{name[1]}", "kind": unit.kind, "model": unit.model, "pole": pole, "text": label[pole]["text"],
                 "pole_verdict": (label.get("pole_verdicts") or {}).get(pole), "added_r2": record["added_r2"],
+                "pole_added_r2": record["pole_added_r2"][pole],
                 "precision": stats["precision_at_top"], "lift": stats["lift"], "terms": len(terms(label[pole])),
                 **rule_traits(label[pole]["rule"]),
             })
@@ -479,12 +481,12 @@ def rules_markdown(rows: list[dict]) -> str:
     for kind in KINDS:
         group = sorted((r for r in rows if r["kind"] == kind), key=lambda r: (r["model"], [int(x) for x in r["unit"].split(":")], r["pole"]))
         lines += ["", f"## Every rule: {KIND_NAMES[kind].lower()}s", "",
-                  "| Unit | Model | Pole | What the labeller wrote | Precision | × chance | Unit's added R² | Uses counts | Uses biology | Atoms |",
-                  "|---|---|---|---|---|---|---|---|---|---|"]
+                  "| Unit | Model | Pole | What the labeller wrote | Precision | × chance | Added R²: this pole | Added R²: whole label | Uses counts | Uses biology | Atoms |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in group:
             text = " ".join(r["text"].split()).replace("|", "/")
             lines.append(f"| {r['unit']} | {'residual' if r['model'] == 'residual_layernorm' else 'plain'} | {r['pole'][:3]} | {text} | {r['precision']:.0%} | "
-                         f"{r['lift']:.0f} | {r['added_r2']:+.2f} | {yes(r['counts'])} | {yes(r['biology'])} | {', '.join(r['atoms'])} |")
+                         f"{r['lift']:.0f} | {r['pole_added_r2']:+.2f} | {r['added_r2']:+.2f} | {yes(r['counts'])} | {yes(r['biology'])} | {', '.join(r['atoms'])} |")
     return "\n".join(lines) + "\n"
 
 
@@ -498,6 +500,9 @@ def examples_markdown(examples: list[dict]) -> str:
         "median. Nothing else was chosen. Unit numbers are rows of the blind store, not channel numbers.", "",
         "How to read each one:", "",
         "- **Values are standardised**: 0 is the unit's average over all nodes and 1 is one standard deviation.",
+        "- **Fit is one number for the whole label**, because the label is one fit: node type plus the rules of both",
+        "  poles, weighted together. It is also given by pole: how much the fit drops when that pole's rule is taken out.",
+        "  The two parts need not add up to the whole, since one pole's rule can partly stand in for the other's.",
         "- The tables list **held-out nodes**, which the labeller never saw. *Value* is the unit's real value there.",
         "  *Type alone* is what you would predict knowing only the node's type. *Label* is what the label predicts:",
         "  node type plus the rule. A label that works puts *Label* close to *Value*.",
@@ -512,7 +517,8 @@ def examples_markdown(examples: list[dict]) -> str:
             f"- **What it really was:** {what.lower()}, {MODEL_NAMES[item['model']].lower()}, layer {item['layer']}{source}.",
             f"- **Labeller's verdict:** `{item['verdict']}`.",
             f"- **Fit on held-out nodes:** node type alone explains {item['type_only_r2']:.2f} of the unit; the label "
-            f"{item['held_out_r2']:.2f}; so the rule adds {item['added_r2']:+.2f}.",
+            f"{item['held_out_r2']:.2f}; so the rules add {item['added_r2']:+.2f}. By pole (the label's fit minus its fit with that "
+            "pole's rule taken out): " + "; ".join(f"{pole} {value:+.2f}" for pole, value in item["pole_added_r2"].items()) + ".",
             "- **Precision against the strongest 1%:** "
             + ("; ".join(f"{pole} pole {value:.0%}" for pole, value in item["precision"].items()) or "no rule") + ".", "",
         ]

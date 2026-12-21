@@ -189,6 +189,25 @@ def label_precision(label: dict, facts: GraphFacts, z: np.ndarray, fit: np.ndarr
     return out
 
 
+def pole_added_r2(label: dict, facts: GraphFacts, z: np.ndarray, fit: np.ndarray, held_out_r2: float) -> dict[str, float]:
+    """What each pole's rule adds to the held-out fit: the label's R^2 minus its R^2 with that pole's terms taken out.
+
+    A label is one fit: node type plus every term of both poles, weighted
+    together. So its R^2 is one number for the unit, while precision is per
+    pole. This splits the fit the same way, by refitting without one pole.
+    The two parts need not sum to what the whole label adds: where the poles'
+    terms overlap, each can stand in for the other and both look small. With
+    only one pole labelled, its share is everything the label adds.
+    """
+    out = {}
+    for pole, _ in POLES:
+        if not label.get(pole):
+            continue
+        without = predict({**label, pole: None}, facts, z, fit)
+        out[pole] = held_out_r2 - without.held_out_r2
+    return out
+
+
 def _centred_by_type(values: np.ndarray, types: np.ndarray, nodes: np.ndarray) -> np.ndarray:
     """``values`` over the mask ``nodes``, minus each node's own type's mean there: what type intercepts leave."""
     v, t = values[nodes], types[nodes].astype(np.int64)
@@ -387,6 +406,7 @@ def held_out_scores(
             "layer": layer, "channel": channel,
             "precision": label_precision(label, facts, z, unit_fit, p.coefficients),
             "source_held_out": source_held_out(label, facts, z, unit_fit),
+            "pole_added_r2": pole_added_r2(label, facts, z, unit_fit, p.held_out_r2),
             "verdict": label.get("verdict"), "pole_verdicts": label.get("pole_verdicts"), "confidence": label.get("confidence"),
             "held_out_r2": p.held_out_r2, "type_only_r2": p.type_only_r2, "added_r2": p.held_out_r2 - p.type_only_r2,
             "held_out_correlation": p.held_out_correlation, "coefficients": p.coefficients,
