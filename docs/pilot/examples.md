@@ -9,6 +9,9 @@ median. Nothing else was chosen. Unit numbers are rows of the blind store, not c
 How to read each one:
 
 - **Values are standardised**: 0 is the unit's average over all nodes and 1 is one standard deviation.
+- **Fit is one number for the whole label**, because the label is one fit: node type plus the rules of both
+  poles, weighted together. It is also given by pole: how much the fit drops when that pole's rule is taken out.
+  The two parts need not add up to the whole, since one pole's rule can partly stand in for the other's.
 - The tables list **held-out nodes**, which the labeller never saw. *Value* is the unit's real value there.
   *Type alone* is what you would predict knowing only the node's type. *Label* is what the label predicts:
   node type plus the rule. A label that works puts *Label* close to *Value*.
@@ -21,7 +24,7 @@ How to read each one:
 
 - **What it really was:** real channel, plain model, layer 2, channel 19.
 - **Labeller's verdict:** `block`.
-- **Fit on held-out nodes:** node type alone explains 0.21 of the unit; the label 0.70; so the rule adds +0.49.
+- **Fit on held-out nodes:** node type alone explains 0.21 of the unit; the label 0.70; so the rules add +0.49. By pole (the label's fit minus its fit with that pole's rule taken out): positive +0.16; negative +0.04.
 - **Precision against the strongest 1%:** positive pole 14%; negative pole 19%.
 
 **Positive pole, the labeller's words:** The SMPDB 'De Novo Triacylglycerol Biosynthesis' pathway series (one near-identical pathway per triglyceride species), and small molecules whose abundance many genes affect, which at this pole are the diacylglycerol and phosphatidic acid intermediates of that pathway. The second term is also a broad shift across all gene-linked small molecules.
@@ -74,7 +77,7 @@ Rule: `[{"name": "^Cardiolipin Biosynthesis .*Disease$"}]`
 
 - **What it really was:** real channel, model with residual + layernorm, layer 1, channel 163.
 - **Labeller's verdict:** `block`.
-- **Fit on held-out nodes:** node type alone explains 0.13 of the unit; the label 0.22; so the rule adds +0.08.
+- **Fit on held-out nodes:** node type alone explains 0.13 of the unit; the label 0.22; so the rules add +0.08. By pole (the label's fit minus its fit with that pole's rule taken out): positive +0.01; negative +0.08.
 - **Precision against the strongest 1%:** positive pole 11%; negative pole 54%.
 
 **Positive pole, the labeller's words:** Partial: central energy and nucleotide metabolism — nodes adjacent to the TCA cycle, and nodes linked to nucleotide metabolic processes or to generation of precursor metabolites and energy (malate, citrate, orotate, dNDPs, NAD(P)H).
@@ -127,7 +130,7 @@ Rule: `[{"name": "de novo triacylglycerol biosynthesis"}, {"name": "^(TG|DG|PA|P
 
 - **What it really was:** random blend, plain model, layer 3.
 - **Labeller's verdict:** `block`.
-- **Fit on held-out nodes:** node type alone explains 0.08 of the unit; the label 0.71; so the rule adds +0.63.
+- **Fit on held-out nodes:** node type alone explains 0.08 of the unit; the label 0.71; so the rules add +0.63. By pole (the label's fit minus its fit with that pole's rule taken out): positive +0.10; negative +0.54.
 - **Precision against the strongest 1%:** positive pole 36%; negative pole 23%.
 
 **Positive pole, the labeller's words:** The SMPDB 'Cardiolipin Biosynthesis ... ,Disease' pathway series, strongest for species whose first two chains are both short iso chains (i-12:0 or i-13:0).
@@ -180,7 +183,7 @@ Rule: `[{"and": [{"type": "SmallMolecule"}, {"ge": [{"count": {"dir": "in", "edg
 
 - **What it really was:** random blend, model with residual + layernorm, layer 2.
 - **Labeller's verdict:** `feature`.
-- **Fit on held-out nodes:** node type alone explains 0.15 of the unit; the label 0.26; so the rule adds +0.11.
+- **Fit on held-out nodes:** node type alone explains 0.15 of the unit; the label 0.26; so the rules add +0.11. By pole (the label's fit minus its fit with that pole's rule taken out): positive +0.10; negative +0.01.
 - **Precision against the strongest 1%:** positive pole 12%; negative pole 18%.
 
 **Positive pole, the labeller's words:** SMPDB metabolic pathways with many molecular-mixture participants, above all the 'Cardiolipin Biosynthesis ... ,Disease' series of branched-chain cardiolipin species. Skull-suture/skeletal phenotypes and mitochondrial rRNA methylation events near the top are not covered.
@@ -233,7 +236,7 @@ Rule: `[{"and": [{"type": "BiologicalProcess"}, {"eq": [{"count": {"dir": "in", 
 
 - **What it really was:** untrained channel, model with residual + layernorm, layer 1, channel 169.
 - **Labeller's verdict:** `feature`.
-- **Fit on held-out nodes:** node type alone explains 0.14 of the unit; the label 0.26; so the rule adds +0.12.
+- **Fit on held-out nodes:** node type alone explains 0.14 of the unit; the label 0.26; so the rules add +0.12. By pole (the label's fit minus its fit with that pole's rule taken out): positive +0.01; negative +0.11.
 - **Precision against the strongest 1%:** positive pole 14%; negative pole 10%.
 
 **Positive pole, the labeller's words:** Partial: salts and mixtures — ChEBI molecular/chemical mixtures (drug hydrochlorides, sodium salts, formulations) and the small molecules that are parts of mixtures.
@@ -286,7 +289,7 @@ Rule: `[{"mul": [{"type": "MolecularActivity"}, {"log1p": {"count": {"dir": "out
 
 - **What it really was:** untrained channel, model with residual + layernorm, layer 3, channel 153.
 - **Labeller's verdict:** `block`.
-- **Fit on held-out nodes:** node type alone explains 0.47 of the unit; the label 0.53; so the rule adds +0.05.
+- **Fit on held-out nodes:** node type alone explains 0.47 of the unit; the label 0.53; so the rules add +0.05. By pole (the label's fit minus its fit with that pole's rule taken out): positive +0.04; negative +0.02.
 - **Precision against the strongest 1%:** positive pole 49%; negative pole 31%.
 
 **Positive pole, the labeller's words:** A redundant block of SMPDB de novo triacylglycerol-biosynthesis pathways, strongest when the first acyl chain is i-21:0 or 21:0; on top of a broad shift that raises pathways with more small-molecule participants (a mass shift, not a detector).
