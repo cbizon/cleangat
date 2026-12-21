@@ -200,3 +200,11 @@ def test_a_pole_may_name_one_anchor():
     nested = {"count": {"neighbour": {"within": {"of": "N:1", "hops": 2}}}}
     with pytest.raises(RuleError, match="more than one anchor"):
         check_label({"positive": {"text": "two anchors", "rule": [near, nested]}, "negative": None})
+
+
+def test_log1p_rejects_depth_outside_the_hierarchy(facts):
+    assert (facts.hierarchy.depth == -1).any()  # the case that used to crash the fit with "SVD did not converge"
+    with pytest.raises(RuleError, match="log1p of a value of -1 or less"):
+        evaluate({"mul": [{"type": "Gene"}, {"log1p": {"depth": {}}}]}, facts)
+    capped = evaluate({"log1p": {"max": [{"depth": {}}, 0]}}, facts)
+    assert np.isfinite(capped).all() and (capped >= 0).all()

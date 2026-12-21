@@ -445,7 +445,8 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
                     "against `label-tool vocab`, and the dossier's neighbour lines, which can "
                     "describe a pattern this rule language spells differently")
         for i, weight in enumerate(weights):
-            if weight * sign < 0:
+            # values are standardised, so a coefficient this small is noise, and warning about its sign only misleads
+            if weight * sign < 0 and abs(weight) >= SIGN_WARNING_FLOOR:
                 out["sign_warnings"].append(
                     f"{pole} term[{i}] fits pulling the other way (coefficient {weight:+.3f}). "
                     "If its own precision below is good, it is probably redundant with the free "
@@ -461,6 +462,7 @@ def check(ctx: Context, layer: int, channel: int, label: dict, examples: int = 8
 
 
 HIGH_QUANTILE = 0.01
+SIGN_WARNING_FLOOR = 0.02  # a wrong-sign coefficient smaller than this, in standard deviations of the unit, is not reported
 TOKEN = re.compile(r"[^a-z]+")
 
 
@@ -792,6 +794,13 @@ def _judged(stats: dict) -> str:
     return "1%, a full pole's worth" if stats.get("full_pole") else str(stats.get("judged_on", 0))
 
 
+def _precision(stats: dict) -> str:
+    """A precision as text. A rule judged on no node has no precision, and printing 0.0% for it reads as a score."""
+    if stats.get("judged_on", 0) == 0:
+        return "NOT SCORED (as fitted, it points no node towards this pole)"
+    return f"PRECISION {stats['precision_at_top']:.1%}"
+
+
 def brief(result: dict) -> str:
     """The check result as a few lines of text."""
     lines = [f"fit R² {result['fit_r2']:.3f}; node type alone {result['type_only_fit_r2']:.3f}; "
@@ -804,17 +813,19 @@ def brief(result: dict) -> str:
     # both poles' headline numbers first, then the detail: with several hint lines under
     # the positive pole, a labeller lost the negative pole's line off the end of a read
     for pole, stats in result["poles"].items():
-        lines.append(f"{pole}: PRECISION {stats.get('precision_at_top', float('nan')):.1%} "
+        lines.append(f"{pole}: {_precision(stats)} "
                      f"against a {stats['base_rate']:.0%} base rate "
                      f"(its own strongest {_judged(stats)}, "
                      f"{stats.get('tied_at_cut', 0)} tied at the cut; "
                      f"{stats['precision']:.1%} over all "
                      f"{stats['nodes_the_rule_touches']} it names, recall {stats['recall']:.1%})"
+                     # the bound holds only for a rule judged on a full pole: a narrower one is judged on
+                     # the nodes it names and can score above its recall
                      + (f"  [at best {stats['ceiling']:.1%} if it ranked its own hits first; "
-                        "the gap is what its ordering wastes]" if stats.get("ceiling", 1.0) < 0.95 else ""))
+                        "the gap is what its ordering wastes]" if stats.get("full_pole") and stats.get("ceiling", 1.0) < 0.95 else ""))
     for pole, stats in result["poles"].items():
         for i, t in enumerate(stats["per_term"]):
-            lines.append(f"  {pole} term[{i}] alone: PRECISION {t.get('precision_at_top', float('nan')):.1%} "
+            lines.append(f"  {pole} term[{i}] alone: {_precision(t)} "
                          f"(its own strongest {_judged(t)}; {t['precision']:.1%} over all "
                          f"{t['names']} it names, recall {t['recall']:.1%})")
         for w in stats["hits_share"]:
@@ -918,6 +929,7 @@ def main(argv: list[str] | None = None) -> None:
             label = json.loads(args.label.read_text())
             label.update(fit_r2=result["fit_r2"], type_only_fit_r2=result["type_only_fit_r2"])
             args.label.write_text(json.dumps(label, indent=1) + "\n")
+            print(f"STAMPED: label accepted; fit_r2 and type_only_fit_r2 written to {args.label}")
         return
     units = [tuple(int(x) for x in u.split(":")) for u in args.units]
     if args.sample_per_layer:

@@ -197,7 +197,12 @@ def evaluate(expr, facts: GraphFacts) -> np.ndarray:
             raise RuleError(f"const takes a number, got {arg!r}")
         return np.full(n, float(arg))
     if op == "log1p":
-        return np.log1p(evaluate(arg, facts))
+        inner = evaluate(arg, facts)
+        if (inner <= -1).any():
+            # depth is -1 outside the hierarchy, so log1p of it is minus infinity and the fit cannot be solved
+            raise RuleError("log1p of a value of -1 or less. `depth` is -1 for a node outside the subclass hierarchy: "
+                            'cap it first, e.g. {"log1p": {"max": [{"depth": {}}, 0]}}')
+        return np.log1p(inner)
     if op in ("min", "max"):
         if not arg:
             raise RuleError(f"{op} needs at least one argument")

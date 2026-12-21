@@ -79,7 +79,7 @@ It gives:
   count: a series whose members are named by their differing parts (lipid
   species, HPO digit phenotypes) splits into one family per member, so a
   pole that is one series can still report 150 families;
-- each pole's type mix, and neighbour patterns over-represented at the pole;
+- each pole's type mix (the eight commonest types only);
 - the graph features the unit correlates with most, over all nodes and
   **within each of the commonest types** (these can disagree: in one pilot
   unit, degree ran opposite ways in genes and small molecules);
@@ -101,6 +101,27 @@ the rule names, its **precision** and **recall**, and what its hits share;
 and the nodes the fitted label gets most wrong: **under-predicted** (the unit
 is higher than the label says) and **over-predicted**. `--json` gives the
 full output.
+
+**Which nodes the numbers are over.** You are shown half of the nodes; the
+other half is kept back for scoring. Everything `check` and `suggest` print
+is over your half: the "strongest 1%" is 1% of your half (about 1,580
+nodes), and "names N" counts nodes in your half. Counts in the dossier and in
+`lookup` are over the whole graph, so they are about double. The dossier's
+type-only R² is measured on the kept-back half and `check`'s on yours, so the
+two differ slightly.
+
+**Read the pole's headline with care.** Both poles are fitted together, each
+term with its own weight, and a pole is ranked by the weighted sum of its
+terms. So a pole's headline can be lower than its best term's, and it can
+move when you change only the other pole. A broad term with a large weight
+fills the top of the ranking ahead of a sharp term beside it. The per-term
+lines are what tell you which term is doing what.
+
+**A pole that is flat at its end cannot score well.** If the dossier's 1% and
+0.1% quantiles (or 99% and 99.9%) are nearly the same, thousands of nodes sit
+at one value and the "strongest 1%" is an arbitrary slice of them. No rule
+can pick that slice out. Label what the plateau is, expect low precision, and
+say in `evidence` that the pole is flat.
 
 **Precision is the test a label has to pass, not R².** The headline number,
 printed as PRECISION, ranks nodes by what your rule predicts and asks what
@@ -131,9 +152,10 @@ A rule that names 40,000 nodes to catch 200 has not explained the unit.
 
 **Watch the signs.** A term written for the positive pole should fit with a
 positive coefficient. Labellers have repeatedly written a term for one pole
-and had it fit pulling the other way, most often when the term came from a
-pole's over-represented neighbours, which routinely disagree with the
-within-type correlations. `check` now prints a WARNING when that happens:
+and had it fit pulling the other way, most often when a correlation computed
+over all nodes was read as if it held inside one type; the two routinely
+disagree. The "within the commonest types" tables are computed inside one
+type each, and say nothing about nodes of other types. `check` now prints a WARNING when that happens:
 move the term to the other pole, reword the text, or drop it. Never leave a
 label whose text states a direction the fit contradicts.
 
@@ -162,7 +184,10 @@ doing nothing, or pulling the wrong way, shows at once. Its numbers come from
 half of the nodes; labels are scored on the other half, so improving `fit_r2`
 by piling on special cases will not carry over. Five or six revisions per
 unit is plenty. Run the final check with `--stamp` to write `fit_r2` and
-`type_only_fit_r2` into the label file.
+`type_only_fit_r2` into the label file. It prints a line beginning `STAMPED`
+when it has; it also rewrites the file's formatting, which is harmless. Run
+one `label-tool` command at a time and wait for it to finish before starting
+the next, including across units.
 
 Three more commands, same arguments as `check` minus `--label`:
 
@@ -181,8 +206,8 @@ Three more commands, same arguments as `check` minus `--label`:
   only if you can say in the text what it means, and prefer one rule a
   biologist would recognise over three that each add a little.
 - `label-tool lookup ID_OR_TEXT [MORE ...]` finds nodes by id or by text in
-  their name, and says plainly when nothing matches. It needs only
-  `--inputs-dir`. Check every ontology root here before you put it in a
+  their name, and says plainly when nothing matches. It needs no other
+  arguments. Check every ontology root here before you put it in a
   rule: many roots are absent from this reduced graph (HP:0000707,
   GO:0010033, GO:0072358 and CHEBI:26834 all are), and `descendant_of` on a
   missing id rejects the whole label. Several ids can be checked in one
@@ -228,8 +253,7 @@ Predicates, 0 or 1 per node:
 In `count`, `dir` is from the node's point of view: `out` when the node is
 the subject (`node -treats-> Disease`), `in` when it is the object, `any` for
 both. `edge` and `neighbour` take one name, a list, or `"*"` for all. Edge
-names are as in `data/gat_inputs_mf1_subclass_reduced/edge_types.json`;
-types are the primary types in the dossiers.
+names, types, categories and prefixes are listed by `label-tool vocab`.
 
 At most 8 atoms per pole, counting atoms inside a `neighbour` predicate, at
 most 3 terms, and at most one `within`. An atom is one thing the rule looks
@@ -243,12 +267,22 @@ matches.
 
 `depth` is −1 for anything outside the subclass hierarchy, including some
 ontology terms (several GO molecular-activity terms), so do not use it as an
-"is this an ontology term" test; use `prefix` for that.
+"is this an ontology term" test; use `prefix` for that. For the same reason
+`log1p` of `depth` is rejected; cap it first with
+`{"log1p": {"max": [{"depth": {}}, 0]}}`.
+
+`min` caps a count so that hubs do not swamp it, but it does not help when a
+whole series already sits at the cap: the hubs then get the same value as the
+series. In that case restrict by degree, e.g.
+`{"and": [..., {"le": [{"degree": {}}, 40]}]}`.
 
 Use `name` only when a pole really is about a naming pattern, typically a
 redundant block (lipid-species pathways); then a short regex is the honest
 description, and `prefix` often says the same thing better. Long lists of
-names are not an explanation.
+names are not an explanation. Two traps. A name pattern matches nodes of
+every type, so a pattern for a lipid also matches reactions that mention it:
+combine it with `type` when you mean one. And lipid names nest parentheses,
+as in `PC(20:1(11Z)/18:0)`, so `[^)]*` stops too early.
 
 ## Units that read their own text
 
@@ -314,7 +348,8 @@ rate is a mass shift, not a detector, so say that in the text if you keep
 it.
 
 **verdict**, for the unit as a whole, and **pole_verdicts** for each pole
-(`null` for a pole you did not label), from the same list:
+(JSON `null` for any pole you left without a rule, whether or not you tried),
+from the same list:
 
 - `feature`: a graph pattern beyond node type (neighbour structure, hierarchy
   position, source, a combination) that adds clearly to type.

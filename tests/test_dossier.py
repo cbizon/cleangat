@@ -457,3 +457,54 @@ def test_counts_of_graph_facts_do_not_depend_on_the_half_shown(inputs_dir, blind
     for (kind, name), count in a.items():
         if kind == "type":
             assert count == int((nodes.primary_type == nodes.type_id(name)).sum())  # the whole graph, not a half
+
+
+def _stats(**changes):
+    base = {"precision_at_top": 0.407, "judged_on": 1063, "full_pole": False, "tied_at_cut": 722, "precision": 0.407,
+            "nodes_the_rule_touches": 1063, "names": 1063, "recall": 0.272, "ceiling": 0.272, "base_rate": 0.01, "per_term": [], "hits_share": []}
+    return {**base, **changes}
+
+
+def _brief(pole):
+    return dossier.brief({"fit_r2": 0.2, "type_only_fit_r2": 0.1, "added_by_label": 0.1, "coefficients": {}, "poles": {"positive": pole},
+                          "under_predicted": [], "over_predicted": []})
+
+
+def test_the_at_best_bound_is_printed_only_where_it_holds():
+    # a rule naming fewer nodes than a full pole is judged on the nodes it names and can beat its recall
+    assert "at best" not in _brief(_stats())
+    full = _brief(_stats(full_pole=True, judged_on=1589, precision_at_top=0.16))
+    assert "at best 27.2%" in full and "PRECISION 16.0%" in full
+
+
+def test_a_pole_judged_on_no_node_is_not_given_a_precision():
+    text = _brief(_stats(precision_at_top=0.0, judged_on=0, tied_at_cut=0,
+                         per_term=[{"precision_at_top": 0.0, "judged_on": 0, "precision": 0.081, "names": 15153, "recall": 0.77},
+                                   {"precision_at_top": 0.084, "judged_on": 1589, "full_pole": True, "precision": 0.084, "names": 15153, "recall": 0.77}]))
+    assert "positive: NOT SCORED" in text and "PRECISION 0.0%" not in text
+    assert "term[0] alone: NOT SCORED" in text and "term[1] alone: PRECISION 8.4%" in text
+
+
+def test_a_tiny_wrong_sign_coefficient_is_not_reported(inputs_dir, activations, monkeypatch):
+    ctx = load_context(inputs_dir, activations, None)
+    label = {"positive": {"text": "hubs", "rule": {"log1p": {"degree": {}}}}, "negative": None}
+    monkeypatch.setattr(dossier, "predict", lambda *a, **k: _Fitted(ctx, -0.019))
+    assert check(ctx, 1, 0, label, examples=1)["sign_warnings"] == []
+    monkeypatch.setattr(dossier, "predict", lambda *a, **k: _Fitted(ctx, -0.4))
+    (warning,) = check(ctx, 1, 0, label, examples=1)["sign_warnings"]
+    assert "pulling the other way (coefficient -0.400)" in warning
+
+
+class _Fitted:
+    """A fit whose one coefficient is given, to exercise the warning at a chosen size."""
+
+    def __init__(self, ctx, coefficient):
+        self.values = np.zeros(ctx.facts.nodes.num_nodes)
+        self.coefficients = {"positive[0]": coefficient}
+
+
+def test_stamp_says_it_stamped(inputs_dir, activations, tmp_path, capsys):
+    path = tmp_path / "L1_C000.json"
+    path.write_text(json.dumps({"positive": {"text": "hubs", "rule": {"log1p": {"degree": {}}}}, "negative": None}))
+    main(["check", f"--inputs-dir={inputs_dir}", f"--activations-dir={activations}", "--run=test", "--unit=1:0", f"--label={path}", "--stamp"])
+    assert "STAMPED: label accepted" in capsys.readouterr().out and "fit_r2" in json.loads(path.read_text())
