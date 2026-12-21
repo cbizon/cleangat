@@ -336,6 +336,34 @@ with 200 picked at random but matching the same node types.
 
 Detail: [pilot/strongest-against-random.md](pilot/strongest-against-random.md).
 
+### 9.2b How many things is a layer doing, and is a channel a special view of them?
+
+Also run after the pilot, and also needing no labels. It reads the model's
+activations directly.
+
+- **A layer's 256 channels amount to far fewer independent directions.**
+  At layer 3: 12 in the trained plain model, 35 in the trained residual
+  model. Untrained, both have 17 to 19.
+- **Message passing loses most of them before any training.** The untrained
+  models fall from about 62 directions at the input to under 20 by layer 3.
+- **Training moves the two models in opposite directions.** The plain model
+  collapses further; the residual model recovers.
+- **A single channel looks like a random blend of channels.** On how
+  selective it is, on whether its strongest nodes have anything in common,
+  and on how far it lines up with the layer's main directions, channels and
+  random blends give the same numbers, in every layer of every model.
+- **The layer's main directions are more coherent than its channels.** Their
+  strongest nodes are more alike than a channel's.
+- **In the plain model the main directions are lipid families.** The largest
+  direction of layer 3 is triglyceride species at one end; the next two are
+  cardiolipin pathways.
+
+This is the strongest evidence so far against the hypothesis as stated: it
+does not depend on labellers, rules or precision, and it says a channel is
+not a privileged way to look at a layer in either model.
+
+Detail, per layer and model: [pilot/directions.md](pilot/directions.md).
+
 Every rule the labellers wrote, with its scores and whether it uses
 connectedness, named biology or both, is tabulated by kind of unit in
 [pilot/rule-kinds.md](pilot/rule-kinds.md).

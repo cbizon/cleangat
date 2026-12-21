@@ -199,7 +199,7 @@ def _strip(ax, groups: list[tuple[str, list[float], str]], rng: np.random.Genera
         ax.scatter(x + rng.uniform(-0.18, 0.18, len(values)), values, s=34, color=colour, alpha=0.75, edgecolor="white", linewidth=0.8, zorder=3)
         median = float(np.median(values))
         ax.hlines(median, x - 0.3, x + 0.3, color=INK, linewidth=2, zorder=4)
-        ax.annotate(f"{median:.0f}" if log else f"{median:.2f}", (x + 0.33, median), fontsize=9, color=INK, va="center")
+        ax.annotate(f"{median:.0f}" if log and median >= 10 else f"{median:.2f}", (x + 0.33, median), fontsize=9, color=INK, va="center")
     ax.set_xticks(range(len(groups)), [f"{name}\nn={len(values)}" for name, values, _ in groups], fontsize=8.5, color=INK)
     ax.set_xlim(-0.6, len(groups) - 0.2)
     if log:
