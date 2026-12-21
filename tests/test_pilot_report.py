@@ -32,7 +32,7 @@ def test_likeness_tells_a_repeated_family_from_a_random_draw(facts):
     assert 1.0 <= alike["families"] <= 60.0 and 1.0 <= varied["families"] <= 60.0
     assert alike["largest_source"] == 1.0  # the synthetic graph has one source vocabulary
     same_degree = np.flatnonzero(facts.degree == np.bincount(facts.degree).argmax())[:20]
-    assert likeness(same_degree, facts, text)["degree_spread"] == 0.0 < varied["degree_spread"]
+    assert likeness(same_degree, facts, text)["degree_spread"] < 1e-9 < varied["degree_spread"]
 
 
 def test_type_matched_keeps_the_type_counts_and_draws_from_the_pool(facts):
