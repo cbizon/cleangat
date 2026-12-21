@@ -9,16 +9,25 @@ are made by `python -m cleangat.pilot_report`.*
 
 ## What was compared
 
-Three kinds of unit, per model. Duplicates are left out, so no unit counts
-twice.
+Four kinds of unit, per model, pooled over two labelling passes: the pilot
+(20 December) and a second pass of 192 units (21 December). Duplicates are
+left out, so no unit counts twice.
 
 | Kind | What it is | Units per model |
 |---|---|---|
-| Real channel | one channel of a trained model | 33 |
-| Random blend | a random mix of all 256 channels of one layer of a trained model | 6 |
-| Untrained channel | one channel of the same network before training | 6 |
+| Real channel | one channel of a trained model | 57 |
+| Random blend | a random mix of all 256 channels of one layer of a trained model | 30 |
+| Untrained channel | one channel of the same network before training | 30 |
+| Type-shuffled | a real channel with its values dealt out again at random among nodes of the same type | 24 |
 
-Every unit was labelled by an agent that did not know which kind it had.
+The type-shuffled unit was added for the second pass. It keeps a channel's
+average for each node type and nothing else, so its strongest nodes are a
+random draw with that channel's type bias. Nothing should explain it beyond
+node type.
+
+Labellers were not told which kind a unit was. How well that held is in
+[blinding.md](blinding.md): for 258 of the 282 units here, labellers knew
+what kinds of control existed, though not which unit was which.
 
 ## What a rule produces
 
@@ -61,77 +70,107 @@ All are computed on the half of the nodes the labeller never saw.
 
 Each dot is one unit; the black line is the group's median.
 
-Medians:
+Medians. Rows are kinds of unit, columns are models.
 
-| | Residual + LayerNorm | | | Plain | | |
-|---|---|---|---|---|---|---|
-| | Real | Blend | Untrained | Real | Blend | Untrained |
-| Added R² | 0.08 | 0.09 | 0.02 | 0.14 | 0.13 | 0.07 |
-| Precision | 44% | 23% | 38% | 41% | 36% | 36% |
-| Lift | 10 | 21 | 15 | 14 | 10 | 30 |
+**What the label adds to node type (added R²)**
+
+| Kind of unit | Residual + LayerNorm | Plain | Both |
+|---|---|---|---|
+| Real channel | 0.070 | 0.079 | 0.075 |
+| Random blend | 0.070 | 0.110 | 0.092 |
+| Untrained channel | 0.051 | 0.067 | 0.057 |
+| Type-shuffled | 0.000 | 0.000 | 0.000 |
+
+**Precision against the strongest 1%, better pole**
+
+| Kind of unit | Residual + LayerNorm | Plain | Both |
+|---|---|---|---|
+| Real channel | 41% | 42% | 41% |
+| Random blend | 26% | 37% | 32% |
+| Untrained channel | 34% | 28% | 31% |
+| Type-shuffled | 0% | 0% | 0% |
+
+**Precision inside the pole's node types, as a multiple of chance ("lift")**
+
+| Kind of unit | Residual + LayerNorm | Plain | Both |
+|---|---|---|---|
+| Real channel | 14 | 12 | 13 |
+| Random blend | 13 | 16 | 14 |
+| Untrained channel | 15 | 13 | 14 |
+| Type-shuffled | 1 | 1 | 1 |
 
 ## Is the similarity driven by a few lucky units?
 
-Look at the dots, not the lines.
+No. Look at the dots, not the lines.
 
-- **Random blends sit inside the cloud of real channels** on all three
-  measures, in both models. There is no sign that a few lucky blends are
-  pulling a median up: the six are spread across the same range as the 33.
-  One plain-model blend is the best-fitted unit in the whole pilot (added R²
-  0.63).
-- **Untrained channels are bunched low on added R².** In the residual model
-  five of six are below 0.06, under the real channels' median; in the plain
-  model all six are at or below 0.10. This is the one place the kinds
-  separate by eye, and it is not a matter of one or two units.
-- **On precision and lift, untrained channels are not low.** They spread
-  across the same range as real channels.
+- **Random blends and untrained channels sit inside the cloud of real
+  channels** on all three measures, in both models. Each group is spread over
+  the same range; no handful of units is pulling a median.
+- **Type-shuffled units are all at the floor.** Every one of the 48 is at
+  exactly zero added R², because no labeller wrote a rule for any of them.
 
-## How sure is any of this
+## How sure is this
 
-Two checks.
+**Rank test** (Mann-Whitney). Pick one real unit and one fake unit at random;
+how often is the real one higher? 50% means no difference.
 
-**Bootstrap interval on the difference of medians** (resample each group with
-replacement 2,000 times, recompute the difference; 95% interval):
-
-| Model | Fake kind | Added R², real minus fake | Lift, real minus fake |
-|---|---|---|---|
-| Residual | blend | −0.010 [−0.168, +0.045] | −11.1 [−25.3, +5.6] |
-| Residual | untrained | +0.057 [−0.012, +0.099] | −4.6 [−15.6, +5.0] |
-| Plain | blend | +0.007 [−0.261, +0.144] | +4.3 [−12.3, +10.0] |
-| Plain | untrained | +0.071 [−0.010, +0.152] | −16.0 [−30.4, +8.1] |
-
-Every interval includes zero.
-
-**Rank test** (Mann-Whitney). It asks: pick one real unit and one fake unit
-at random; how often is the real one higher? 50% means no difference.
-
-| Measure | Fake kind | Residual | Plain | Both models pooled |
+| Comparison | Measure | Residual + LayerNorm | Plain | Both |
 |---|---|---|---|---|
-| Added R² | blend | 44% (p = 0.66) | 53% (p = 0.84) | 49% (p = 0.96) |
-| Added R² | untrained | **78% (p = 0.03)** | 66% (p = 0.24) | **71% (p = 0.02)** |
-| Precision | blend | 56% (p = 0.66) | 54% (p = 0.81) | 56% (p = 0.53) |
-| Precision | untrained | 59% (p = 0.51) | 46% (p = 0.81) | 53% (p = 0.77) |
-| Lift | blend | 38% (p = 0.39) | 59% (p = 0.53) | 48% (p = 0.87) |
-| Lift | untrained | 44% (p = 0.66) | 42% (p = 0.56) | 42% (p = 0.36) |
+| Real vs random blend | Added R² | 50% (p = 1.00) | 45% (p = 0.40) | 47% (p = 0.54) |
+| Real vs random blend | Precision | 66% (p = 0.01) | 52% (p = 0.82) | 59% (p = 0.05) |
+| Real vs random blend | Lift | 55% (p = 0.47) | 47% (p = 0.67) | 51% (p = 0.78) |
+| Real vs untrained | Added R² | 60% (p = 0.12) | 53% (p = 0.61) | 56% (p = 0.16) |
+| Real vs untrained | Precision | 56% (p = 0.37) | 65% (p = 0.02) | 61% (p = 0.02) |
+| Real vs untrained | Lift | 48% (p = 0.79) | 56% (p = 0.32) | 52% (p = 0.66) |
+| Real vs type-shuffled | all three | 100% | 100% | 100% |
 
-That is 18 tests. With no real differences anywhere, about one would come out
-below 0.05 by chance. Two did, both on the same comparison.
+That is 18 tests against blends and untrained channels. With no real
+differences, about one would come out below 0.05 by chance. Four did, all on
+raw precision.
+
+**What changed from the pilot alone.** With 6 fake units a group, the pilot
+hinted that untrained channels fit worse than real ones (71%, p = 0.02). With
+30 a group that has faded to 56% (p = 0.16). The pilot showed nothing on
+precision; the pooled data show a small edge for real channels.
 
 ## What it does and does not show
 
-- **Random blends: no difference from real channels on anything.** A real
-  unit beats a blend about half the time on every measure.
-- **Untrained channels: probably lower on fit, not on precision.** A real
-  channel has the higher added R² about 71% of the time. That is modest
-  evidence, from 12 untrained units, and it would not survive a strict
-  correction for running 18 tests.
-- **A labeller will write a confident, checkable rule for a fake unit**, and
-  the rule will score as well on precision as one written for a real unit.
-- The pilot was too small to say more. Section 10 of the main document
-  proposes more fake units.
+- **The method can tell structure from no structure.** Type-shuffled units
+  got no rule 48 times out of 48 and score zero. Labellers do not invent a
+  pattern for nodes that have nothing in common, and the scoring does not
+  reward nothing.
+- **On fit, a real channel is no better explained than a random blend of
+  channels or a channel of an untrained network.**
+- **On raw precision, real channels have a small edge**, about 10 points.
+  It disappears when precision is measured inside node types, so it mostly
+  reflects which node types a pole holds. Precision also depends on how a
+  rule happens to be written (see the note below), so this is the weaker of
+  the two measures.
+- **Labellers cannot tell the kinds apart.** In the second pass they guessed
+  "control" for 4 of the 96 blends and untrained channels, and for 1 of the
+  48 real channels. They called 47 of the 96 `feature`, against 18 of the 48
+  real channels.
+- **This does not say the layers are uninterpretable.** It says that what
+  labellers can explain is not specific to a trained channel. The reason is
+  in [directions.md](directions.md): a layer's 256 channels amount to a dozen
+  or a few dozen directions, a channel is a mix of them like any blend, and
+  much of that structure is there before training.
+
+## Known weakness of the precision measure
+
+A pole's precision is judged on the nodes its rule "points at": those whose
+fitted contribution towards the pole is above zero. Which nodes those are
+depends on where a term's zero sits. Two rules that differ only by a constant
+fit identically, since node type's free average absorbs the constant, but can
+be judged on very different sets of nodes. One labeller showed 29.1% and
+16.0% for the same rule written two ways. Added R² does not have this
+problem.
 
 ## Related pages
 
 - [Is a unit's strongest 200 different from 200 random nodes?](strongest-against-random.md)
 - [What an untrained channel is](untrained-channels.md)
 - [Worked examples](examples.md)
+- [How well the blinding held](blinding.md)
+- [What a layer's 256 channels amount to](directions.md)
+- [Every rule, with what it uses](rule-kinds.md)

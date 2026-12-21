@@ -5,6 +5,13 @@
 worked from are in [labelling-guide.md](labelling-guide.md). No thresholds
 have been set from this pilot yet, so there are no computed verdicts here.*
 
+*A second pass of 192 units followed on 21 December. Its results, pooled with
+these, are in [where-we-are.md](where-we-are.md) section 9 and
+[pilot/real-against-fake.md](pilot/real-against-fake.md). Two statements
+below were overtaken by it: blinding was only partial
+([pilot/blinding.md](pilot/blinding.md)), and the hint that untrained
+channels fit worse than real ones did not hold with more units.*
+
 ---
 
 ## 1. Summary

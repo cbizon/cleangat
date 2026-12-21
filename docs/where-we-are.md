@@ -16,12 +16,22 @@ section 12.*
   each explanation.
 - An earlier attempt at this produced 1,032 explanations that had to be
   thrown away, mostly because the instructions changed while it ran.
-- Yesterday we redesigned the process, added controls, and ran a small
-  **pilot**: 98 units, not the full 1,536.
-- The pilot worked mechanically. Its main result is uncomfortable: **fake
-  channels that should not be explainable got explanations about as good as
-  real ones.** The pilot is too small to be sure of that.
-- Nothing has been decided since. Section 10 lists what needs your decision.
+- On 20 December we redesigned the process, added controls, and ran a small
+  **pilot** of 98 units. On 21 December we ran a **second pass** of 192
+  units, most of them fake units of three kinds, to settle what the pilot
+  could only hint at.
+- **The method works as a measuring instrument.** A fake unit with nothing in
+  it beyond node type got no explanation, 48 times out of 48.
+- **But a trained channel is no better explained than a random blend of
+  channels, or a channel of an untrained network.** On how much of the unit
+  the explanation accounts for, the three are indistinguishable.
+- **The reason shows up without any labelling.** A layer's 256 channels move
+  together so much that they amount to a dozen to a few dozen independent
+  directions. A channel is one mix of those, no different in kind from a
+  random mix, and much of that structure is there before training.
+- So the hypothesis as stated, that individual channels are the
+  interpretable thing, is not supported. Section 10 lists what that leaves
+  open and what needs your decision.
 
 ## 2. The project
 
@@ -201,6 +211,13 @@ kinds, and they test different things.
   for the rule against using text is in
   [pilot/untrained-channels.md](pilot/untrained-channels.md).
 
+- **Type-shuffled channel** (added for the second pass). A real channel with
+  its values dealt out again at random among nodes of the same type. It keeps
+  the channel's average for each node type and nothing else, so its strongest
+  nodes are a random draw with that channel's type bias. *Tests whether
+  labellers invent patterns, and whether the scoring rewards nothing.* It
+  should get no explanation and score zero.
+
 ### Duplicates
 
 Some real units are labelled a second time by a different agent, to see how
@@ -214,6 +231,11 @@ Units are handed out under shuffled row numbers. Every value is shown
 rescaled, because the plain model's channels are about twice as wide and the
 raw scale would give it away. At the end of each label the labeller guesses
 the model and whether the unit is real, so we can check the blinding worked.
+
+It turned out the blinding was only partial: for most of both passes the
+labellers had also been shown, by the app and without anyone intending it,
+the messages in which the design was discussed. Section 9.1 and
+[pilot/blinding.md](pilot/blinding.md) say what that did and did not affect.
 
 ### The text reference
 
@@ -260,61 +282,102 @@ on the ASHE cluster.
 - Your usage limit interrupted the run twice. Agents were resumed where they
   stopped.
 
-## 9. The pilot: results
+## 8a. The second pass: what was run
 
-Read all of this with one caveat in mind: there were only **6 null units of
-each kind per model**. Differences have to be large to show at that size.
+**192 units**, 21 December, in 24 batches of 8, four agents at a time:
+
+| What | Per model | Total |
+|---|---|---|
+| Real channels (8 per layer) | 24 | 48 |
+| Random blends | 24 | 48 |
+| Untrained channels | 24 | 48 |
+| Type-shuffled channels | 24 | 48 |
+
+Same guide and same tools as the pilot, so the two can be pooled. Scored so
+far on fit and precision; the replacement test has not been run on it.
+
+**What went wrong along the way:**
+
+- **The blinding leak was found during this pass** (section 9.1). Batches 1
+  to 21 were labelled with it in place.
+- **Batches 22 to 24 were labelled blind, and on a newer model.** Opus 5.6
+  was released during the run, and you chose to use it for the last three
+  batches. So those 24 units differ from the rest in two ways at once.
+- The usage limit interrupted the run once, and the app restarted once. The
+  three batches running at the restart were redone from scratch.
+- No batch was stopped by the safety filter.
+
+## 9. Results
+
+Sections 9.1 and 9.2 pool the pilot and the second pass. Sections 9.3 to 9.6
+are from the pilot alone.
 
 Each result below ends with a link to a page that says exactly what was run,
 how the number was calculated, and shows the data behind it.
 
-### 9.1 Did the machinery work? Yes.
+### 9.1 Did the machinery work? Mostly.
 
-- All 98 labels are valid and all were scored.
-- **Blinding held.** Labellers guessed the model right 49 times out of 98,
-  which is exactly chance. No labeller guessed that any unit was fake.
-- **Labellers did not overfit.** Precision on the nodes they never saw
-  (24.9%) matched precision on the nodes they did (24.8%).
+- All 290 labels across the two passes are valid and were scored.
+- **Labellers did not overfit.** In the pilot, precision on the nodes they
+  never saw (24.9%) matched precision on the nodes they did (24.8%).
+- **Labellers could not tell real channels from random blends or untrained
+  channels.** In the second pass they guessed "control" for 4 of those 96
+  fake units, and for 1 of 48 real channels. Guesses of which model a unit
+  came from were at chance in both passes.
+- **Blinding was only partial.** For 266 of the 290 labels, the labeller had
+  been shown your recent messages to me, word for word, alongside its
+  instructions. That is something the app does when a session is in "auto"
+  permission mode. So those labellers knew what *kinds* of fake unit existed.
+  They did not know which unit was which, and their guesses show they could
+  not work it out. The last 24 units were labelled with that switched off.
 
-### 9.2 Are real channels more explainable than fake ones? Not visibly.
+Detail: [pilot/blinding.md](pilot/blinding.md).
 
-Two measurements, each as a median over units.
+### 9.2 Are real channels more explainable than fake ones? No.
+
+Medians over units, both passes pooled. Rows are kinds of unit, columns are
+models.
 
 **How much the label explains beyond node type (added R²; higher is
 better):**
 
-| | Model with residual + LayerNorm | Plain model |
-|---|---|---|
-| Real channels | 0.08 | 0.14 |
-| Random blends of channels | 0.09 | 0.13 |
-| Untrained channels | 0.02 | 0.07 |
+| Kind of unit | Model with residual + LayerNorm | Plain model | Both |
+|---|---|---|---|
+| Real channels (114) | 0.07 | 0.08 | 0.08 |
+| Random blends of channels (60) | 0.07 | 0.11 | 0.09 |
+| Untrained channels (60) | 0.05 | 0.07 | 0.06 |
+| Type-shuffled channels (48) | 0.00 | 0.00 | 0.00 |
 
 **How often the label is right about the strongest 1% (precision; chance is
 1%):**
 
-| | Model with residual + LayerNorm | Plain model |
-|---|---|---|
-| Real channels | 44% | 41% |
-| Random blends of channels | 23% | 36% |
-| Untrained channels | 38% | 36% |
+| Kind of unit | Model with residual + LayerNorm | Plain model | Both |
+|---|---|---|---|
+| Real channels (114) | 41% | 42% | 41% |
+| Random blends of channels (60) | 26% | 37% | 32% |
+| Untrained channels (60) | 34% | 28% | 31% |
+| Type-shuffled channels (48) | 0% | 0% | 0% |
 
 What this says:
 
-- **Random blends look like real channels** on the first measure. That is
-  evidence against a single channel being special.
-- **Untrained channels look worse than real ones on the first measure, but
-  not on the second.** That hints training adds something an explanation can
-  capture, but not something you can see by checking the top 1%.
-- **Random blends: no detectable difference at all.** Pick a real channel and
-  a blend at random, and the real one scores higher about half the time on
-  every measure.
-- **Untrained channels: probably worse on the first measure.** A real channel
-  beats an untrained one 71% of the time on it (p = 0.02 with both models
-  pooled). That is modest evidence from 12 units. On precision there is no
-  difference.
+- **The method can tell something from nothing.** Type-shuffled units got no
+  explanation 48 times out of 48 and score zero. Labellers do not invent
+  patterns, and the scoring does not reward nothing.
+- **On the first measure, real channels are not distinguishable from random
+  blends or from untrained channels.** Pick a real channel and a fake one at
+  random, and the real one scores higher 47% of the time against blends and
+  56% against untrained channels. Neither is distinguishable from 50%.
+- **The pilot's hint about untrained channels did not hold.** With 12
+  untrained units it looked as if they were explained worse (71%, p = 0.02).
+  With 60 that has faded (56%, p = 0.16).
+- **On the second measure, real channels have a small edge**, about 10
+  points. It goes away when precision is measured inside node types, and
+  precision has a known flaw (it depends on how a rule happens to be
+  written), so this is weak evidence.
 - **It is not a few lucky units.** The distributions overlap across their
   whole range; the plot of every unit is on the linked page.
-- Labellers called 17 of the 24 fake units `feature`.
+- Labellers called 47 of the 96 blends and untrained channels in the second
+  pass `feature`, against 18 of the 48 real channels.
 
 Detail, with every unit plotted: [pilot/real-against-fake.md](pilot/real-against-fake.md).
 
@@ -419,37 +482,51 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
   nearly the same value, so "the strongest 1%" is an arbitrary 1,589 of them
   and no rule can score well. Precision is the wrong measure there.
 
-## 10. What needs deciding
+## 10. Where this leaves the project, and what needs deciding
 
-Nothing below has been decided.
+**What now looks settled:**
 
-1. **What to make of fake units being explainable.** Your direction on 21
-   December, and where each part stands:
-   - *Are the similar averages driven by a few lucky units?* Checked: no.
-     See 9.2 and its linked page.
-   - *Show examples, with the node values, not only the rules.* Done for six
-     units: [pilot/examples.md](pilot/examples.md).
-   - *Is picking a unit's strongest nodes different from picking random
-     nodes, or random nodes with a type bias?* Checked without labels: see
-     9.2a. Whether labellers would write rules for such random sets needs a
-     labelling run.
-   - *More runs to sort out the statistics.* Not yet run. It needs a decision
-     on size, because labelling is what uses your usage limit.
-2. **Whether the full 1,536-unit pass should run at all yet.** The pilot's 98
-   units ran into your usage limit twice. The full pass, with controls, is
-   about 18 times the size.
-3. **What to do about text.** If 60% of a unit is in the text and rules
-   cannot use it, the share of units called `feature` mostly measures how
-   structural a unit is, not how interpretable.
-4. **Questions the labellers raised about the rules:**
-   - When one part of a rule improves fit but wrecks precision, which wins?
-     Labellers went both ways, which adds noise.
-   - Is a list of gene names inside a rule allowed? Several of the sharpest
-     rules are "compounds linked to JAK1, JAK2, JAK3 or TYK2".
-   - How should a unit that is flat at the top be scored?
-5. **Thresholds for automatic verdicts.** The pilot was meant to set them.
-   They are not set, so every verdict so far is a labeller's own judgement,
-   which is what went wrong in the first pass.
+- Individual channels are not a privileged thing to interpret in these
+  models. Three independent lines agree: random blends are explained as well
+  as channels (9.2); channels look like random blends in selectivity and in
+  what their strongest nodes share (9.2b); and a layer has far fewer
+  independent directions than channels (9.2b).
+- Much of what can be explained is there before training (9.2, and
+  [pilot/untrained-channels.md](pilot/untrained-channels.md)).
+- The labelling method itself is sound as an instrument: it finds nothing
+  where there is nothing (9.2), and independent labellers describe the same
+  thing (9.3).
+
+**What needs your decision:**
+
+1. **Whether to label all 1,536 channels at all.** The case for it was that
+   channels are the unit of meaning. That case is now weak. The pilot and the
+   second pass together ran into your usage limit three times for 290 units.
+2. **Whether to study directions in place of channels.** A layer's leading
+   principal directions look more coherent than its channels, and there are
+   far fewer of them: roughly 150 across both models against 1,536 channels.
+   Labelling those would be a new, smaller pass.
+3. **What the comparison between the two models should be.** The clearest
+   difference found so far needs no labels: after training, the plain model's
+   last layer has 12 independent directions and the residual model's has 35.
+   One training run of each is still the limit on what can be claimed.
+4. **What to do about text.** About 60% of a unit is a simple function of the
+   node's own text, which rules cannot use. Any count of "explained" units
+   mostly measures how structural a unit is.
+5. **How precision should be scored.** As defined it depends on how a rule
+   is written, and it is meaningless for units that are flat at the top.
+   Fit has neither problem. Precision needs redefining before it is used as a
+   gate again.
+6. **Rulings the labellers asked for:** whether a list of gene names or a
+   pattern over lipid chain names counts as an explanation, and which wins
+   when a term improves fit but wrecks precision.
+7. **Whether to run the replacement test on the second pass.** It needs the
+   ASHE cluster. It can only be run on the 48 real channels, so it would not
+   bear on real against fake.
+8. **Whether the data should change.** A ninth of the nodes are near-identical
+   lipid pathways and species. They dominate what the model predicts well and
+   what its layers encode. Rebalancing or collapsing them would be a
+   different experiment.
 
 ## 11. Glossary
 
@@ -473,9 +550,15 @@ Nothing below has been decided.
   scoring.
 - **Replacement**: putting a rule's numbers into the model in place of the
   unit, to see whether the model behaves the same.
-- **Null unit**: a fake unit used as a control. Either a **rotated
-  direction** (a random blend of real channels) or a **random-initialisation
-  channel** (from an untrained network).
+- **Null unit**: a fake unit used as a control. A **rotated direction** (a
+  random blend of real channels), a **random-initialisation channel** (from
+  an untrained network), or a **type-shuffled channel** (a real channel with
+  its values shuffled among nodes of the same type).
+- **Principal direction**: a combination of a layer's channels along which
+  nodes vary most. The first is the single biggest pattern in the layer, the
+  second the biggest remaining one, and so on.
+- **Effective directions**: how many equally important independent
+  directions a layer's 256 channels are worth.
 - **Duplicate**: a real unit labelled a second time by another agent.
 - **Blind store**: the set of units as handed to labellers, with shuffled
   row numbers and nothing to say what each one is.
@@ -483,6 +566,8 @@ Nothing below has been decided.
   the unit, used as a yardstick.
 - **Block**: a large family of near-identical nodes that owns a pole.
 - **Pilot**: the 98-unit trial run on 20 December.
+- **Second pass**: the 192-unit run on 21 December, three quarters of it fake
+  units.
 - **ASHE**: the cluster where training and scoring jobs run.
 
 ## 12. Where things are
@@ -492,12 +577,15 @@ Nothing below has been decided.
 - [results.md](results.md): the model, the graph and the training runs.
 - [labelling-guide.md](labelling-guide.md): the instructions labellers read.
 - [labelling-strategy.md](labelling-strategy.md): the design, as revised
-  after critique. Not yet revised in light of the pilot.
+  after critique. Not revised in light of the results.
 - [pilot-results.md](pilot-results.md): the pilot in full detail, with every
   number behind section 9.
 - `pilot/`: one page per conclusion in section 9, each with what ran, the
-  calculation and a plot, plus [worked examples](pilot/examples.md) and
-  [what an untrained channel is](pilot/untrained-channels.md).
+  calculation and a plot. Also [worked examples](pilot/examples.md),
+  [what an untrained channel is](pilot/untrained-channels.md),
+  [what a layer's channels amount to](pilot/directions.md),
+  [every rule and what it uses](pilot/rule-kinds.md) and
+  [how the blinding held](pilot/blinding.md).
 - [replacement-first-look.md](replacement-first-look.md): how the replacement
   test works.
 
@@ -508,3 +596,8 @@ Nothing below has been decided.
 - `data/labels/pilot/`: what the labellers read and wrote.
 - `data/labels/pilot-key/`: what each unit really was, and the scores.
 - `data/labels/pilot-archive/`: the 32 set-aside first-pass labels.
+- `data/labels/run2/`, `data/labels/run2-key/`: the same for the second
+  pass, with a record of which batch was labelled under which conditions.
+- `data/labels/run2-archive/`: 17 labels from three batches that were
+  interrupted and then redone.
+- `data/directions.json`: the numbers behind the direction analysis.
