@@ -14,6 +14,12 @@ them works if the labeller can tell which is which:
   and its spread within each, and nothing else, so its strongest nodes are a
   random draw with the channel's type bias. No rule should describe it
   beyond node type; a labeller who writes one has invented a pattern;
+- **principal** and **principal_random_init**: a principal direction of a
+  layer, of a trained model or of the untrained one. The k-th is the
+  combination of standardised channels along which nodes vary most, after the
+  k - 1 before it. A layer's 256 channels amount to a dozen to a few dozen
+  independent directions, so these are candidates for what a layer is
+  actually doing, where a channel is one mix of them;
 - a **duplicate** of a channel, labelled by a second agent, either from the
   same half of the nodes or from the other half.
 
@@ -39,11 +45,13 @@ a label's prediction back on the unit's own scale for the replacement test.
 import argparse
 import json
 from dataclasses import asdict, dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
-KINDS = ("channel", "rotated", "random_init", "type_shuffled")
+KINDS = ("channel", "rotated", "random_init", "type_shuffled", "principal", "principal_random_init")
+UNTRAINED = ("random_init", "principal_random_init")  # kinds read from the untrained model's activations
 
 
 @dataclass(frozen=True)
@@ -52,7 +60,7 @@ class Unit:
     index: int  # row in the blind store's layer file
     kind: str  # one of KINDS
     model: str  # architecture name; for random_init, the architecture that was not trained
-    channel: int | None = None  # channel, random_init and type_shuffled: the source channel
+    channel: int | None = None  # channel, random_init and type_shuffled: the source channel; principal: its rank, 0 the largest
     seed: int | None = None  # rotated: the direction's seed; type_shuffled: the shuffle's
     flipped: bool = False  # the labeller sees the complementary half of the nodes
     duplicate_of: int | None = None  # index, in the same layer, of the unit this repeats
@@ -84,17 +92,44 @@ def rotated_direction(values: np.ndarray, seed: int) -> np.ndarray:
     hard to label because it is mostly noise would flatter the channels.
     A channel that never varies carries nothing and gets no weight.
     """
-    direction = np.random.default_rng(seed).standard_normal(len(values))
+    return blend(values, np.random.default_rng(seed).standard_normal(len(values)))
+
+
+def blend(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """A weighted sum of a layer's standardised channels, the weights scaled to unit length. float64 (nodes,)."""
+    weights = np.asarray(weights, dtype=np.float64).copy()
     # one channel at a time: a real layer is (256, 316952) float32, and a float64 copy of all of it is not needed
     mean = np.array([np.asarray(row, dtype=np.float64).mean() for row in values])
     std = np.array([np.asarray(row, dtype=np.float64).std() for row in values])
-    direction[std == 0] = 0.0
-    direction /= np.linalg.norm(direction)
+    weights[std == 0] = 0.0
+    weights /= np.linalg.norm(weights)
     z = np.zeros(values.shape[1])
-    for weight, centre, spread, row in zip(direction, mean, std, values):
+    for weight, centre, spread, row in zip(weights, mean, std, values):
         if weight:
             z += (weight / spread) * (np.asarray(row, dtype=np.float64) - centre)
     return z
+
+
+@lru_cache(maxsize=4)
+def principal_weights(layer_file: str) -> np.ndarray:
+    """A layer's principal directions as weights over its standardised channels: (channels, channels), row k the k-th largest.
+
+    They are the eigenvectors of the channels' correlation matrix over all
+    nodes. A channel that never varies takes no part. The sign of a direction
+    is arbitrary; it is fixed here so that its largest weight is positive, so
+    the same file always gives the same unit.
+    """
+    values = np.load(layer_file).astype(np.float32)
+    values -= values.mean(axis=1, keepdims=True)
+    std = values.std(axis=1, keepdims=True)
+    live = (std > 0).ravel()
+    values[live] /= std[live]
+    correlation = (values[live] @ values[live].T).astype(np.float64) / values.shape[1]
+    _, vectors = np.linalg.eigh(correlation)
+    weights = np.zeros((int(live.sum()), len(values)))
+    weights[:, live] = vectors[:, ::-1].T
+    flip = np.sign(weights[np.arange(len(weights)), np.abs(weights).argmax(axis=1)])
+    return weights * flip[:, None]
 
 
 def _spread(count: int, layers: int) -> list[int]:
@@ -115,8 +150,14 @@ def shuffled_within_type(values: np.ndarray, types: np.ndarray, seed: int) -> np
 def plan(
     models: dict[str, Path], random_init: dict[str, Path], per_stratum: int | None, rotated_per_model: int,
     random_init_per_model: int, duplicate_fraction: float, seed: int, batch_size: int = 8, type_shuffled_per_model: int = 0,
+    principal_per_layer: int = 0, principal_random_init_per_layer: int = 0,
 ) -> list[Unit]:
     """Choose the units, shuffle them into rows, and deal them into batches.
+
+    ``principal_per_layer`` takes the leading principal directions of every
+    layer of every trained model, and ``principal_random_init_per_layer`` of
+    every untrained one. They are not drawn at random, so asking for them
+    leaves every other choice a seed makes unchanged.
 
     ``per_stratum`` channels are drawn for each layer of each model (all of
     them when it is None). Duplicates are drawn from those channels, half
@@ -147,6 +188,10 @@ def plan(
         for layer in range(1, layers + 1):
             chosen += [Unit(layer, -1, "random_init", model, channel=int(c))
                        for c in sorted(rng.choice(channels, by_layer[layer], replace=False))]
+    for kind, sources, count in (("principal", models, principal_per_layer), ("principal_random_init", random_init, principal_random_init_per_layer)):
+        for model, directory in sources.items():
+            for layer in range(1, layer_count(directory)[0] + 1):
+                chosen += [Unit(layer, -1, kind, model, channel=k) for k in range(count)]
 
     real = [i for i, unit in enumerate(chosen) if unit.kind == "channel"]
     repeats = rng.choice(real, round(duplicate_fraction * len(real)), replace=False)
@@ -204,10 +249,12 @@ def _deal(units: list[Unit], batch_size: int, rng: np.random.Generator) -> list[
 
 def source_values(unit: Unit, models: dict[str, Path], random_init: dict[str, Path], types: np.ndarray | None = None) -> np.ndarray:
     """A unit's values at every node, on its own scale. float64 (nodes,). ``types`` is each node's primary type, for type_shuffled."""
-    directory = (random_init if unit.kind == "random_init" else models)[unit.model]
+    directory = (random_init if unit.kind in UNTRAINED else models)[unit.model]
     layer = np.load(directory / f"layer_{unit.layer}.npy", mmap_mode="r")
     if unit.kind == "rotated":
         return rotated_direction(layer, unit.seed)
+    if unit.kind in ("principal", "principal_random_init"):
+        return blend(layer, principal_weights(str(directory / f"layer_{unit.layer}.npy"))[unit.channel])
     values = np.asarray(layer[unit.channel], dtype=np.float64)
     if unit.kind == "type_shuffled":
         if types is None:
@@ -285,6 +332,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--type-shuffled-per-model", type=int, default=0,
                         help="real channels with their values shuffled among nodes of the same type; needs --inputs-dir")
     parser.add_argument("--inputs-dir", type=Path, default=None, help="the GAT inputs, for node types")
+    parser.add_argument("--principal-per-layer", type=int, default=0, help="leading principal directions of each layer of each trained model")
+    parser.add_argument("--principal-random-init-per-layer", type=int, default=0,
+                        help="the same for each untrained model given with --random-init")
     parser.add_argument("--duplicate-fraction", type=float, required=True)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--seed", type=int, required=True)
@@ -295,8 +345,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.out_dir.resolve() in args.key.resolve().parents:
         raise SystemExit("the key must not be inside the blind store: labellers read that directory")
     models, random_init = _named_paths(args.model, "--model"), _named_paths(args.random_init, "--random-init")
-    if args.random_init_per_model and not random_init:
-        raise SystemExit("--random-init-per-model needs --random-init activations")
+    if (args.random_init_per_model or args.principal_random_init_per_layer) and not random_init:
+        raise SystemExit("untrained units need --random-init activations")
     types = None
     if args.type_shuffled_per_model:
         if args.inputs_dir is None:
@@ -305,7 +355,8 @@ def main(argv: list[str] | None = None) -> None:
 
         types = load_node_table(args.inputs_dir).primary_type
     units = plan(models, random_init, args.per_stratum, args.rotated_per_model, args.random_init_per_model,
-                 args.duplicate_fraction, args.seed, args.batch_size, args.type_shuffled_per_model)
+                 args.duplicate_fraction, args.seed, args.batch_size, args.type_shuffled_per_model,
+                 args.principal_per_layer, args.principal_random_init_per_layer)
     units = materialise(units, models, random_init, args.out_dir, types)
     write_key(args.key, units, {
         "seed": args.seed, "models": {k: str(v) for k, v in models.items()},

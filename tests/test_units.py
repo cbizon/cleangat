@@ -3,7 +3,9 @@ import json
 import numpy as np
 import pytest
 
-from cleangat.units import load_flipped, load_key, main, materialise, plan, rotated_direction, shuffled_within_type, source_values
+from cleangat.units import (
+    blend, load_flipped, load_key, main, materialise, plan, principal_weights, rotated_direction, shuffled_within_type, source_values,
+)
 
 NODES, CHANNELS, LAYERS = 400, 12, 3
 
@@ -112,7 +114,8 @@ def test_cli_writes_store_and_key_apart(sources, tmp_path, capsys):
         main(common + [f"--out-dir={tmp_path / 'blind'}", f"--key={tmp_path / 'blind' / 'key.json'}"])
     main(common + [f"--out-dir={tmp_path / 'blind'}", f"--key={tmp_path / 'secret' / 'key.json'}"])
     summary = json.loads(capsys.readouterr().out)
-    assert summary == {"units": 42, "channel": 24, "rotated": 6, "random_init": 6, "type_shuffled": 0, "duplicates": 6, "batches": 6}
+    assert summary == {"units": 42, "channel": 24, "rotated": 6, "random_init": 6, "type_shuffled": 0, "principal": 0,
+                       "principal_random_init": 0, "duplicates": 6, "batches": 6}
     key = load_key(tmp_path / "secret" / "key.json")
     assert len(key) == 42 and all(unit.std > 0 for unit in key.values())
     assert not list((tmp_path / "blind").glob("*key*"))
@@ -148,3 +151,43 @@ def test_cli_needs_node_types_for_type_shuffled_units(sources, tmp_path):
         main([f"--model=plain={models['plain']}", "--per-stratum=2", "--rotated-per-model=0", "--random-init-per-model=0",
               "--type-shuffled-per-model=3", "--duplicate-fraction=0", "--seed=0",
               f"--out-dir={tmp_path / 'blind'}", f"--key={tmp_path / 'key.json'}"])
+
+
+def test_principal_directions_recover_what_a_layer_is_doing(tmp_path):
+    rng = np.random.default_rng(0)
+    sources = rng.standard_normal((2, 5000)) * np.array([[3.0], [1.0]])  # two things, the first much the larger
+    values = (rng.standard_normal((10, 2)) @ sources + 0.05 * rng.standard_normal((10, 5000))).astype(np.float32)
+    values[7] = 4.0  # a dead channel takes no part
+    path = tmp_path / "layer_1.npy"
+    np.save(path, values)
+    weights = principal_weights(str(path))
+    assert weights.shape == (9, 10) and np.allclose(weights[:, 7], 0.0)
+    assert np.allclose(weights @ weights.T, np.eye(9), atol=1e-6)  # orthogonal unit directions
+    first, second, third = (blend(values, weights[k]) for k in range(3))
+    # the two leading directions hold the two things between them, and are uncorrelated; the rest is noise
+    assert abs(np.corrcoef(first, second)[0, 1]) < 1e-6
+    assert first.var() > second.var() > 20 * third.var()
+    for source in sources:
+        fitted = np.linalg.lstsq(np.stack([first, second], axis=1), source, rcond=None)[0]
+        assert np.corrcoef(np.stack([first, second], axis=1) @ fitted, source)[0, 1] > 0.99
+    assert weights[0, np.abs(weights[0]).argmax()] > 0  # the sign convention
+
+
+def test_plan_adds_principal_directions_without_disturbing_a_seed(sources, tmp_path):
+    models, random_init = sources
+    before = plan(models, random_init, 4, 3, 3, 0.25, seed=0)
+    after = plan(models, random_init, 4, 3, 3, 0.25, seed=0, principal_per_layer=2, principal_random_init_per_layer=1)
+    drawn = lambda units: sorted((u.kind, u.model, u.layer, u.channel, u.seed) for u in units if u.duplicate_of is None and not u.kind.startswith("principal"))
+    assert drawn(before) == drawn(after)  # the same channels, blends and untrained channels as without them
+    trained = [u for u in after if u.kind == "principal"]
+    untrained = [u for u in after if u.kind == "principal_random_init"]
+    assert sorted((u.model, u.layer, u.channel) for u in trained) == [(m, k, c) for m in sorted(models) for k in (1, 2, 3) for c in (0, 1)]
+    assert len(untrained) == 2 * LAYERS and all(u.channel == 0 for u in untrained)
+    done = materialise(after, models, random_init, tmp_path / "blind")
+    unit = next(u for u in done if u.kind == "principal" and u.channel == 1)
+    row = np.load(tmp_path / "blind" / f"layer_{unit.layer}.npy")[unit.index]
+    layer_file = models[unit.model] / f"layer_{unit.layer}.npy"
+    expected = blend(np.load(layer_file), principal_weights(str(layer_file))[1])
+    assert np.allclose(row, (expected - expected.mean()) / expected.std(), atol=1e-4)
+    other = next(u for u in done if u.kind == "principal_random_init" and u.model == unit.model and u.layer == unit.layer)
+    assert not np.allclose(np.load(tmp_path / "blind" / f"layer_{other.layer}.npy")[other.index], row, atol=1e-2)  # read from the untrained model
