@@ -331,7 +331,26 @@ def embeddings_with(
     """Final embeddings when layer ``layer`` (1-based) outputs ``z_new`` instead of its own ``z``."""
     if not 1 <= layer <= states.num_layers:
         raise ValueError(f"layer must be in 1..{states.num_layers}, got {layer}")
-    h = model.update(states.h[layer - 1], z_new)
+    return embeddings_from(model, graph, states, layer, model.update(states.h[layer - 1], z_new), device, max_block_edges)
+
+
+@torch.no_grad()
+def embeddings_from(
+    model: GATLinkPredictor,
+    graph: MessageGraph,
+    states: States,
+    layer: int,
+    h: torch.Tensor,
+    device: torch.device,
+    max_block_edges: int = DEFAULT_MAX_BLOCK_EDGES,
+) -> torch.Tensor:
+    """Final embeddings when the hidden state after layer ``layer`` (1-based) is ``h``.
+
+    For interventions that are not a change to ``z``, such as applying the
+    layer's nonlinearity in another basis.
+    """
+    if not 1 <= layer <= states.num_layers:
+        raise ValueError(f"layer must be in 1..{states.num_layers}, got {layer}")
     if layer == states.num_layers:
         return h
     return full_forward(model, None, None, graph, device, max_block_edges=max_block_edges, start_layer=layer, h=h)

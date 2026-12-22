@@ -88,6 +88,18 @@ def test_job_arguments_parse(name, document):
         args = parser.parse_args(argv)
         assert args.checkpoint.name.startswith("checkpoint_epoch_")
         assert args.inputs_dir.is_absolute() and args.output_dir.is_absolute()
+    elif module == "cleangat.rotate":
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--inputs-dir", type=Path, required=True)
+        parser.add_argument("--checkpoint", type=Path, required=True)
+        parser.add_argument("--output", type=Path, required=True)
+        parser.add_argument("--draws", type=int)
+        parser.add_argument("--top", type=int)
+        parser.add_argument("--seed", type=int)
+        args = parser.parse_args(argv)
+        assert args.checkpoint.name.startswith("checkpoint_epoch_") and args.output.is_absolute()
+        assert args.checkpoint.parent.name == args.output.parent.name, f"{name} mixes runs"
+        assert args.output.stem == args.checkpoint.stem, f"{name}: the output is named for another checkpoint"
     else:
         pytest.fail(f"{name} runs {module}, which this test doesn't know how to check")
 
@@ -132,6 +144,20 @@ def test_the_ablation_turns_off_both_flags():
     document = dict(job_manifests())["train-job-ablation.yml"]
     _, argv = command_parts(document)
     assert "--no-residual" in argv and "--no-layernorm" in argv
+
+
+@pytest.mark.parametrize("first,second", [("train-job.yml", "train-job-seed1.yml"), ("train-job-ablation.yml", "train-job-seed1-ablation.yml")])
+def test_a_second_seed_differs_from_the_first_run_only_in_seed_and_output(first, second):
+    manifests = dict(job_manifests())
+
+    def settings(name):
+        parser = argparse.ArgumentParser()
+        train.add_arguments(parser)
+        return vars(parser.parse_args(command_parts(manifests[name])[1]))
+
+    a, b = settings(first), settings(second)
+    assert {k for k in a if a[k] != b[k]} == {"seed", "output_dir"}
+    assert b["seed"] == 1 and b["output_dir"].name == a["output_dir"].name + "_seed1"
 
 
 def test_the_staging_pod_requests_no_gpu():
