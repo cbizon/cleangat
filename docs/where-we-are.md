@@ -450,6 +450,56 @@ safeguards stopped them twice.
 Detail and a plot: [pilot/principal-directions-labelled.md](pilot/principal-directions-labelled.md).
 Every direction's label in words: [pilot/principal-labels.md](pilot/principal-labels.md).
 
+### 9.2d Are channels just a rotation of a few real directions? Nearly.
+
+Two label-free tests of that idea, over all nodes.
+
+**How explainability is spread over a basis.** For a fixed linear reference
+(node type, or type plus text), the variance-weighted average R² over a
+complete orthogonal basis is the same in every basis. So for such a
+reference, "do channels explain better than blends on average" has no
+content. A basis can only change how unevenly the R² is spread.
+
+- Principal directions spread it very unevenly (standard deviation 0.16 to
+  0.30 across a layer).
+- In the untrained models, channels spread it exactly as a random orthogonal
+  basis does. Their channels are a generic rotation.
+- In the trained models, channels are a little more uneven than any of 50
+  random bases, in every layer: typically 15 to 20% more, and 65% more in the
+  plain model's layer 1 against type and text. They are still far closer to a
+  random basis than to the principal directions.
+- A channel's R² is largely, not wholly, what its mix of principal
+  directions predicts (correlation 0.72 to 0.87 in trained layers, 0.50 in
+  the plain model's layer 1).
+
+So the rotation picture is right to a first approximation, and training adds
+a small amount of structure to the channel basis that an untrained model
+does not have.
+
+**Do layers share a subspace?** Predicting the 4 largest directions of one
+layer from another layer, median R²:
+
+| Comparison | Best single direction | The 4 largest together | 4 random blends | All 256 channels |
+|---|---|---|---|---|
+| A trained layer from the layer before | 0.36 to 0.46 | 0.68 to 0.86 | 0.14 to 0.29 | 0.91 to 0.99 |
+| A trained layer from the same layer untrained | 0.31 to 0.41 | 0.41 to 0.64 | 0.12 to 0.21 | 0.83 to 0.91 |
+| The plain model from the residual model | 0.30 to 0.33 | 0.50 to 0.60 | 0.14 to 0.17 | 0.92 to 0.94 |
+
+- Between adjacent layers the individual directions match poorly but the
+  subspace mostly carries over. That is why the labels seem to shift from
+  layer to layer while the kind of thing labelled stays the same: the axes
+  rotate inside a space that largely persists.
+- Nearly everything in a layer's largest directions is linearly present
+  somewhere in the layer before (0.91 to 0.99).
+- Most of what is in a trained layer's largest 4 directions is already
+  linearly present in the untrained layer (0.83 to 0.91), but not in its
+  largest 4 (0.41 to 0.64). Training mostly re-ranks what is there. For the
+  largest 16 the ceiling is about 0.75, so roughly a quarter of that is new.
+- The two trained models hold nearly the same things (0.92 to 0.94) and rank
+  them differently.
+
+Detail, per layer: [pilot/basis.md](pilot/basis.md).
+
 Every rule the labellers wrote, with its scores and whether it uses
 connectedness, named biology or both, is tabulated by kind of unit in
 [pilot/rule-kinds.md](pilot/rule-kinds.md).
