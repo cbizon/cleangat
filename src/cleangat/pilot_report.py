@@ -246,6 +246,49 @@ def figure_distributions(records: list[dict], out: Path) -> None:
     plt.close(fig)
 
 
+def principal_rows(records: list[dict]) -> list[dict]:
+    """One row per labelled principal direction: its rank in its layer (1 is the largest) and what its label reached."""
+    return [{"model": r["model"], "trained": r["kind"] == "principal", "rank": r["source_channel"] + 1, "type_only_r2": r["type_only_r2"],
+             "added_r2": r["added_r2"], "text_after_label": r["text_probe"]["added_to_label"]}
+            for r in records if r["kind"] in ("principal", "principal_random_init")]
+
+
+def figure_principal(records: list[dict], out: Path) -> None:
+    """Principal directions by rank: what the label adds to node type, and what the text still adds after the label."""
+    import matplotlib.pyplot as plt
+
+    rows = principal_rows(records)
+    series = [(True, "Trained model", "#7b4fd6"), (False, "Untrained model", COLOURS["random_init"])]
+    measures = [("added_r2", "What the label adds to node type (held-out R²)"),
+                ("text_after_label", "What the text embedding still adds after the label (R²)")]
+    fig, axes = plt.subplots(len(measures), 2, figsize=(11, 8), sharey="row", sharex=True)
+    for row, (measure, title) in enumerate(measures):
+        for column, model in enumerate(MODEL_NAMES):
+            ax = axes[row, column]
+            for trained, name, colour in series:
+                chosen = [r for r in rows if r["model"] == model and r["trained"] == trained]
+                ax.scatter([r["rank"] for r in chosen], [r[measure] for r in chosen], s=38, color=colour, alpha=0.8,
+                           edgecolor="white", linewidth=0.8, zorder=3, label=name)
+            if measure == "added_r2":
+                for kind in ("channel", "rotated"):
+                    values = [r["added_r2"] for r in records if r["kind"] == kind and r["model"] == model]
+                    if values:
+                        median = float(np.median(values))
+                        ax.axhline(median, color=COLOURS[kind], linewidth=1.2, linestyle="--", zorder=2)
+                        ax.annotate(f"{KIND_NAMES[kind].lower()}, median {median:.2f}", (16.4, median), fontsize=8, color=COLOURS[kind],
+                                    va="bottom" if kind == "channel" else "top", ha="right")
+            ax.set_title(f"{title}\n{MODEL_NAMES[model]}" if column == 0 else f"\n{MODEL_NAMES[model]}", fontsize=10, color=INK, loc="left")
+            ax.set_xticks(range(1, 17, 3))
+            if row == len(measures) - 1:
+                ax.set_xlabel("Rank of the principal direction in its layer (1 is the largest)", fontsize=9, color=MUTED)
+            _style(ax)
+    axes[0, 1].legend(frameon=False, fontsize=9, loc="upper right")
+    fig.suptitle("Each dot is one principal direction of one layer.", fontsize=11, color=MUTED, x=0.07, ha="left")
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    fig.savefig(out, dpi=150, facecolor="white")
+    plt.close(fig)
+
+
 def figure_duplicates(pairs: list[dict], out: Path) -> None:
     import matplotlib.pyplot as plt
 
@@ -550,10 +593,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--figures-dir", type=Path, default=Path("docs/pilot/figures"))
     parser.add_argument("--also", action="append", default=[], metavar="NAME=PASS_DIR,KEY_DIR,SCORES",
                         help="a further labelling pass to pool into the real-against-fake figure and the rule table; repeat per pass")
+    parser.add_argument("--principal", type=Path, metavar="SCORES",
+                        help="scores of a pass that labelled principal directions: writes principal-by-rank.png and nothing else")
     args = parser.parse_args(argv)
     import matplotlib
 
     matplotlib.use("Agg")  # files only; no window
+    if args.principal:
+        args.figures_dir.mkdir(parents=True, exist_ok=True)
+        figure_principal(json.loads(args.principal.read_text())["units"], args.figures_dir / "principal-by-rank.png")
+        print(f"wrote {args.figures_dir / 'principal-by-rank.png'}", flush=True)
+        return
 
     scores = {model: json.loads((args.key_dir / f"scores_{model}.json").read_text())["units"] for model in MODEL_NAMES}
     records = scores["plain"]  # everything but replacement is the same in both

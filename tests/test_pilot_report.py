@@ -150,3 +150,26 @@ def test_rules_page_counts_poles_by_what_they_use():
     assert "| biology only | – | 1 (50%, ×10) | – |" in page
     assert "| Counts and no biology | 1 of 2 (50%) | 0 of 1 (0%) | – |" in page
     assert "a / b" in page and "a | b" not in page  # a bar in the text would break the table
+
+
+def _principal_record(kind, model, rank, added):
+    return {"kind": kind, "model": model, "source_channel": rank, "type_only_r2": 0.2, "added_r2": added,
+            "text_probe": {"added_to_label": 0.1}}
+
+
+def test_principal_rows_keep_only_directions_and_count_rank_from_one():
+    records = [_principal_record("principal", "plain", 0, 0.3), _principal_record("principal_random_init", "plain", 3, 0.2),
+               _principal_record("channel", "plain", 7, 0.1)]
+    rows = pilot_report.principal_rows(records)
+    assert [(r["trained"], r["rank"], r["added_r2"]) for r in rows] == [(True, 1, 0.3), (False, 4, 0.2)]
+    assert rows[0]["text_after_label"] == 0.1
+
+
+def test_principal_figure_is_written_from_the_command_line(tmp_path):
+    records = [_principal_record(kind, model, rank, 0.05 * rank)
+               for model in ("plain", "residual_layernorm") for kind in ("principal", "principal_random_init", "channel", "rotated")
+               for rank in range(4)]
+    scores = tmp_path / "scores.json"
+    scores.write_text(json.dumps({"units": records}))
+    pilot_report.main(["--principal", str(scores), "--figures-dir", str(tmp_path / "figures")])
+    assert (tmp_path / "figures" / "principal-by-rank.png").stat().st_size > 10_000

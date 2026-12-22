@@ -427,6 +427,27 @@ not a privileged way to look at a layer in either model.
 
 Detail, per layer and model: [pilot/directions.md](pilot/directions.md).
 
+### 9.2c Do principal directions label better than channels? No, but rank sorts them.
+
+A third pass ("run3") labelled 168 blind units on Opus 5.6: 96 principal
+directions of the trained models (the 16 largest per layer), 24 of the
+untrained models (the 4 largest per layer), 24 channels and 24 random
+blends. 164 were labelled; four were stopped by the model's safeguards.
+
+- Taken together, principal directions label no better than channels: the
+  label adds a median 0.14 R² to node type for directions and 0.20 / 0.12
+  for channels (plain / residual model). Precision is the same.
+- Rank matters a great deal. For the 4 largest directions of a layer the
+  label adds a median 0.30 / 0.26; for ranks 9 to 16 it adds 0.08 / 0.10.
+  The largest directions are node type and the big redundant families.
+- The small directions are not noise: the text embedding explains a further
+  0.39 / 0.34 of them after the label.
+- The largest directions of an untrained model label as well as those of
+  the trained model, rank for rank. They come from the inputs and the
+  graph, not from training.
+
+Detail and a plot: [pilot/principal-directions-labelled.md](pilot/principal-directions-labelled.md).
+
 Every rule the labellers wrote, with its scores and whether it uses
 connectedness, named biology or both, is tabulated by kind of unit in
 [pilot/rule-kinds.md](pilot/rule-kinds.md).
@@ -502,10 +523,12 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
 1. **Whether to label all 1,536 channels at all.** The case for it was that
    channels are the unit of meaning. That case is now weak. The pilot and the
    second pass together ran into your usage limit three times for 290 units.
-2. **Whether to study directions in place of channels.** A layer's leading
-   principal directions look more coherent than its channels, and there are
-   far fewer of them: roughly 150 across both models against 1,536 channels.
-   Labelling those would be a new, smaller pass.
+2. **What to do now that directions have been labelled (9.2c).** Switching
+   from channels to principal directions did not make units more
+   explainable. The largest few per layer are coarse and are there before
+   training; the rest follow the text. The open question is what training
+   adds, which means comparing trained with untrained directions directly,
+   not labelling more units.
 3. **What the comparison between the two models should be.** The clearest
    difference found so far needs no labels: after training, the plain model's
    last layer has 12 independent directions and the residual model's has 35.
@@ -584,6 +607,7 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
   calculation and a plot. Also [worked examples](pilot/examples.md),
   [what an untrained channel is](pilot/untrained-channels.md),
   [what a layer's channels amount to](pilot/directions.md),
+  [labelling principal directions](pilot/principal-directions-labelled.md),
   [every rule and what it uses](pilot/rule-kinds.md) and
   [how the blinding held](pilot/blinding.md).
 - [replacement-first-look.md](replacement-first-look.md): how the replacement
