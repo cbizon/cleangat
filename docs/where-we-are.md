@@ -432,10 +432,11 @@ Detail, per layer and model: [pilot/directions.md](pilot/directions.md).
 A third pass ("run3") labelled 168 blind units on Opus 5.6: 96 principal
 directions of the trained models (the 16 largest per layer), 24 of the
 untrained models (the 4 largest per layer), 24 channels and 24 random
-blends. 164 were labelled; four were stopped by the model's safeguards.
+blends. All 168 were labelled, four of them on Opus 5.0 after Opus 5.6's
+safeguards stopped them twice.
 
 - Taken together, principal directions label no better than channels: the
-  label adds a median 0.14 R² to node type for directions and 0.20 / 0.12
+  label adds a median 0.14 R² to node type for directions and 0.20 / 0.16
   for channels (plain / residual model). Precision is the same.
 - Rank matters a great deal. For the 4 largest directions of a layer the
   label adds a median 0.30 / 0.26; for ranks 9 to 16 it adds 0.08 / 0.10.
