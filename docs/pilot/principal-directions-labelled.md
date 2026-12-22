@@ -3,6 +3,9 @@
 Back to [where we are](../where-we-are.md). The label-free look at the same
 directions is in [directions](directions.md).
 
+Every direction's label, by model, layer and rank:
+[the labels of the principal directions](principal-labels.md).
+
 ## The question
 
 The label-free analysis said a layer has far fewer independent directions
@@ -148,4 +151,4 @@ Ranks 1 to 4 only, median:
 
 - Scores: `data/labels/run3-key/scores_fit.json`
 - Labelling conditions: `data/labels/run3-key/labellers.json`
-- Figure: `uv run python -m cleangat.pilot_report --principal data/labels/run3-key/scores_fit.json`
+- Figure and labels page: `uv run python -m cleangat.pilot_report --principal data/labels/run3-key/scores_fit.json --principal-labels data/labels/run3/labels`

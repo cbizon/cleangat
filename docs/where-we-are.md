@@ -448,6 +448,7 @@ safeguards stopped them twice.
   graph, not from training.
 
 Detail and a plot: [pilot/principal-directions-labelled.md](pilot/principal-directions-labelled.md).
+Every direction's label in words: [pilot/principal-labels.md](pilot/principal-labels.md).
 
 Every rule the labellers wrote, with its scores and whether it uses
 connectedness, named biology or both, is tabulated by kind of unit in

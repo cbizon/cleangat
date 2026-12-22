@@ -173,3 +173,23 @@ def test_principal_figure_is_written_from_the_command_line(tmp_path):
     scores.write_text(json.dumps({"units": records}))
     pilot_report.main(["--principal", str(scores), "--figures-dir", str(tmp_path / "figures")])
     assert (tmp_path / "figures" / "principal-by-rank.png").stat().st_size > 10_000
+
+
+def test_principal_page_lists_each_direction_by_model_layer_and_rank():
+    def record(kind, layer, row, rank, judged):
+        return {"kind": kind, "model": "plain", "layer": layer, "channel": row, "source_channel": rank, "verdict": "feature",
+                "type_only_r2": 0.4, "added_r2": 0.25, "text_probe": {"added_to_label": 0.1},
+                "precision": {"positive": {"precision_at_top": 0.5, "judged_on": judged}}}
+
+    records = [record("principal", 1, 7, 1, 10), record("principal", 1, 3, 0, 0), record("principal_random_init", 1, 5, 0, 10),
+               record("channel", 1, 9, 4, 10)]
+    labels = {(1, row): {"summary": f"summary of row {row} | with a bar", "pole_verdicts": {"positive": "block"},
+                         "positive": {"text": f"high end\nof row {row}"}, "negative": None} for row in (3, 5, 7, 9)}
+    page = pilot_report.principal_markdown(labels, records)
+    assert "## Plain model, trained, layer 1" in page and "## Plain model, untrained, layer 1" in page
+    assert "residual" not in page.split("## ", 1)[1]  # a model with no directions gets no section
+    assert page.index("summary of row 3") < page.index("summary of row 7")  # rank order, not row order
+    assert "row 9" not in page  # a channel is not a direction
+    assert "| 2 | summary of row 7 \\| with a bar | feature | 0.40 | +0.25 | +0.10 | 50% / – |" in page
+    assert "| 1 | summary of row 3 \\| with a bar | feature | 0.40 | +0.25 | +0.10 | – / – |" in page  # not judged is a dash
+    assert "  - High end (block): high end of row 7" in page and "  - Low end: no rule" in page
