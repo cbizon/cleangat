@@ -247,7 +247,7 @@ Predicates, 0 or 1 per node:
 | `{"descendant_of": "GO:0008150"}` | at or below that node by subclass_of |
 | `{"within": {"of": "GO:0005929", "hops": 2}}` | at most that many edges (1 to 3) from the named node, through any edge type in either direction. **One per pole.** For a theme that runs across types around one term: genes, processes and phenotypes about cilia. Find the id with `label-tool lookup`. A hub as the anchor reaches most of the graph in two hops and says nothing |
 | `{"name": "regex"}` | case-insensitive search in the node's name |
-| `{"ge": [EXPR, 3]}`, also `gt`, `le`, `lt`, `eq` | comparisons |
+| `{"ge": [EXPR, 3]}`, also `gt`, `le`, `lt`, `eq` | comparisons. The threshold is a plain number. To compare two expressions, subtract and compare with 0: `{"gt": [{"add": [A, {"mul": [-1, B]}]}, 0]}` |
 | `{"and": [...]}`, `{"or": [...]}`, `{"not": PRED}` | logic |
 
 In `count`, `dir` is from the node's point of view: `out` when the node is
@@ -264,6 +264,20 @@ costs one plus the atoms of its `neighbour` predicate. The wrappers (`log1p`,
 everything inside them counts, so an `or` of five `descendant_of` roots is
 five atoms. Numbers are free. Unknown names are errors, not empty
 matches.
+
+Three points labellers have asked about:
+
+- A `count` whose `neighbour` is a plain name (`"Gene"`, a list of types, or
+  `"*"`) costs one atom. A `neighbour` written as a predicate costs one more
+  for each atom in it.
+- A `neighbour` predicate can hold any predicate, including a `name` on the
+  neighbour (`{"name": "^MMP[0-9]+$"}` for a gene family, one atom) or
+  another `count` (compounds whose target has a given annotation).
+  `label-tool suggest` never proposes these. When a pole is a set of
+  drug-like compounds, try their shared target genes by name.
+- `name` is a case-insensitive search anywhere in the name, so a short code
+  matches inside ordinary words (`HETE` matches "heteromeric", `Man` matches
+  "ergotaman"). Anchor it with `^`, `$` or `\b`.
 
 `depth` is −1 for anything outside the subclass hierarchy, including some
 ontology terms (several GO molecular-activity terms), so do not use it as an

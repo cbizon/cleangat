@@ -208,3 +208,13 @@ def test_log1p_rejects_depth_outside_the_hierarchy(facts):
         evaluate({"mul": [{"type": "Gene"}, {"log1p": {"depth": {}}}]}, facts)
     capped = evaluate({"log1p": {"max": [{"depth": {}}, 0]}}, facts)
     assert np.isfinite(capped).all() and (capped >= 0).all()
+
+
+def test_comparison_rejects_an_expression_threshold(facts):
+    # Used to crash with a raw TypeError, which also printed source lines to a blind labeller.
+    with pytest.raises(RuleError, match="threshold must be a plain number"):
+        evaluate({"ge": [{"degree": {}}, {"count": {"dir": "out", "edge": "*", "neighbour": "*"}}]}, facts)
+    with pytest.raises(RuleError, match="takes \\[EXPR, NUMBER\\]"):
+        evaluate({"ge": [{"degree": {}}]}, facts)
+    difference = {"add": [{"degree": {}}, {"mul": [-1, {"count": {"dir": "out", "edge": "*", "neighbour": "*"}}]}]}
+    assert set(np.unique(evaluate({"ge": [difference, 0]}, facts))) <= {0.0, 1.0}

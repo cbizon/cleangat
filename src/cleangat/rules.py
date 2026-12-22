@@ -238,6 +238,10 @@ def evaluate(expr, facts: GraphFacts) -> np.ndarray:
         pattern = re.compile(arg, re.IGNORECASE)
         return np.fromiter((pattern.search(name) is not None for name in nodes.names), dtype=bool, count=n).astype(np.float64)
     if op in COMPARISONS:
+        if not isinstance(arg, list) or len(arg) != 2 or not _is_number(arg[1]):
+            raise RuleError(f"{op} takes [EXPR, NUMBER]; the threshold must be a plain number, got {arg!r}. "
+                            "To compare two expressions, subtract one from the other and compare with 0: "
+                            '{"gt": [{"add": [A, {"mul": [-1, B]}]}, 0]}')
         inner, threshold = arg
         return COMPARISONS[op](evaluate(inner, facts), float(threshold)).astype(np.float64)
     if op == "and":
