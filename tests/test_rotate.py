@@ -74,6 +74,27 @@ def test_layer_rotations_leave_the_model_alone_at_identity_and_move_it_otherwise
     assert summary["random"]["share_of_ablation"] == pytest.approx(sum(r["kl"] for r in runs["random"]) / 2 / runs["mean"]["kl"])
 
 
+def test_without_subspace_flattens_only_the_chosen_directions():
+    torch.manual_seed(0)
+    z = torch.randn(200, 5, dtype=torch.float64) + 2.0
+    axes = rotate.principal_axes(z)
+    flattened = rotate.without_subspace(z, axes[:2])
+    assert torch.allclose(flattened.mean(0), z.mean(0))
+    assert torch.allclose(((flattened - z.mean(0)) @ axes[:2].T), torch.zeros(200, 2, dtype=torch.float64), atol=1e-10)
+    assert torch.allclose((flattened - z.mean(0)) @ axes[2:].T, (z - z.mean(0)) @ axes[2:].T)
+    assert torch.allclose(rotate.without_subspace(z, axes), z.mean(0).expand_as(z))  # every direction removed is the mean ablation
+
+
+@pytest.mark.parametrize("residual,layernorm", [(True, True), (False, False)])
+def test_layer_removals_split_the_mean_ablation(residual, layernorm):
+    harness = _harness(residual=residual, layernorm=layernorm)
+    removals = rotate.layer_removals(harness, 2, top=3)
+    assert set(removals) == {"remove_top", "remove_rest", "remove_all"}
+    ablation = rotate.layer_rotations(harness, 2, _generator(), draws=1, top=3)["mean"]
+    assert removals["remove_all"]["kl"] == pytest.approx(ablation["kl"], rel=1e-6)
+    assert all(r["kl"] > 0 and "per_relation_mrr" in r and "per_relation_loss" in r for r in removals.values())
+
+
 def test_main_writes_every_layer(inputs_dir, checkpoint, tmp_path):
     out = tmp_path / "rotation" / "rotation.json"
     rotate.main(["--inputs-dir", str(inputs_dir), "--checkpoint", str(checkpoint), "--output", str(out), "--draws", "1", "--top", "3",
@@ -83,3 +104,4 @@ def test_main_writes_every_layer(inputs_dir, checkpoint, tmp_path):
     first = result["layers"]["1"]
     assert first["identity"]["kl"] == pytest.approx(0.0, abs=1e-6) and first["mean"]["kl"] > 0
     assert set(result["summary"]["1"]) == {"random", "principal", "within_top", "within_rest"}
+    assert set(result["removals"]) == set(result["layers"]) and "per_relation_mrr" in result["reference"]

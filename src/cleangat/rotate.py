@@ -25,6 +25,11 @@ Rotations compared, per layer:
     carry almost nothing, this should do almost nothing;
   - ``mean``: not a rotation. Every unit of the layer replaced by its mean,
     which destroys the layer. It is the scale the rotations are read against.
+
+A rotation that costs nothing shows the basis inside a subspace does not
+matter, not that the subspace is unused. So each layer is also run with a
+subspace removed (``layer_removals``): the largest directions flattened to
+their mean, then all the others, with the loss per relation.
 """
 
 import argparse
@@ -113,6 +118,28 @@ def layer_rotations(harness: Harness, layer: int, generator: torch.Generator, dr
     return out
 
 
+def without_subspace(z: torch.Tensor, axes: torch.Tensor) -> torch.Tensor:
+    """``z`` with its variation along ``axes`` (rows, orthonormal) removed: every node gets the mean there, and is unchanged elsewhere."""
+    centred = z - z.mean(dim=0, keepdim=True)
+    return z - (centred @ axes.T) @ axes
+
+
+@torch.no_grad()
+def layer_removals(harness: Harness, layer: int, top: int = TOP) -> dict:
+    """What the model loses, overall and per relation, without a layer's largest directions and without all the others.
+
+    Rotating a subspace asks whether its basis matters. This asks whether its
+    content does. ``remove_all`` is the layer's mean ablation, for scale.
+    """
+    z = harness.states.z[layer]
+    axes = principal_axes(z)
+    out = {}
+    for name, chosen in (("remove_top", axes[:top]), ("remove_rest", axes[top:]), ("remove_all", axes)):
+        result = harness.run(layer, without_subspace(z, chosen))
+        out[name] = {**compare(harness.reference, result), **result.summary()}
+    return out
+
+
 def summarise(layer: dict) -> dict:
     """Per kind: mean KL from the trained model, the same as a share of the mean ablation's, and the mean change in MRR."""
     scale = layer["mean"]["kl"]
@@ -151,11 +178,12 @@ def main(argv: list[str] | None = None) -> None:
     print(f"reference loss {info['reference']['loss']:.4f} mrr {info['reference']['mrr']:.4f} ({time.time() - started:.0f}s)", flush=True)
     generator = torch.Generator().manual_seed(args.seed)
     result = {"checkpoint": str(args.checkpoint), "seed": args.seed, "draws": args.draws, "top": args.top,
-              "reference": {"loss": info["reference"]["loss"], "mrr": info["reference"]["mrr"]}, "layers": {}, "summary": {}}
+              "reference": info["reference"], "layers": {}, "summary": {}, "removals": {}}
     for layer in range(1, harness.states.num_layers + 1):
         runs = layer_rotations(harness, layer, generator, args.draws, args.top)
         result["layers"][str(layer)] = runs
         result["summary"][str(layer)] = summarise(runs)
+        result["removals"][str(layer)] = layer_removals(harness, layer, args.top)
         print(f"layer {layer}: ablation KL {runs['mean']['kl']:.4f}; " + ", ".join(
             f"{kind} {s['share_of_ablation']:.1%}" for kind, s in result["summary"][str(layer)].items()) + f" ({time.time() - started:.0f}s)", flush=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -160,6 +160,21 @@ def test_a_second_seed_differs_from_the_first_run_only_in_seed_and_output(first,
     assert b["seed"] == 1 and b["output_dir"].name == a["output_dir"].name + "_seed1"
 
 
+@pytest.mark.parametrize("first,second", [("train-job.yml", "train-job-random-text.yml"),
+                                          ("train-job-ablation.yml", "train-job-random-text-ablation.yml")])
+def test_a_random_text_run_differs_from_the_first_run_only_in_inputs_and_output(first, second):
+    manifests = dict(job_manifests())
+
+    def settings(name):
+        parser = argparse.ArgumentParser()
+        train.add_arguments(parser)
+        return vars(parser.parse_args(command_parts(manifests[name])[1]))
+
+    a, b = settings(first), settings(second)
+    assert {k for k in a if a[k] != b[k]} == {"inputs_dir", "output_dir"}
+    assert b["inputs_dir"].name == "inputs_random_text" and b["output_dir"].name == a["output_dir"].name + "_random_text"
+
+
 def test_the_staging_pod_requests_no_gpu():
     document = yaml.safe_load((MANIFEST_DIR / "staging-pod.yml").read_text())
     container = document["spec"]["containers"][0]
