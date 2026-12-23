@@ -472,9 +472,10 @@ content. A basis can only change how unevenly the R² is spread.
   directions predicts (correlation 0.72 to 0.87 in trained layers, 0.50 in
   the plain model's layer 1).
 
-So the rotation picture is right to a first approximation, and training adds
-a small amount of structure to the channel basis that an untrained model
-does not have.
+So for what channels represent, the rotation picture is right to a first
+approximation, and training adds a small amount of structure to the channel
+basis that an untrained model does not have. Whether the model uses that
+basis is a separate question, and the answer is yes (9.2e).
 
 **Do layers share a subspace?** Predicting the 4 largest directions of one
 layer from another layer, median R²:
@@ -499,6 +500,37 @@ layer from another layer, median R²:
   them differently.
 
 Detail, per layer: [pilot/basis.md](pilot/basis.md).
+
+### 9.2e Does the loss care which way the channels point? Yes.
+
+9.2d is about what channels represent. This asks whether the model uses the
+basis it is in. After a layer's units are computed, only the ELU acts per
+channel; everything downstream is linear and would absorb a rotation. So the
+test applies the ELU in a rotated basis and rotates back, leaving the model
+otherwise unchanged.
+
+Residual + LayerNorm model so far; the plain model is queued.
+
+| Rotation | Change in MRR, layers 1 / 2 / 3 |
+|---|---|
+| Random | −0.032 / −0.019 / −0.010 |
+| Onto the layer's principal directions | −0.052 / −0.037 / −0.022 |
+| Within the 16 largest directions only | −0.016 / −0.006 / −0.006 |
+| Within the other 240 only | −0.031 / −0.028 / −0.009 |
+| Destroy the layer, for scale | −0.200 / −0.097 / −0.083 |
+
+- The basis matters: a random rotation costs 12 to 20% of what destroying
+  the layer costs.
+- The principal directions are the worst basis tried.
+- The sensitivity is in the small directions. Rotating among the 16 largest,
+  which hold about 60% of the variance, does little.
+
+This revises 9.2d. Channels are close to an arbitrary rotation only in the
+large directions, which carry the inherited content that type and text
+describe. The channel-specific work is in the small directions, which labels
+and references barely reach.
+
+Detail and caveats: [pilot/rotation.md](pilot/rotation.md).
 
 Every rule the labellers wrote, with its scores and whether it uses
 connectedness, named biology or both, is tabulated by kind of unit in
@@ -559,11 +591,16 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
 
 **What now looks settled:**
 
-- Individual channels are not a privileged thing to interpret in these
+- Individual channels are not a privileged thing to describe in these
   models. Three independent lines agree: random blends are explained as well
   as channels (9.2); channels look like random blends in selectivity and in
   what their strongest nodes share (9.2b); and a layer has far fewer
   independent directions than channels (9.2b).
+- That is not the same as the channel basis being unused. Applying a layer's
+  nonlinearity in a rotated basis costs 12 to 20% of the layer's worth, and
+  the cost comes from the small directions (9.2e). What we can describe sits
+  in the large directions; what the model does channel by channel sits in
+  the small ones.
 - Much of what can be explained is there before training (9.2, and
   [pilot/untrained-channels.md](pilot/untrained-channels.md)).
 - The labelling method itself is sound as an instrument: it finds nothing
@@ -659,6 +696,8 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
   calculation and a plot. Also [worked examples](pilot/examples.md),
   [what an untrained channel is](pilot/untrained-channels.md),
   [what a layer's channels amount to](pilot/directions.md),
+  [whether channels are a rotation of a few directions](pilot/basis.md),
+  [whether the loss cares which way channels point](pilot/rotation.md),
   [labelling principal directions](pilot/principal-directions-labelled.md),
   [every rule and what it uses](pilot/rule-kinds.md) and
   [how the blinding held](pilot/blinding.md).
