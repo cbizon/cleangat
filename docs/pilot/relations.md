@@ -176,26 +176,41 @@ without running the GAT. Two ways of cutting the layer into pieces that add up t
 
 ## 3. One unit at a time: is the channel basis cleaner than a random one?
 
-Each of the last layer's 256 units is removed on its own, in three bases, and the loss per relation recorded.
+Each of the last layer's 256 units is removed on its own, in three bases, and the change in loss recorded for each
+group of validation edges. Edges are grouped by two outside labels:
+
+- **Relation**: the 28 relations above.
+- **Relation and endpoint types**: each relation split by the node type at each end, so `related_to` between a small
+  molecule and a gene is a different group from `related_to` between two genes. 39 groups have
+  at least 300 edges.
 
 - **Units by variance**: how many equally large units the layer's variation is worth in this basis, of 256. A basis
   with uneven units concentrates everything on the large ones, so this is the yardstick for the next column.
-- **Units per relation**: how many equally important units a relation's sensitivity is worth, of 256. Median over relations.
-- **Relations per unit**: how many equally important relations a unit's effect is worth, after giving every relation
-  the same total. Of 28. Median over units.
-- **Largest unit's share**: the share of a relation's total sensitivity in its single most important unit. Median.
-- **Clear cells**: the share of (unit, relation) pairs whose change in loss is more than 3 standard errors from zero.
-- **Median unit**: the change in overall loss from removing one unit.
+- **Units per group**: how many equally important units a group's sensitivity is worth, of 256. Median over groups.
+- **Groups per unit**: how many equally important groups a unit's effect is worth, after giving every group the same
+  total. Median over units.
+- **Largest unit's share**: the share of a group's total sensitivity in its single most important unit. Median.
+- **Clear cells**: the share of (unit, group) pairs whose change in loss is more than 3 standard errors from zero.
 
-| Model | Basis | Units by variance | Units per relation | Relations per unit | Largest unit's share | Clear cells | Median unit |
-|---|---|---|---|---|---|---|---|
-| Plain | Channels | 176 | 104 | 15.3 | 3.5% | 28% | +0.00037 |
-| Plain | Principal directions | 9 | 17 | 14.9 | 19.2% | 19% | +0.00002 |
-| Plain | Random basis, draw 1 | 213 | 131 | 16.9 | 2.4% | 28% | +0.00034 |
-| Plain | Random basis, draw 2 | 214 | 140 | 16.9 | 2.3% | 27% | +0.00042 |
-| Plain | Random basis, draw 3 | 218 | 134 | 16.6 | 2.5% | 26% | +0.00036 |
-| Residual | Channels | 115 | 119 | 16.5 | 3.3% | 14% | +0.00009 |
-| Residual | Principal directions | 23 | 34 | 16.5 | 10.3% | 10% | +0.00002 |
-| Residual | Random basis, draw 1 | 238 | 144 | 17.1 | 2.3% | 14% | +0.00010 |
-| Residual | Random basis, draw 2 | 238 | 142 | 17.2 | 1.9% | 13% | +0.00007 |
-| Residual | Random basis, draw 3 | 236 | 141 | 17.3 | 2.2% | 13% | +0.00009 |
+| Model | Basis | Edges grouped by | Groups | Units by variance | Units per group | Groups per unit | Largest unit's share | Clear cells |
+|---|---|---|---|---|---|---|---|---|
+| Plain | Channels | Relation | 28 | 176 | 104 | 15.3 | 3.5% | 28% |
+| Plain | Channels | Relation and endpoint types | 39 | 176 | 108 | 21.3 | 3.2% | 27% |
+| Plain | Principal directions | Relation | 28 | 9 | 17 | 14.9 | 19.2% | 19% |
+| Plain | Principal directions | Relation and endpoint types | 39 | 9 | 20 | 20.4 | 16.1% | 18% |
+| Plain | Random basis, draw 1 | Relation | 28 | 213 | 131 | 16.9 | 2.4% | 28% |
+| Plain | Random basis, draw 1 | Relation and endpoint types | 39 | 213 | 133 | 23.1 | 2.4% | 26% |
+| Plain | Random basis, draw 2 | Relation | 28 | 214 | 140 | 16.9 | 2.3% | 27% |
+| Plain | Random basis, draw 2 | Relation and endpoint types | 39 | 214 | 137 | 23.0 | 2.2% | 25% |
+| Plain | Random basis, draw 3 | Relation | 28 | 218 | 134 | 16.6 | 2.5% | 26% |
+| Plain | Random basis, draw 3 | Relation and endpoint types | 39 | 218 | 134 | 23.0 | 2.3% | 25% |
+| Residual | Channels | Relation | 28 | 115 | 119 | 16.5 | 3.3% | 14% |
+| Residual | Channels | Relation and endpoint types | 39 | 115 | 118 | 22.2 | 3.0% | 12% |
+| Residual | Principal directions | Relation | 28 | 23 | 34 | 16.5 | 10.3% | 10% |
+| Residual | Principal directions | Relation and endpoint types | 39 | 23 | 32 | 22.5 | 10.7% | 8% |
+| Residual | Random basis, draw 1 | Relation | 28 | 238 | 144 | 17.1 | 2.3% | 14% |
+| Residual | Random basis, draw 1 | Relation and endpoint types | 39 | 238 | 142 | 23.4 | 2.1% | 12% |
+| Residual | Random basis, draw 2 | Relation | 28 | 238 | 142 | 17.2 | 1.9% | 13% |
+| Residual | Random basis, draw 2 | Relation and endpoint types | 39 | 238 | 140 | 23.6 | 2.1% | 12% |
+| Residual | Random basis, draw 3 | Relation | 28 | 236 | 141 | 17.3 | 2.2% | 13% |
+| Residual | Random basis, draw 3 | Relation and endpoint types | 39 | 236 | 141 | 23.7 | 2.3% | 11% |

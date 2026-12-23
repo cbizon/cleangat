@@ -42,6 +42,9 @@ What was run:
   parts from test 2.
 - **One unit at a time, in three bases.** Each of layer 3's 256 units removed
   alone: channels, principal directions, and three random orthogonal bases.
+  Edges are grouped by relation (28 groups), and more finely by relation
+  together with the node type at each end (39 groups with at least 300
+  edges).
 
 ### What it shows
 
@@ -84,18 +87,18 @@ relations lose more than 0.1 of loss when layer 3 is destroyed, and no band
 costs more than 0.022 of MRR. The relation structure of that model is set in
 layer 1, which needs the GAT to test.
 
-**The channel basis is not clean with respect to relations.** Layer 3, one
-unit removed at a time. "Units" columns are out of 256, "relations per unit"
-out of 28. Random basis is the mean of three draws.
+**The channel basis is not clean with respect to relations, by either
+grouping.** Layer 3, one unit removed at a time. "Units" columns are out of
+256. Random basis is the mean of three draws.
 
-| Model | Basis | Units by variance | Units per relation | Relations per unit | Largest unit's share of a relation |
-|---|---|---|---|---|---|
-| Plain | Channels | 176 | 104 | 15.3 | 3.5% |
-| Plain | Random basis | 215 | 135 | 16.8 | 2.4% |
-| Plain | Principal directions | 9 | 17 | 14.9 | 19.2% |
-| Residual | Channels | 115 | 119 | 16.5 | 3.3% |
-| Residual | Random basis | 237 | 142 | 17.2 | 2.1% |
-| Residual | Principal directions | 23 | 34 | 16.5 | 10.3% |
+| Model | Basis | Units by variance | Units per relation | Relations per unit, of 28 | Units per finer group | Finer groups per unit, of 39 |
+|---|---|---|---|---|---|---|
+| Plain | Channels | 176 | 104 | 15.3 | 108 | 21.3 |
+| Plain | Random basis | 215 | 135 | 16.8 | 135 | 23.0 |
+| Plain | Principal directions | 9 | 17 | 14.9 | 20 | 20.4 |
+| Residual | Channels | 115 | 119 | 16.5 | 118 | 22.2 |
+| Residual | Random basis | 237 | 142 | 17.2 | 141 | 23.6 |
+| Residual | Principal directions | 23 | 34 | 16.5 | 32 | 22.5 |
 
 - A relation's sensitivity is spread over about 100 to 120 channels. A
   channel matters to about 16 of 28 relations.
@@ -107,6 +110,10 @@ out of 28. Random basis is the mean of three draws.
 - "Relations per unit" barely moves between bases: 15 to 17 of 28 in all of
   them, the principal directions included. No basis tried gives units that
   serve a few relations each.
+- **The finer label gives the same answer.** Splitting each relation by the
+  node types at its ends, a group still rests on 108 to 118 channels, and a
+  channel matters to 21 to 22 of 39 groups against 23 to 24 for a random
+  direction. Units do not sort by endpoint type any more than by relation.
 - Principal directions concentrate a relation onto a few units because a few
   of them hold nearly all the variance, not because each serves its own
   relations.
@@ -119,10 +126,10 @@ out of 28. Random basis is the mean of three draws.
 - **Whether the pattern repeats across seeds.** The second-seed checkpoints
   are not on the laptop. The band result should repeat, since the layer
   statistics do; it has not been checked.
-- **Anything finer than relation type.** Twenty-eight relations is a coarse
-  outside label, and several are near-duplicates of each other by endpoint
-  type. A unit could be clean with respect to something finer, such as
-  relation and endpoint type together, and this test would not see it.
+- **Labels of another kind.** Relation and endpoint type were tried. A unit
+  could still be clean with respect to something that cuts across them, such
+  as whether an edge has a near-twin in training, which the training session
+  found is what a relation's score follows.
 - Single-unit effects are small: for channels and random bases, 13 to 28% of
   (unit, relation) cells are more than 3 standard errors from zero. The comparison between bases is fair
   because all are measured the same way, but the absolute numbers are partly
@@ -241,7 +248,7 @@ at the decoder:
 |---|---|---|
 | A channel is the thing to describe | Labels against random blends and untrained channels | No |
 | The basis the model uses is the unit | Rotation, second seed | Used, but different in every run |
-| A unit serves few relations | One unit at a time, three bases | No, in any basis tried |
+| A unit serves few relations, or few relation and endpoint-type groups | One unit at a time, three bases | No, in any basis tried |
 | A unit is what seeds share and training adds | Three-part split | Up to 3 per layer of any size, all lipid-family splits |
 
 - The model's reproducible, trained content is a subspace, mostly small in
@@ -262,9 +269,9 @@ None of this has been started.
   second seed. One cluster job of about the size of the rotation test. Worth
   doing only for the residual model's layer 1, where its relation structure
   is set.
-- **A finer outside label.** Repeat the single-unit test with relation and
-  endpoint type together, or with lipid and non-lipid edges of the same
-  relation apart. Laptop only for layer 3.
+- **A label that cuts across relations.** Repeat the single-unit test with
+  edges grouped by whether they have a near-twin in training. Laptop only for
+  layer 3, and it needs the twin measure from the training session's branch.
 - **Take the families out.** A ninth of the nodes are near-identical lipid
   pathways and species, and every test so far finds them first. Collapsing
   them and retraining would show whether anything else is reproducible. That

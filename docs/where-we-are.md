@@ -632,6 +632,9 @@ label from outside the model.
   small difference is no more than channels' uneven sizes account for.
 - A unit matters to 15 to 17 of 28 relations in every basis tried: channels,
   random, and principal directions.
+- A finer label gives the same answer. With each relation split by the node
+  types at its ends (39 groups), a channel matters to 21 to 22 of them and a
+  random direction to 23 to 24.
 - In the residual model layer 3 hardly matters to any relation. Its relation
   structure is set in layer 1, which needs the cluster to test.
 
@@ -669,8 +672,8 @@ relation: easy, redundant relations rest on the largest few directions, the
 harder ones on the middle and the tail.
 
 Limits: one untrained model per architecture defines "before"; "present"
-means linearly present; two seeds; relation type is a coarse outside label;
-only layer 3 was tested one unit at a time.
+means linearly present; two seeds; the outside labels tried are relation and
+endpoint type; only layer 3 was tested one unit at a time.
 
 Reading of both tests: [pilot/clean.md](pilot/clean.md). Tables:
 [pilot/relations.md](pilot/relations.md), [pilot/stable.md](pilot/stable.md).
@@ -786,9 +789,9 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
    different experiment.
 9. **Whether to follow up 9.2g.** Three options, none started: a cluster job
    for single-unit removals at layers 1 and 2 and for the second seed; the
-   same test on the laptop with a finer outside label than relation type; or
-   nothing further until the lipid families are dealt with (item 8). No new
-   labelling pass is recommended.
+   same test on the laptop with edges grouped by whether they have a
+   near-twin in training; or nothing further until the lipid families are
+   dealt with (item 8). No new labelling pass is recommended.
 
 ## 11. Glossary
 

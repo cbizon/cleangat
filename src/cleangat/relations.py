@@ -22,7 +22,9 @@ Three things are reported.
     principal directions, random orthogonal bases. If the channel basis is
     "clean" with respect to relations, a channel should matter to fewer
     relations, and a relation rest on fewer channels, than for a random basis
-    of the same layer.
+    of the same layer. Edges are grouped two ways (``edge_groups``): by
+    relation, and more finely by relation together with the node types at
+    each end.
 
 Removing means giving every node the mean along the removed directions, as in
 ``rotate.without_subspace``. Everything is scored on the same validation
@@ -45,6 +47,7 @@ from cleangat.rotate import principal_axes, random_rotation
 MODELS = {"plain": ("plain", "checkpoint_epoch_0005"), "residual": ("residual_layernorm", "checkpoint_epoch_0012")}
 BANDS = ((1, 4), (5, 16), (17, 64), (65, 256))
 BASES = ("channels", "principal directions", "random basis")
+LABELS = ("relation", "relation and endpoint types")
 MIN_LOSS_EDGES = 300
 MIN_RANK_QUERIES = 60
 
@@ -98,14 +101,45 @@ def along(z: torch.Tensor, axes: torch.Tensor) -> torch.Tensor:
     return ((z - z.mean(dim=0, keepdim=True)) @ axes.T) @ axes
 
 
-def per_relation_change(reference: EvalResult, other: EvalResult, relations: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Mean change in loss on each relation's edges, and its standard error over those edges (paired)."""
-    delta = other.example_loss - reference.example_loss
-    index = np.searchsorted(relations, reference.loss_relation)
-    count = np.bincount(index, minlength=len(relations))
-    mean = np.bincount(index, weights=delta, minlength=len(relations)) / count
-    variance = np.bincount(index, weights=(delta - mean[index]) ** 2, minlength=len(relations)) / np.maximum(count - 1, 1)
-    return mean, np.sqrt(variance / count)
+def edge_groups(eval_set: EvalSet, names: list[str], types: np.ndarray, type_names: list[str], minimum: int = MIN_LOSS_EDGES) -> dict[str, tuple[np.ndarray, list[str]]]:
+    """The loss edges grouped by each outside label: per label, a group number per edge (-1 for none) and the groups' names.
+
+    ``relation`` groups by relation type. ``relation and endpoint types``
+    splits each relation by the node type at each end, so one relation
+    between different kinds of thing becomes several groups. Groups with
+    fewer than ``minimum`` edges are dropped, commonest first otherwise.
+    """
+    relation = eval_set.loss_rel
+    count = len(type_names)
+    keys = {"relation": relation, "relation and endpoint types": (relation * count + types[eval_set.loss_src]) * count + types[eval_set.loss_dst]}
+    out = {}
+    for label, key in keys.items():
+        values, inverse, sizes = np.unique(key, return_inverse=True, return_counts=True)
+        kept = np.flatnonzero(sizes >= minimum)
+        kept = kept[np.argsort(-sizes[kept], kind="stable")]
+        number = np.full(len(values), -1)
+        number[kept] = np.arange(len(kept))
+        if label == "relation":
+            group_names = [names[v] for v in values[kept]]
+        else:
+            group_names = [f"{names[v // count // count]}: {type_names[v // count % count]} to {type_names[v % count]}" for v in values[kept]]
+        out[label] = (number[inverse], group_names)
+    return out
+
+
+def grouped_change(change: np.ndarray, group: np.ndarray, groups: int) -> tuple[np.ndarray, np.ndarray]:
+    """Mean change in loss over each group's edges and its standard error, for every row of ``change`` (units, edges).
+
+    ``group`` gives each edge's group number; edges numbered -1 belong to none.
+    """
+    used = np.flatnonzero(group >= 0)
+    membership = np.zeros((len(used), groups))
+    membership[np.arange(len(used)), group[used]] = 1.0
+    count = membership.sum(axis=0)
+    values = change[:, used].astype(np.float64)
+    mean = values @ membership / count
+    variance = ((values**2) @ membership - count * mean**2) / np.maximum(count - 1, 1)
+    return mean, np.sqrt(np.clip(variance, 0.0, None) / count)
 
 
 def loss_only(eval_set: EvalSet) -> EvalSet:
@@ -115,19 +149,16 @@ def loss_only(eval_set: EvalSet) -> EvalSet:
 
 
 @torch.no_grad()
-def single_units(model, z: torch.Tensor, base: torch.Tensor, eval_set: EvalSet, axes: torch.Tensor, relations: np.ndarray) -> dict[str, np.ndarray]:
-    """Each row of ``axes`` removed on its own: change in loss per relation (units, relations), its standard error, and overall."""
+def single_units(model, z: torch.Tensor, base: torch.Tensor, eval_set: EvalSet, axes: torch.Tensor) -> np.ndarray:
+    """Each row of ``axes`` removed on its own: the change in loss on every loss edge, (units, edges) float32."""
     light = loss_only(eval_set)
     reference = evaluate_embeddings(model, base + F.elu(z), light)
     centred = z - z.mean(dim=0, keepdim=True)
-    delta, error, overall = [], [], []
-    for axis in axes:
+    change = np.empty((len(axes), len(reference.example_loss)), dtype=np.float32)
+    for unit, axis in enumerate(axes):
         result = evaluate_embeddings(model, base + F.elu(z - torch.outer(centred @ axis, axis)), light)
-        mean, se = per_relation_change(reference, result, relations)
-        delta.append(mean)
-        error.append(se)
-        overall.append(result.loss - reference.loss)
-    return {"delta": np.array(delta), "se": np.array(error), "overall": np.array(overall)}
+        change[unit] = result.example_loss - reference.example_loss
+    return change
 
 
 def effective_count(weights: np.ndarray) -> np.ndarray:
@@ -138,7 +169,7 @@ def effective_count(weights: np.ndarray) -> np.ndarray:
 def variance_count(z: torch.Tensor, axes: torch.Tensor) -> float:
     """How many equal units the layer's variation is worth when shared out over ``axes`` (rows, orthonormal).
 
-    The yardstick for ``units_per_relation``: a basis whose units differ in
+    The yardstick for ``units_per_group``: a basis whose units differ in
     size concentrates everything on the large ones, whatever they are for.
     """
     variance = ((z - z.mean(dim=0, keepdim=True)) @ axes.T).var(dim=0).double().cpu().numpy()
@@ -146,18 +177,18 @@ def variance_count(z: torch.Tensor, axes: torch.Tensor) -> float:
 
 
 def selectivity(delta: np.ndarray, se: np.ndarray) -> dict:
-    """How concentrated single-unit effects are, both ways round. ``delta`` and ``se`` are (units, relations).
+    """How concentrated single-unit effects are, both ways round. ``delta`` and ``se`` are (units, groups of edges).
 
-    ``units_per_relation``: for a relation, how many equal units its
-    sensitivity is worth. ``relations_per_unit``: each relation's sensitivity
-    is first shared out over units so every relation counts the same, then
-    for a unit, how many equal relations its share is worth. Medians.
-    ``clear`` is the share of (unit, relation) cells more than 3 standard
-    errors from zero: how much of the table is signal at all.
+    ``units_per_group``: for a group, how many equal units its sensitivity is
+    worth. ``groups_per_unit``: each group's sensitivity is first shared out
+    over units so every group counts the same, then for a unit, how many
+    equal groups its share is worth. Medians. ``clear`` is the share of
+    (unit, group) cells more than 3 standard errors from zero: how much of
+    the table is signal at all.
     """
     size = np.abs(delta)
     shared_out = size / size.sum(axis=0, keepdims=True)
-    return {"units_per_relation": float(np.median(effective_count(size.T))), "relations_per_unit": float(np.median(effective_count(shared_out))),
+    return {"units_per_group": float(np.median(effective_count(size.T))), "groups_per_unit": float(np.median(effective_count(shared_out))),
             "clear": float((size > 3 * se).mean()), "largest_share": float(np.median(shared_out.max(axis=0)))}
 
 
@@ -227,23 +258,27 @@ def compute(model_name: str, inputs_dir: Path, runs_dir: Path, activations_dir: 
     del pieces
     print(f"{model_name}: " + ", ".join(f"{name} {r['mrr_delta']:+.3f}" for name, r in result["removals"].items()), flush=True)
 
-    relations = np.unique(eval_set.loss_rel)
+    groups = edge_groups(eval_set, load_relation_names(inputs_dir), np.asarray(nodes.primary_type), nodes.type_names)
+    result["groups"] = {label: group_names for label, (_, group_names) in groups.items()}
     generator = torch.Generator().manual_seed(seed)
     bases = {"channels": [torch.eye(z.shape[1], dtype=z.dtype, device=device)], "principal directions": [axes],
              "random basis": [random_rotation(z.shape[1], generator, z.dtype).to(device) for _ in range(draws)]}
-    kept = np.array([result["relations"][int(r)]["loss_edges"] >= MIN_LOSS_EDGES for r in relations])
-    arrays: dict = {"relations": relations}
+    arrays: dict = {}
     result["single_units"] = {}
     for basis, matrices in bases.items():
         cells = []
         for draw, matrix in enumerate(matrices):
-            table = single_units(model, z, base, eval_set, matrix, relations)
-            arrays |= {f"{basis}/{draw}/{key}": value for key, value in table.items()}
-            cells.append({**selectivity(table["delta"][:, kept], table["se"][:, kept]), "units_by_variance": variance_count(z, matrix),
-                          "median_overall": float(np.median(table["overall"])), "sum_overall": float(table["overall"].sum())})
+            change = single_units(model, z, base, eval_set, matrix)
+            overall = change.astype(np.float64).mean(axis=1)
+            cell = {"units_by_variance": variance_count(z, matrix), "median_overall": float(np.median(overall)), "sum_overall": float(overall.sum()), "labels": {}}
+            for label, (number, group_names) in groups.items():
+                delta, se = grouped_change(change, number, len(group_names))
+                arrays |= {f"{basis}/{draw}/{label}/delta": delta, f"{basis}/{draw}/{label}/se": se}
+                cell["labels"][label] = selectivity(delta, se)
+            cells.append(cell)
         result["single_units"][basis] = cells
-        print(f"{model_name}: {basis} " + "; ".join(f"{c['units_per_relation']:.1f} units per relation, {c['relations_per_unit']:.1f} relations per unit"
-                                                      for c in cells), flush=True)
+        print(f"{model_name}: {basis} " + "; ".join(
+            ", ".join(f"{c['labels'][label]['units_per_group']:.0f} units per {label}" for label in LABELS) for c in cells), flush=True)
     return result, arrays
 
 
@@ -339,24 +374,31 @@ def page(rotation: dict[str, dict], last: dict[str, dict]) -> str:
             mrr = result["reference"]["per_relation_mrr"][r]
             lines.append(f"| {facts[r]['name']} | {mrr:.2f} | " + " | ".join(f"{mrr - result['removals'][p]['per_relation_mrr'][r]:.2f}" for p in pieces) + " |")
         lines.append("")
+    counts = {label: len(group_names) for label, group_names in next(iter(last.values()))["groups"].items()}
     lines += ["## 3. One unit at a time: is the channel basis cleaner than a random one?", "",
-              "Each of the last layer's 256 units is removed on its own, in three bases, and the loss per relation recorded.", "",
+              "Each of the last layer's 256 units is removed on its own, in three bases, and the change in loss recorded for each",
+              "group of validation edges. Edges are grouped by two outside labels:", "",
+              f"- **Relation**: the {counts['relation']} relations above.",
+              "- **Relation and endpoint types**: each relation split by the node type at each end, so `related_to` between a small",
+              f"  molecule and a gene is a different group from `related_to` between two genes. {counts['relation and endpoint types']} groups have",
+              f"  at least {MIN_LOSS_EDGES} edges.", "",
               "- **Units by variance**: how many equally large units the layer's variation is worth in this basis, of 256. A basis",
               "  with uneven units concentrates everything on the large ones, so this is the yardstick for the next column.",
-              "- **Units per relation**: how many equally important units a relation's sensitivity is worth, of 256. Median over relations.",
-              "- **Relations per unit**: how many equally important relations a unit's effect is worth, after giving every relation",
-              f"  the same total. Of {len(kept)}. Median over units.",
-              "- **Largest unit's share**: the share of a relation's total sensitivity in its single most important unit. Median.",
-              "- **Clear cells**: the share of (unit, relation) pairs whose change in loss is more than 3 standard errors from zero.",
-              "- **Median unit**: the change in overall loss from removing one unit.", "",
-              "| Model | Basis | Units by variance | Units per relation | Relations per unit | Largest unit's share | Clear cells | Median unit |",
-              "|---|---|---|---|---|---|---|---|"]
+              "- **Units per group**: how many equally important units a group's sensitivity is worth, of 256. Median over groups.",
+              "- **Groups per unit**: how many equally important groups a unit's effect is worth, after giving every group the same",
+              "  total. Median over units.",
+              "- **Largest unit's share**: the share of a group's total sensitivity in its single most important unit. Median.",
+              "- **Clear cells**: the share of (unit, group) pairs whose change in loss is more than 3 standard errors from zero.", "",
+              "| Model | Basis | Edges grouped by | Groups | Units by variance | Units per group | Groups per unit | Largest unit's share | Clear cells |",
+              "|---|---|---|---|---|---|---|---|---|"]
     for model, result in last.items():
         for basis in BASES:
-            for draw, c in enumerate(result["single_units"][basis], 1):
+            for draw, cell in enumerate(result["single_units"][basis], 1):
                 name = basis.capitalize() + (f", draw {draw}" if len(result["single_units"][basis]) > 1 else "")
-                lines.append(f"| {model.capitalize()} | {name} | {c['units_by_variance']:.0f} | {c['units_per_relation']:.0f} | {c['relations_per_unit']:.1f} | {c['largest_share']:.1%} | "
-                             f"{c['clear']:.0%} | {c['median_overall']:+.5f} |")
+                for label in LABELS:
+                    c = cell["labels"][label]
+                    lines.append(f"| {model.capitalize()} | {name} | {label.capitalize()} | {counts[label]} | {cell['units_by_variance']:.0f} | "
+                                 f"{c['units_per_group']:.0f} | {c['groups_per_unit']:.1f} | {c['largest_share']:.1%} | {c['clear']:.0%} |")
     return "\n".join(lines) + "\n"
 
 
