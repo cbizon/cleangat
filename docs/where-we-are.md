@@ -547,6 +547,66 @@ barely reach, and where the other relations get much of their score.
 
 Detail and caveats: [pilot/rotation.md](pilot/rotation.md).
 
+### 9.2f What a second seed and a no-text run show
+
+Four more training runs, each identical to one of the first two except for
+one thing: a different random seed, or node features with no text in them.
+For the no-text runs each node's SapBERT embedding is replaced by a fixed
+random vector. Category flags and edges are kept. The vector still tells
+nodes apart, so a model can memorise a node; it loses what the text says
+about which nodes are alike.
+
+Best validation MRR:
+
+| Model | First seed | Second seed | No text |
+|---|---|---|---|
+| Plain | 0.338 (epoch 5) | 0.306 (epoch 5) | 0.267 (epoch 3) |
+| Residual + LayerNorm | 0.388 (epoch 12) | 0.399 (epoch 18, flat from 8) | 0.297 (epoch 2) |
+
+**A second seed gives the same kind of layer, a largely shared space, and a
+different basis.**
+
+- Layer statistics repeat almost exactly: 28 / 17 / 12 effective directions
+  in the plain model against 30 / 17 / 11, and 36 / 31 / 35 in the residual
+  model against 33 / 31 / 35. The difference between the two architectures
+  is not a seed effect.
+- One run's 16 largest directions, taken together, predict the other's at
+  0.61 to 0.70. The best single direction manages 0.24 to 0.33.
+- A whole layer predicts a channel of the other run at 0.72 to 0.90.
+- Channels do not pair up. For a channel of one run, the best-matching
+  channel of the other run does no better than the best of a random set of
+  axes in the other run's layer (0.16 to 0.40 against 0.15 to 0.37).
+
+Put with 9.2e: each run uses its channel basis, and each run has a different
+one. What training finds reproducibly is the space, not the axes. A channel
+has no counterpart in another run, which is a second reason a per-channel
+label is not a finding about the model.
+
+**Without text the score drops by about a quarter and the large structure
+stays.**
+
+- The largest directions of the no-text models are the same things as
+  before: the cardiolipin and triacylglycerol pathway series, triacylglycerol
+  and phospholipid species, anatomy. That structure comes from the graph,
+  not from the text.
+- The layers are, if anything, lower-dimensional: the plain model's layer 3
+  has 7 effective directions, with 92% of its variation in the 16 largest.
+- The real text embedding still explains much of these layers although the
+  model never saw it: type and text together explain 0.36 / 0.58 / 0.66 of
+  the plain no-text layers (0.69 / 0.70 / 0.67 with text). The graph carries
+  much of what the text says.
+- The with-text and no-text models differ most at layer 1 and converge with
+  depth in the plain model. By layer 3 the no-text model predicts a channel
+  of the with-text model at 0.82, where a second seed manages 0.90. In the
+  residual model they stay further apart (0.54 against 0.74), as expected
+  when the input is carried forward by the residual connection.
+
+So the text is not where the big structure comes from. It contributes about
+a quarter of the score and most of layer 1; deeper in, the graph's own
+neighbourhoods produce nearly the same layer.
+
+Detail, per layer: [pilot/runs.md](pilot/runs.md).
+
 Every rule the labellers wrote, with its scores and whether it uses
 connectedness, named biology or both, is tabulated by kind of unit in
 [pilot/rule-kinds.md](pilot/rule-kinds.md).
