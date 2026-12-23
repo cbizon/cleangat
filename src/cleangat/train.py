@@ -17,6 +17,11 @@ Each batch:
      a signal that a pair is negative.
   4. Score with the final-layer embeddings and take binary cross-entropy.
 
+``--exclude-nodes`` names a file of node indices to leave out: no edge that
+touches one is trained on, carries a message, supplies a candidate or is
+validated. Those edges still count as true when negatives and candidates are
+filtered, since they are.
+
 Checkpoints hold model, optimizer, epoch and RNG state, so a restart resumes
 where it left off. A checkpoint whose config differs from the current one is
 an error rather than something to work around.
@@ -33,7 +38,7 @@ import torch
 from torch.nn import functional as F
 
 from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, RankingMetrics, ranking_metrics, supported_relations
-from cleangat.graph_data import GraphInputs, KnownTriples, MessageGraph, RelationPools, Triples, build_message_graph, load_inputs
+from cleangat.graph_data import GraphInputs, KnownTriples, MessageGraph, RelationPools, Triples, build_message_graph, load_inputs, without_nodes
 from cleangat.inference import DEFAULT_MAX_BLOCK_EDGES, full_forward
 from cleangat.model import GATLinkPredictor, ModelConfig, node_features
 from cleangat.sampler import sample_subgraph
@@ -64,10 +69,12 @@ class TrainConfig:
     seed: int = 0
     device: str = "auto"
     max_batches_per_epoch: int | None = None
+    exclude_nodes: Path | None = None
 
     def to_dict(self) -> dict:
         out = asdict(self)
         out["inputs_dir"], out["output_dir"] = str(self.inputs_dir), str(self.output_dir)
+        out["exclude_nodes"] = None if self.exclude_nodes is None else str(self.exclude_nodes)
         return out
 
     def model_config(self, in_dim: int, num_relations: int) -> ModelConfig:
@@ -280,9 +287,10 @@ def train(config: TrainConfig) -> dict:
     device = pick_device(config.device)
     config.output_dir.mkdir(parents=True, exist_ok=True)
     inputs = load_inputs(config.inputs_dir)
+    known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
+    inputs = without_nodes(inputs, config.exclude_nodes)
     graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
     pools = RelationPools.from_train(inputs.triples["train"], inputs.num_relations)
-    known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
     text = torch.from_numpy(inputs.text).to(device)
     categories = torch.from_numpy(inputs.categories).to(device)
     tensors = (text, categories)
@@ -350,6 +358,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=int, default=defaults.seed)
     parser.add_argument("--device", default=defaults.device)
     parser.add_argument("--max-batches-per-epoch", type=int, default=None)
+    parser.add_argument("--exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out of training and validation")
 
 
 def main(argv: list[str] | None = None) -> None:

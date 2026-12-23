@@ -50,8 +50,13 @@ def test_job_arguments_parse(name, document):
         parser.add_argument("--output", type=Path)
         parser.add_argument("--seed", type=int)
         parser.add_argument("--device")
+        parser.add_argument("--candidates-exclude-nodes", type=Path)
+        parser.add_argument("--ranks-output", type=Path)
         args = parser.parse_args(argv)
         assert args.checkpoint.name.startswith("checkpoint_epoch_")
+        if args.ranks_output is not None:
+            # the two files of one evaluation sit together, in the run they describe
+            assert args.ranks_output.with_suffix(".json") == args.output and args.output.parent == args.checkpoint.parent, f"{name} mixes runs"
     elif module == "cleangat.extract":
         parser = argparse.ArgumentParser()
         parser.add_argument("--inputs-dir", type=Path, required=True)
@@ -173,6 +178,43 @@ def test_a_random_text_run_differs_from_the_first_run_only_in_inputs_and_output(
     a, b = settings(first), settings(second)
     assert {k for k in a if a[k] != b[k]} == {"inputs_dir", "output_dir"}
     assert b["inputs_dir"].name == "inputs_random_text" and b["output_dir"].name == a["output_dir"].name + "_random_text"
+
+
+def test_the_no_twins_run_differs_from_the_first_run_only_in_the_nodes_left_out():
+    manifests = dict(job_manifests())
+
+    def settings(name):
+        parser = argparse.ArgumentParser()
+        train.add_arguments(parser)
+        return vars(parser.parse_args(command_parts(manifests[name])[1]))
+
+    a, b = settings("train-job.yml"), settings("train-job-no-twins.yml")
+    assert {k for k in a if a[k] != b[k]} == {"exclude_nodes", "output_dir"}
+    assert a["exclude_nodes"] is None and b["exclude_nodes"].is_absolute()
+    assert b["output_dir"].name == a["output_dir"].name + "_no_twins"
+
+
+def test_the_twin_evaluations_rank_the_same_edges_against_the_same_candidates():
+    """The first run is ranked without the left-out nodes as candidates; a no-twins checkpoint does that by itself."""
+    parser = argparse.ArgumentParser()
+    for flag in ("--inputs-dir", "--checkpoint", "--split", "--output", "--ranks-output", "--candidates-exclude-nodes", "--seed", "--limit", "--num-candidates"):
+        parser.add_argument(flag)
+    manifests = dict(job_manifests())
+    shared = vars(parser.parse_args(command_parts(manifests["evaluate-job-twins-shared.yml"])[1]))
+    excluded = vars(_train_settings(manifests["train-job-no-twins.yml"]))["exclude_nodes"]
+    assert shared["candidates_exclude_nodes"] == str(excluded)
+    for name, document in manifests.items():
+        if name.startswith("evaluate-job-twins") or name.startswith("evaluate-job-no-twins"):
+            args = vars(parser.parse_args(command_parts(document)[1]))
+            assert args["split"] == "valid" and args["seed"] is None and args["limit"] is None and args["num_candidates"] is None, name
+            if "no_twins" in args["checkpoint"]:
+                assert args["candidates_exclude_nodes"] is None, f"{name}: the checkpoint already leaves the nodes out"
+
+
+def _train_settings(document):
+    parser = argparse.ArgumentParser()
+    train.add_arguments(parser)
+    return parser.parse_args(command_parts(document)[1])
 
 
 def test_the_staging_pod_requests_no_gpu():

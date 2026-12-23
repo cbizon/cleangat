@@ -82,6 +82,9 @@ class RankingMetrics:
     relation_mean_mrr: float | None = None
     relations_averaged: int = 0
     per_relation_triples: dict[int, int] = field(default_factory=dict)
+    # (T, 2) ranks of the true object and the true subject, and the rivals each faced; not part of to_dict
+    ranks: np.ndarray | None = field(default=None, repr=False)
+    rivals: np.ndarray | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict:
         return {
@@ -165,6 +168,9 @@ def ranking_metrics(
     ranks = np.concatenate(all_ranks).astype(np.float64)
     rels = np.concatenate(all_rels)
     rivals = np.concatenate(all_rivals).astype(np.float64)
+    # Batches alternate object ranks and subject ranks; put them back in triple order.
+    sizes = [len(r) for r in all_rels[::2]]
+    by_triple = lambda parts: np.stack([np.concatenate(parts[0::2]), np.concatenate(parts[1::2])], axis=1) if sizes else np.zeros((0, 2))
     reciprocal = 1.0 / ranks
     per_relation = {int(r): float(reciprocal[rels == r].mean()) for r in np.unique(rels)}
     per_relation_rivals = {int(r): float(rivals[rels == r].mean()) for r in np.unique(rels)}
@@ -186,31 +192,53 @@ def ranking_metrics(
         relation_mean_mrr=relation_mean(per_relation, relations),
         relations_averaged=len(relations),
         per_relation_triples={int(r): int(n) for r, n in zip(*np.unique(triples.rel, return_counts=True))},
+        ranks=by_triple(all_ranks),
+        rivals=by_triple(all_rivals),
     )
 
 
 def evaluate_checkpoint(
-    inputs_dir: "Path", checkpoint_path: "Path", split: str, device: "torch.device", num_candidates: int, seed: int, limit: int | None
+    inputs_dir: "Path",
+    checkpoint_path: "Path",
+    split: str,
+    device: "torch.device",
+    num_candidates: int,
+    seed: int,
+    limit: int | None,
+    candidates_exclude_nodes: "Path | None" = None,
+    ranks_output: "Path | None" = None,
 ) -> dict:
-    """Full-neighborhood embeddings from a checkpoint, then ranking metrics on one split."""
-    from cleangat.extract import load_model
-    from cleangat.graph_data import build_message_graph, load_inputs
+    """Full-neighborhood embeddings from a checkpoint, then ranking metrics on one split.
+
+    The model reads the graph it was trained on: if its run left nodes out,
+    they are left out here too. ``candidates_exclude_nodes`` leaves further
+    nodes out of what is ranked and of the candidates, without touching the
+    message graph. That is how a model trained on everything and one trained
+    without some nodes are ranked on the same edges against the same
+    candidates. ``ranks_output`` saves each triple with its two ranks.
+    """
+    from cleangat.extract import excluded_nodes, load_model
+    from cleangat.graph_data import build_message_graph, load_inputs, without_nodes
     from cleangat.inference import full_forward
 
     inputs = load_inputs(inputs_dir)
-    graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
-    model, saved = load_model(checkpoint_path, device)
-    pools = RelationPools.from_train(inputs.triples["train"], inputs.num_relations)
     known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
+    model, saved = load_model(checkpoint_path, device)
+    seen = without_nodes(inputs, excluded_nodes(saved))
+    graph = build_message_graph(seen.triples["train"], inputs.num_nodes, inputs.num_relations)
+    ranked = without_nodes(seen, candidates_exclude_nodes)
+    pools = RelationPools.from_train(ranked.triples["train"], inputs.num_relations)
     text = torch.from_numpy(inputs.text).to(device)
     categories = torch.from_numpy(inputs.categories).to(device)
     embeddings = full_forward(model, text, categories, graph, device)
     rng = np.random.default_rng(seed)
-    triples = inputs.triples[split]
+    triples = ranked.triples[split]
     relations = supported_relations(np.bincount(triples.rel, minlength=inputs.num_relations), limit)
     if limit is not None and limit < len(triples):
         triples = triples.take(rng.choice(len(triples), size=limit, replace=False))
     metrics = ranking_metrics(model, embeddings, triples, pools, known, rng, num_candidates=num_candidates, relations=relations)
+    if ranks_output is not None:
+        np.savez(ranks_output, src=triples.src, rel=triples.rel, dst=triples.dst, ranks=metrics.ranks, rivals=metrics.rivals)
     return {"checkpoint": str(checkpoint_path), "epoch": saved.get("epoch"), "split": split, **metrics.to_dict()}
 
 
@@ -230,9 +258,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--candidates-exclude-nodes", type=Path, default=None,
+                        help="a .npy of node indices to leave out of the ranked edges and the candidates")
+    parser.add_argument("--ranks-output", type=Path, default=None, help="save every triple with its two ranks (.npz)")
     args = parser.parse_args(argv)
     result = evaluate_checkpoint(
-        args.inputs_dir, args.checkpoint, args.split, pick_device(args.device), args.num_candidates, args.seed, args.limit
+        args.inputs_dir, args.checkpoint, args.split, pick_device(args.device), args.num_candidates, args.seed, args.limit,
+        candidates_exclude_nodes=args.candidates_exclude_nodes, ranks_output=args.ranks_output,
     )
     if args.output:
         args.output.write_text(json.dumps(result, indent=2) + "\n")

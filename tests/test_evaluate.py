@@ -1,6 +1,7 @@
 import json
 
 import numpy as np
+import pytest
 import torch
 
 from cleangat.evaluate import RankingMetrics, _ranks_from_scores, evaluate_checkpoint, main, ranking_metrics
@@ -170,3 +171,35 @@ def test_relation_mean_mrr_counts_each_relation_once(inputs_dir):
                           relations=np.array([int(test.rel[0])]))
     assert one.relations_averaged == 1 and one.relation_mean_mrr == one.per_relation_mrr[int(test.rel[0])]
     assert {"relation_mean_mrr", "relations_averaged", "per_relation_triples"} <= set(one.to_dict())
+
+
+def test_ranks_come_back_in_triple_order(inputs_dir):
+    inputs, _, model, pools, known = _setup(inputs_dir)
+    test = inputs.triples["test"]
+    metrics = ranking_metrics(model, torch.randn(inputs.num_nodes, 8), test, pools, known, np.random.default_rng(0), num_candidates=20, batch_size=7)
+    assert metrics.ranks.shape == (len(test), 2) and metrics.rivals.shape == (len(test), 2)
+    assert metrics.mrr == pytest.approx((1 / metrics.ranks).mean())
+    for relation, value in metrics.per_relation_mrr.items():
+        assert value == pytest.approx((1 / metrics.ranks[test.rel == relation]).mean())
+    assert "ranks" not in metrics.to_dict()
+
+
+def test_a_checkpoint_is_ranked_on_its_own_graph_and_on_shared_candidates(inputs_dir, tmp_path):
+    """Two models, one trained without some nodes, have to be rankable on the same edges against the same candidates."""
+    excluded = np.arange(0, 15)
+    np.save(tmp_path / "excluded.npy", excluded)
+    common = dict(inputs_dir=inputs_dir, epochs=1, batch_size=64, hidden=8, heads=2, layers=2, fanouts=[3, 2], eval_every=0,
+                  eval_triples=20, eval_candidates=10, max_block_edges=50, device="cpu")
+    train(TrainConfig(output_dir=tmp_path / "full", **common))
+    train(TrainConfig(output_dir=tmp_path / "thinned", exclude_nodes=tmp_path / "excluded.npy", **common))
+    saved = {}
+    for run, extra in (("full", ["--candidates-exclude-nodes", str(tmp_path / "excluded.npy")]), ("thinned", [])):
+        ranks = tmp_path / f"{run}.npz"
+        main(["--inputs-dir", str(inputs_dir), "--checkpoint", str(tmp_path / run / "checkpoint_epoch_0001.pt"), "--split", "valid",
+              "--num-candidates", "10", "--device", "cpu", "--ranks-output", str(ranks), *extra])
+        saved[run] = np.load(ranks)
+    for key in ("src", "rel", "dst"):
+        assert (saved["full"][key] == saved["thinned"][key]).all()
+    assert not np.isin(saved["full"]["src"], excluded).any() and not np.isin(saved["full"]["dst"], excluded).any()
+    assert (saved["full"]["rivals"] == saved["thinned"]["rivals"]).all()  # the same candidates, so the same survive the filter
+    assert saved["full"]["ranks"].shape == (len(saved["full"]["src"]), 2)

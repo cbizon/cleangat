@@ -155,3 +155,27 @@ def test_relation_pools_reject_a_relation_with_no_training_edges():
     pools = RelationPools.from_train(Triples(np.array([0]), np.array([0]), np.array([1])), num_relations=2)
     with pytest.raises(ValueError, match="no training edges"):
         pools.draw(np.array([1]), np.array([0]), np.random.default_rng(0))
+
+
+def test_without_nodes_drops_their_edges_from_every_split(inputs_dir, tmp_path):
+    from cleangat.graph_data import without_nodes
+
+    inputs = load_inputs(inputs_dir)
+    assert without_nodes(inputs, None) is inputs
+    nodes = np.array([0, 3, 7])
+    np.save(tmp_path / "out.npy", nodes)
+    kept = without_nodes(inputs, tmp_path / "out.npy")
+    assert kept.num_nodes == inputs.num_nodes and kept.text is inputs.text
+    for name, triples in inputs.triples.items():
+        touched = np.isin(triples.src, nodes) | np.isin(triples.dst, nodes)
+        assert touched.any() or name != "train"
+        assert len(kept.triples[name]) == int((~touched).sum())
+        assert not (np.isin(kept.triples[name].src, nodes) | np.isin(kept.triples[name].dst, nodes)).any()
+
+
+def test_without_nodes_refuses_indices_outside_the_graph(inputs_dir, tmp_path):
+    from cleangat.graph_data import without_nodes
+
+    np.save(tmp_path / "bad.npy", np.array([10_000]))
+    with pytest.raises(ValueError, match="node indices"):
+        without_nodes(load_inputs(inputs_dir), tmp_path / "bad.npy")
