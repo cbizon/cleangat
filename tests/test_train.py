@@ -229,3 +229,17 @@ def test_peak_gpu_memory_is_reported_only_on_cuda(inputs_dir, tmp_path):
     train(_config(inputs_dir, tmp_path / "run", batch_size=16, max_batches_per_epoch=1))
     row = json.loads((tmp_path / "run" / "metrics.jsonl").read_text().splitlines()[0])
     assert ("peak_gpu_gb" in row) == (pick_device("auto").type == "cuda")
+
+
+def test_validation_logs_a_relation_average_over_supported_relations(inputs_dir, tmp_path, monkeypatch):
+    """Too few validation triples here for any relation to count, and the log says so instead of averaging noise."""
+    train(_config(inputs_dir, tmp_path / "run", epochs=1, eval_every=1))
+    valid = json.loads((tmp_path / "run" / "metrics.jsonl").read_text().splitlines()[0])["valid"]
+    assert valid["relation_mean_mrr"] is None and valid["relations_averaged"] == 0
+    assert sum(valid["per_relation_triples"].values()) == valid["num_triples"]
+
+    monkeypatch.setattr("cleangat.evaluate.MIN_RELATION_TRIPLES", 1)
+    monkeypatch.setattr("cleangat.train.supported_relations", lambda counts, limit: np.flatnonzero(counts > 0))
+    train(_config(inputs_dir, tmp_path / "other", epochs=1, eval_every=1))
+    valid = json.loads((tmp_path / "other" / "metrics.jsonl").read_text().splitlines()[0])["valid"]
+    assert valid["relations_averaged"] > 0 and 0 < valid["relation_mean_mrr"] <= 1

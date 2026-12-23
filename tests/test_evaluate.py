@@ -156,3 +156,17 @@ def test_triples_with_no_rivals_are_counted(inputs_dir):
     )
     assert metrics.triples_without_rivals > 0
     assert metrics.triples_without_rivals <= 2 * len(chosen)
+
+
+def test_relation_mean_mrr_counts_each_relation_once(inputs_dir):
+    """The edge average follows the big relations; the relation average must not."""
+    inputs, _, model, pools, known = _setup(inputs_dir)
+    test = inputs.triples["test"]
+    metrics = ranking_metrics(model, torch.randn(inputs.num_nodes, 8), test, pools, known, np.random.default_rng(0), num_candidates=20)
+    assert metrics.per_relation_triples == {int(r): int(n) for r, n in zip(*np.unique(test.rel, return_counts=True))}
+    assert metrics.relations_averaged == len(metrics.per_relation_mrr)
+    assert metrics.relation_mean_mrr == np.mean(list(metrics.per_relation_mrr.values()))
+    one = ranking_metrics(model, torch.randn(inputs.num_nodes, 8), test, pools, known, np.random.default_rng(0), num_candidates=20,
+                          relations=np.array([int(test.rel[0])]))
+    assert one.relations_averaged == 1 and one.relation_mean_mrr == one.per_relation_mrr[int(test.rel[0])]
+    assert {"relation_mean_mrr", "relations_averaged", "per_relation_triples"} <= set(one.to_dict())

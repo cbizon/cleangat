@@ -32,7 +32,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, RankingMetrics, ranking_metrics
+from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, RankingMetrics, ranking_metrics, supported_relations
 from cleangat.graph_data import GraphInputs, KnownTriples, MessageGraph, RelationPools, Triples, build_message_graph, load_inputs
 from cleangat.inference import DEFAULT_MAX_BLOCK_EDGES, full_forward
 from cleangat.model import GATLinkPredictor, ModelConfig, node_features
@@ -228,12 +228,18 @@ def evaluate_split(
     device: torch.device,
     limit: int | None = None,
 ) -> RankingMetrics:
-    """Full-neighborhood embeddings, then sampled filtered ranking."""
+    """Full-neighborhood embeddings, then sampled filtered ranking.
+
+    The relation-averaged MRR is over the relations expected to have enough
+    triples in a sample of ``limit``, fixed before the sample is drawn so
+    every epoch averages over the same relations.
+    """
     text, categories = tensors
     embeddings = full_forward(model, text, categories, graph, device, max_block_edges=config.max_block_edges)
+    relations = supported_relations(np.bincount(triples.rel, minlength=graph.num_relations), limit)
     if limit is not None and limit < len(triples):
         triples = triples.take(rng.choice(len(triples), size=limit, replace=False))
-    return ranking_metrics(model, embeddings, triples, pools, known, rng, num_candidates=config.eval_candidates)
+    return ranking_metrics(model, embeddings, triples, pools, known, rng, num_candidates=config.eval_candidates, relations=relations)
 
 
 def save_checkpoint(path: Path, model: GATLinkPredictor, optimizer: torch.optim.Optimizer, epoch: int, config: TrainConfig, rng: np.random.Generator) -> None:
@@ -313,7 +319,9 @@ def train(config: TrainConfig) -> dict:
             summary["valid"] = metrics.to_dict()
         with open(log_path, "a") as log:
             log.write(json.dumps(summary) + "\n")
-        print(json.dumps({k: v for k, v in summary.items() if k != "valid"} | {"valid_mrr": summary.get("valid", {}).get("mrr")}), flush=True)
+        valid = summary.get("valid", {})
+        shown = {"valid_mrr": valid.get("mrr"), "valid_relation_mean_mrr": valid.get("relation_mean_mrr")}
+        print(json.dumps({k: v for k, v in summary.items() if k != "valid"} | shown), flush=True)
         if config.checkpoint_every and epoch % config.checkpoint_every == 0:
             save_checkpoint(config.output_dir / CHECKPOINT_NAME.format(epoch=epoch), model, optimizer, epoch, config, rng)
     return summary

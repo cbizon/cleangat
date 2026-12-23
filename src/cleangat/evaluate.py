@@ -21,6 +21,13 @@ connect: for ``affects:transport:increased``, 83% of drawn candidates are
 themselves true edges, so filtering leaves ~34 rivals out of 200 and its MRR
 is not comparable with a relation that keeps all 199. Read a per-relation MRR
 next to its effective candidate count, never on its own.
+
+``mrr`` is an average over ranks, so a relation counts in proportion to its
+edges and a few large, easy relations carry it. ``relation_mean_mrr`` is the
+plain mean of the per-relation MRRs, each relation counting once, over the
+relations that have enough triples for their own MRR to mean something
+(``supported_relations``). ``per_relation_triples`` says how many triples each
+per-relation number rests on.
 """
 
 from dataclasses import dataclass, field
@@ -33,6 +40,31 @@ from cleangat.graph_data import KnownTriples, RelationPools, Triples
 from cleangat.model import GATLinkPredictor
 
 DEFAULT_NUM_CANDIDATES = 1000
+# A relation's MRR from fewer triples than this (two ranks each) is mostly noise.
+MIN_RELATION_TRIPLES = 20
+
+
+def supported_relations(counts: np.ndarray, sample_size: int | None = None, min_triples: int = MIN_RELATION_TRIPLES) -> np.ndarray:
+    """Relations expected to have at least ``min_triples`` among the triples ranked.
+
+    ``counts`` is triples per relation in the split. With ``sample_size`` below
+    the split's size, a uniform sample of that many is ranked, and the
+    expected count is used so the set is the same for every sample drawn.
+    """
+    counts = np.asarray(counts, dtype=np.float64)
+    if sample_size is not None and sample_size < counts.sum():
+        counts = counts * sample_size / counts.sum()
+    return np.flatnonzero(counts >= min_triples)
+
+
+def relation_mean(per_relation: dict[int, float], relations: np.ndarray) -> float | None:
+    """Mean of per-relation values with each relation counting once; None when ``relations`` is empty."""
+    missing = [int(r) for r in relations if int(r) not in per_relation]
+    if missing:
+        raise ValueError(f"No value for relations {missing}")
+    if not len(relations):
+        return None
+    return float(np.mean([per_relation[int(r)] for r in relations]))
 
 
 @dataclass
@@ -47,6 +79,9 @@ class RankingMetrics:
     triples_without_rivals: int = 0
     per_relation_mrr: dict[int, float] = field(default_factory=dict)
     per_relation_effective_candidates: dict[int, float] = field(default_factory=dict)
+    relation_mean_mrr: float | None = None
+    relations_averaged: int = 0
+    per_relation_triples: dict[int, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -58,6 +93,9 @@ class RankingMetrics:
             "num_candidates": self.num_candidates,
             "effective_candidates": self.effective_candidates,
             "triples_without_rivals": self.triples_without_rivals,
+            "relation_mean_mrr": self.relation_mean_mrr,
+            "relations_averaged": self.relations_averaged,
+            "per_relation_triples": {str(k): v for k, v in sorted(self.per_relation_triples.items())},
             "per_relation_mrr": {str(k): v for k, v in sorted(self.per_relation_mrr.items())},
             "per_relation_effective_candidates": {
                 str(k): v for k, v in sorted(self.per_relation_effective_candidates.items())
@@ -83,8 +121,13 @@ def ranking_metrics(
     rng: np.random.Generator,
     num_candidates: int = DEFAULT_NUM_CANDIDATES,
     batch_size: int = 256,
+    relations: np.ndarray | None = None,
 ) -> RankingMetrics:
-    """Filtered MRR, Hits@1/10 and AUROC over both subject and object ranking."""
+    """Filtered MRR, Hits@1/10 and AUROC over both subject and object ranking.
+
+    ``relations`` are the ones ``relation_mean_mrr`` averages over; by default
+    every relation among ``triples``.
+    """
     model.eval()
     device = embeddings.device
     all_ranks, all_rels, all_rivals = [], [], []
@@ -125,6 +168,8 @@ def ranking_metrics(
     reciprocal = 1.0 / ranks
     per_relation = {int(r): float(reciprocal[rels == r].mean()) for r in np.unique(rels)}
     per_relation_rivals = {int(r): float(rivals[rels == r].mean()) for r in np.unique(rels)}
+    if relations is None:
+        relations = np.unique(rels)
     return RankingMetrics(
         mrr=float(reciprocal.mean()),
         hits_at_1=float((ranks <= 1).mean()),
@@ -138,6 +183,9 @@ def ranking_metrics(
         triples_without_rivals=int((rivals == 0).sum()),
         per_relation_mrr=per_relation,
         per_relation_effective_candidates=per_relation_rivals,
+        relation_mean_mrr=relation_mean(per_relation, relations),
+        relations_averaged=len(relations),
+        per_relation_triples={int(r): int(n) for r, n in zip(*np.unique(triples.rel, return_counts=True))},
     )
 
 
@@ -159,9 +207,10 @@ def evaluate_checkpoint(
     embeddings = full_forward(model, text, categories, graph, device)
     rng = np.random.default_rng(seed)
     triples = inputs.triples[split]
+    relations = supported_relations(np.bincount(triples.rel, minlength=inputs.num_relations), limit)
     if limit is not None and limit < len(triples):
         triples = triples.take(rng.choice(len(triples), size=limit, replace=False))
-    metrics = ranking_metrics(model, embeddings, triples, pools, known, rng, num_candidates=num_candidates)
+    metrics = ranking_metrics(model, embeddings, triples, pools, known, rng, num_candidates=num_candidates, relations=relations)
     return {"checkpoint": str(checkpoint_path), "epoch": saved.get("epoch"), "split": split, **metrics.to_dict()}
 
 
