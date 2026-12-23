@@ -501,34 +501,49 @@ layer from another layer, median R²:
 
 Detail, per layer: [pilot/basis.md](pilot/basis.md).
 
-### 9.2e Does the loss care which way the channels point? Yes.
+### 9.2e Does the model use its channel basis, and which directions do predictions rest on?
 
-9.2d is about what channels represent. This asks whether the model uses the
-basis it is in. After a layer's units are computed, only the ELU acts per
-channel; everything downstream is linear and would absorb a rotation. So the
+9.2d is about what channels represent. These two tests are about function.
+
+**Rotation.** After a layer's units are computed, only the ELU acts per
+channel; everything downstream is linear and would absorb a rotation. The
 test applies the ELU in a rotated basis and rotates back, leaving the model
 otherwise unchanged.
 
-Residual + LayerNorm model so far; the plain model is queued.
+**Removal.** Flatten part of a layer to its mean: the 16 largest principal
+directions, then separately the other 240.
 
-| Rotation | Change in MRR, layers 1 / 2 / 3 |
-|---|---|
-| Random | −0.032 / −0.019 / −0.010 |
-| Onto the layer's principal directions | −0.052 / −0.037 / −0.022 |
-| Within the 16 largest directions only | −0.016 / −0.006 / −0.006 |
-| Within the other 240 only | −0.031 / −0.028 / −0.009 |
-| Destroy the layer, for scale | −0.200 / −0.097 / −0.083 |
+Change in validation MRR, layers 1 / 2 / 3:
 
-- The basis matters: a random rotation costs 12 to 20% of what destroying
-  the layer costs.
-- The principal directions are the worst basis tried.
-- The sensitivity is in the small directions. Rotating among the 16 largest,
-  which hold about 60% of the variance, does little.
+| Intervention | Plain model (0.338 as trained) | Residual + LayerNorm model (0.388) |
+|---|---|---|
+| Rotate: random | −0.051 / −0.048 / −0.069 | −0.032 / −0.019 / −0.010 |
+| Rotate: onto the principal directions | −0.081 / −0.111 / −0.128 | −0.052 / −0.037 / −0.022 |
+| Rotate: within the 16 largest | −0.059 / −0.036 / −0.034 | −0.016 / −0.006 / −0.006 |
+| Rotate: within the other 240 | −0.042 / −0.040 / −0.070 | −0.031 / −0.028 / −0.009 |
+| Remove: the 16 largest | −0.202 / −0.219 / −0.239 | −0.080 / −0.019 / −0.021 |
+| Remove: the other 240 | −0.125 / −0.098 / −0.085 | −0.053 / −0.054 / −0.036 |
+| Destroy the layer | −0.318 / −0.320 / −0.316 | −0.200 / −0.097 / −0.083 |
 
-This revises 9.2d. Channels are close to an arbitrary rotation only in the
-large directions, which carry the inherited content that type and text
-describe. The channel-specific work is in the small directions, which labels
-and references barely reach.
+- **The basis is used.** A random rotation costs 12 to 22% of what
+  destroying the layer costs, in both models. The principal directions are
+  the worst basis tried, everywhere.
+- **The large directions are not a trend to subtract.** In the plain model,
+  removing the 16 largest costs 63 to 75% of the layer's worth. The two
+  best-predicted relations, both about lipids, rest on them alone: they lose
+  most of their MRR without the 16 largest and nothing without the other
+  240. Every other relation needs both parts.
+- **The residual model differs by layer.** Layer 1 behaves like the plain
+  model. In layers 2 and 3 the small directions matter two to three times as
+  much as the large ones, and rotation sensitivity is almost all in the
+  small ones. With a residual connection, later layers add detail to what
+  layer 1 already put in the running state.
+
+This revises 9.2d. "Channels are an arbitrary rotation" holds for what they
+represent, which the large directions dominate, and not for what the model
+does. The large directions are inherited, describable, and what the easy,
+popular relations rest on. The small ones are where labels and references
+barely reach, and where the other relations get much of their score.
 
 Detail and caveats: [pilot/rotation.md](pilot/rotation.md).
 
@@ -597,10 +612,12 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
   what their strongest nodes share (9.2b); and a layer has far fewer
   independent directions than channels (9.2b).
 - That is not the same as the channel basis being unused. Applying a layer's
-  nonlinearity in a rotated basis costs 12 to 20% of the layer's worth, and
-  the cost comes from the small directions (9.2e). What we can describe sits
-  in the large directions; what the model does channel by channel sits in
-  the small ones.
+  nonlinearity in a rotated basis costs 12 to 22% of the layer's worth in
+  both models (9.2e).
+- The few large directions are what we can describe, and they carry the
+  easy, popular relations: the lipid relations rest on them alone. Most
+  other relations also need the many small directions, which labels and
+  references barely reach (9.2e).
 - Much of what can be explained is there before training (9.2, and
   [pilot/untrained-channels.md](pilot/untrained-channels.md)).
 - The labelling method itself is sound as an instrument: it finds nothing
