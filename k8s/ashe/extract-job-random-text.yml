@@ -1,0 +1,40 @@
+# Unit activations of the residual + LayerNorm run trained on random node features, at its best epoch (2).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-extract-random-text
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.extract
+        - --inputs-dir=/workspace/data/inputs_random_text
+        - --output-dir=/workspace/data/activations/residual_layernorm_random_text
+        - --checkpoint
+        - /workspace/data/runs/residual_layernorm_random_text/checkpoint_epoch_0002.pt
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '2'}
+        resources:
+          requests: {cpu: '2', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '2', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

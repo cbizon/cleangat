@@ -80,10 +80,21 @@ def summarize_layer(values: torch.Tensor, top_k: int) -> ChannelSummary:
     )
 
 
-def load_model(checkpoint_path: Path, device: torch.device) -> tuple[GATLinkPredictor, dict]:
+def load_model(checkpoint_path: Path, device: torch.device, random_init_seed: int | None = None) -> tuple[GATLinkPredictor, dict]:
+    """The checkpoint's model; or, with ``random_init_seed``, its architecture with untrained weights.
+
+    The untrained model is the labelling null: whatever its channels can be
+    labelled with, message passing over this graph gives without learning.
+    """
     saved = torch.load(checkpoint_path, map_location=device, weights_only=False)
-    model = GATLinkPredictor(ModelConfig(**saved["model_config"])).to(device)
-    model.load_state_dict(saved["model_state"])
+    if random_init_seed is None:
+        model = GATLinkPredictor(ModelConfig(**saved["model_config"])).to(device)
+        model.load_state_dict(saved["model_state"])
+    else:
+        generator_state = torch.get_rng_state()
+        torch.manual_seed(random_init_seed)
+        model = GATLinkPredictor(ModelConfig(**saved["model_config"])).to(device)
+        torch.set_rng_state(generator_state)
     model.eval()
     return model, saved
 
@@ -115,11 +126,12 @@ def extract(
     device: torch.device,
     top_k: int = DEFAULT_TOP_K,
     max_block_edges: int = DEFAULT_MAX_BLOCK_EDGES,
+    random_init_seed: int | None = None,
 ) -> dict:
     output_dir.mkdir(parents=True, exist_ok=True)
     inputs = load_inputs(inputs_dir)
     graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
-    model, saved = load_model(checkpoint_path, device)
+    model, saved = load_model(checkpoint_path, device, random_init_seed)
     if model.config.in_dim != inputs.feature_dim:
         raise ValueError(f"Checkpoint expects {model.config.in_dim} input features, inputs have {inputs.feature_dim}")
 
@@ -152,7 +164,8 @@ def extract(
 
     manifest = {
         "checkpoint": str(checkpoint_path),
-        "epoch": saved.get("epoch"),
+        "epoch": saved.get("epoch") if random_init_seed is None else None,
+        "weights": "trained" if random_init_seed is None else f"random initialisation, seed {random_init_seed}",
         "inputs_dir": str(inputs_dir),
         "code_commit": code_version(),
         "nodes_tsv_sha256": file_digest(inputs_dir / "nodes.tsv"),
@@ -184,13 +197,18 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K)
     parser.add_argument("--max-block-edges", type=int, default=DEFAULT_MAX_BLOCK_EDGES)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--random-init-seed", type=int, default=None,
+                        help="extract from each checkpoint's architecture with untrained weights (the labelling null)")
     args = parser.parse_args(argv)
     from cleangat.train import pick_device
 
     device = pick_device(args.device)
+    if args.random_init_seed is not None and len(args.checkpoint) > 1:
+        raise SystemExit("--random-init-seed takes one checkpoint: it reads only the architecture, so several would overwrite each other")
     for checkpoint in args.checkpoint:
+        stem = checkpoint.stem if args.random_init_seed is None else f"random_init_seed_{args.random_init_seed}"
         manifest = extract(
-            args.inputs_dir, checkpoint, args.output_dir / checkpoint.stem, device, args.top_k, args.max_block_edges
+            args.inputs_dir, checkpoint, args.output_dir / stem, device, args.top_k, args.max_block_edges, args.random_init_seed
         )
         print(json.dumps({k: v for k, v in manifest.items() if k not in ("quantiles", "layer_files")}), flush=True)
 

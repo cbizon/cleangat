@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from cleangat import train
+from cleangat import replace, score, train
 
 MANIFEST_DIR = Path(__file__).resolve().parent.parent / "k8s" / "ashe"
 
@@ -60,9 +60,46 @@ def test_job_arguments_parse(name, document):
         parser.add_argument("--top-k", type=int)
         parser.add_argument("--max-block-edges", type=int)
         parser.add_argument("--device")
+        parser.add_argument("--random-init-seed", type=int)
         args = parser.parse_args(argv)
         assert all(c.name.startswith("checkpoint_epoch_") for c in args.checkpoint)
         assert len(set(args.checkpoint)) == len(args.checkpoint), "a checkpoint is listed twice"
+        if args.random_init_seed is not None:
+            # it reads only the architecture, and names its directory by the seed: two checkpoints would overwrite each other
+            assert len(args.checkpoint) == 1, f"{name}: a random-initialisation extract takes one checkpoint"
+            assert args.output_dir.name in str(args.checkpoint[0]), f"{name} mixes runs"
+    elif module == "cleangat.score":
+        parser = argparse.ArgumentParser()
+        score.add_arguments(parser)
+        args = parser.parse_args(argv)
+        assert args.checkpoint.name.startswith("checkpoint_epoch_")
+        if args.key is not None:
+            # a blind store holds both models: the pass is what must agree, and --model must be the checkpoint's
+            labelling_pass = args.labels_dir.parent
+            assert args.activations_dir.parent == labelling_pass and args.output.parent == labelling_pass, f"{name} mixes passes"
+            assert labelling_pass not in args.key.parents, f"{name}: the key sits inside what labellers read"
+            assert args.model in str(args.checkpoint) and args.model in args.output.name, f"{name} mixes runs"
+        else:
+            run = args.labels_dir.parent.name
+            assert run in str(args.checkpoint) and run in str(args.activations_dir) and run in str(args.output), f"{name} mixes runs"
+    elif module == "cleangat.replace":
+        parser = argparse.ArgumentParser()
+        replace.add_arguments(parser)
+        args = parser.parse_args(argv)
+        assert args.checkpoint.name.startswith("checkpoint_epoch_")
+        assert args.inputs_dir.is_absolute() and args.output_dir.is_absolute()
+    elif module == "cleangat.rotate":
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--inputs-dir", type=Path, required=True)
+        parser.add_argument("--checkpoint", type=Path, required=True)
+        parser.add_argument("--output", type=Path, required=True)
+        parser.add_argument("--draws", type=int)
+        parser.add_argument("--top", type=int)
+        parser.add_argument("--seed", type=int)
+        args = parser.parse_args(argv)
+        assert args.checkpoint.name.startswith("checkpoint_epoch_") and args.output.is_absolute()
+        assert args.checkpoint.parent.name == args.output.parent.name, f"{name} mixes runs"
+        assert args.output.stem == args.checkpoint.stem, f"{name}: the output is named for another checkpoint"
     else:
         pytest.fail(f"{name} runs {module}, which this test doesn't know how to check")
 
@@ -80,6 +117,10 @@ def test_jobs_meet_the_ashe_requirements(name, document):
     assert _gibibytes(requests["memory"]) <= 8 and _gibibytes(limits["memory"]) <= 8
     assert _gibibytes(requests["ephemeral-storage"]) <= 2 and _gibibytes(limits["ephemeral-storage"]) <= 4
     assert int(requests["cpu"]) <= 4
+    # torch otherwise starts a thread per host core (256 on ASHE's GPU nodes) inside a 2-CPU quota,
+    # and its CPU-side work thrashes: the first replacement sweep ran at 0% GPU for this reason.
+    threads = {e["name"]: e["value"] for e in container["env"]}.get("OMP_NUM_THREADS")
+    assert threads == str(limits["cpu"]), f"{name}: OMP_NUM_THREADS must equal the CPU limit"
 
 
 def _gibibytes(value: str) -> float:
@@ -103,6 +144,35 @@ def test_the_ablation_turns_off_both_flags():
     document = dict(job_manifests())["train-job-ablation.yml"]
     _, argv = command_parts(document)
     assert "--no-residual" in argv and "--no-layernorm" in argv
+
+
+@pytest.mark.parametrize("first,second", [("train-job.yml", "train-job-seed1.yml"), ("train-job-ablation.yml", "train-job-seed1-ablation.yml")])
+def test_a_second_seed_differs_from_the_first_run_only_in_seed_and_output(first, second):
+    manifests = dict(job_manifests())
+
+    def settings(name):
+        parser = argparse.ArgumentParser()
+        train.add_arguments(parser)
+        return vars(parser.parse_args(command_parts(manifests[name])[1]))
+
+    a, b = settings(first), settings(second)
+    assert {k for k in a if a[k] != b[k]} == {"seed", "output_dir"}
+    assert b["seed"] == 1 and b["output_dir"].name == a["output_dir"].name + "_seed1"
+
+
+@pytest.mark.parametrize("first,second", [("train-job.yml", "train-job-random-text.yml"),
+                                          ("train-job-ablation.yml", "train-job-random-text-ablation.yml")])
+def test_a_random_text_run_differs_from_the_first_run_only_in_inputs_and_output(first, second):
+    manifests = dict(job_manifests())
+
+    def settings(name):
+        parser = argparse.ArgumentParser()
+        train.add_arguments(parser)
+        return vars(parser.parse_args(command_parts(manifests[name])[1]))
+
+    a, b = settings(first), settings(second)
+    assert {k for k in a if a[k] != b[k]} == {"inputs_dir", "output_dir"}
+    assert b["inputs_dir"].name == "inputs_random_text" and b["output_dir"].name == a["output_dir"].name + "_random_text"
 
 
 def test_the_staging_pod_requests_no_gpu():

@@ -156,7 +156,25 @@ class GATLinkPredictor(nn.Module):
 
     def score(self, h_src: torch.Tensor, h_dst: torch.Tensor, rel: torch.Tensor) -> torch.Tensor:
         """Logit that ``src -rel-> dst`` is a true edge."""
-        return self.scorer(torch.cat([h_src, h_dst, self.rel_emb(rel)], dim=-1)).squeeze(-1)
+        return self.score_projected(*self.project_for_scoring(h_src, h_dst), rel)
+
+    def project_for_scoring(self, h_src: torch.Tensor, h_dst: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """The scorer's first layer applied to each side separately.
+
+        The first layer is linear in ``[h_s ; h_o ; rel]``, so it splits into
+        one term per side. Projecting every node once and then adding pairs
+        scores millions of candidate edges for the cost of one matrix product
+        per node, which is what ranking under many interventions needs.
+        """
+        weight = self.scorer[0].weight
+        hidden = self.config.hidden
+        return h_src @ weight[:, :hidden].T, h_dst @ weight[:, hidden : 2 * hidden].T
+
+    def score_projected(self, src_part: torch.Tensor, dst_part: torch.Tensor, rel: torch.Tensor) -> torch.Tensor:
+        """Logits from ``project_for_scoring`` outputs, row-aligned with ``rel``."""
+        first = self.scorer[0]
+        rel_part = self.rel_emb(rel) @ first.weight[:, 2 * self.config.hidden :].T + first.bias
+        return self.scorer[2](F.elu(src_part + dst_part + rel_part)).squeeze(-1)
 
 
 def node_features(

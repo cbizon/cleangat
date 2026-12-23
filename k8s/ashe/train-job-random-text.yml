@@ -1,0 +1,51 @@
+# The residual + LayerNorm model trained on random node features.
+#
+# Everything is train-job.yml except the inputs: /workspace/data/inputs_random_text
+# is the same graph and category flags with each node's SapBERT embedding
+# replaced by a fixed random vector (cleangat.random_features). The point is
+# to see how much of what the layers hold comes from the text.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-train-random-text
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.train
+        - --inputs-dir=/workspace/data/inputs_random_text
+        - --output-dir=/workspace/data/runs/residual_layernorm_random_text
+        - --epochs=20
+        - --batch-size=4096
+        - --fanouts
+        - "15"
+        - "10"
+        - "5"
+        - --checkpoint-every=1
+        - --eval-every=1
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '3'}
+        resources:
+          requests: {cpu: '3', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '3', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

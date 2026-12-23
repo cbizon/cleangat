@@ -17,9 +17,15 @@ embed-node-text = "cleangat.text_embeddings:main"
 train-gat = "cleangat.train:main"
 evaluate-gat = "cleangat.evaluate:main"
 extract-activations = "cleangat.extract:main"
+build-blind-units = "cleangat.units:main"
+replace-units = "cleangat.replace:main"
+label-tool = "cleangat.dossier:main"
+score-labels = "cleangat.score:main"
+build-dashboard-data = "cleangat.dashboard_data:main"
 
 [dependency-groups]
 dev = [
+    "matplotlib>=3.9",
     "pytest>=8",
     "pytest-cov>=5",
 ]

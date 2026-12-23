@@ -1,0 +1,795 @@
+# Where we are, from the ground up
+
+*Written 21 December 2026 for a cold read. It assumes nothing from the last
+two days. Every term is defined where it first appears and again in the
+glossary at the end. The detailed documents it summarises are linked in
+section 12.*
+
+---
+
+## 1. The short version
+
+- We trained a graph neural network on ROBOKOP and want to know whether its
+  individual internal numbers ("channels") each compute something a person
+  can state.
+- To find out, AI agents write an explanation for each channel, and we test
+  each explanation.
+- An earlier attempt at this produced 1,032 explanations that had to be
+  thrown away, mostly because the instructions changed while it ran.
+- On 20 December we redesigned the process, added controls, and ran a small
+  **pilot** of 98 units. On 21 December we ran a **second pass** of 192
+  units, most of them fake units of three kinds, to settle what the pilot
+  could only hint at.
+- **The method works as a measuring instrument.** A fake unit with nothing in
+  it beyond node type got no explanation, 48 times out of 48.
+- **But a trained channel is no better explained than a random blend of
+  channels, or a channel of an untrained network.** On how much of the unit
+  the explanation accounts for, the three are indistinguishable.
+- **The reason shows up without any labelling.** A layer's 256 channels move
+  together so much that they amount to a dozen to a few dozen independent
+  directions. A channel is one mix of those, no different in kind from a
+  random mix, and much of that structure is there before training.
+- So the hypothesis as stated, that individual channels are the
+  interpretable thing, is not supported. Section 10 lists what that leaves
+  open and what needs your decision.
+
+## 2. The project
+
+**The question.** In language models, people ask what each internal unit
+computes. We are asking the same of a graph neural network. The hypothesis is
+that the individual channels of a graph attention network (GAT) are
+interpretable, one at a time.
+
+**The graph.** ROBOKOP, filtered: 316,952 nodes (genes, chemicals, diseases,
+pathways, anatomy and so on), 7.4 million edges of 207 types.
+
+**The model.** A GAT trained to predict missing edges. It has three layers.
+Each layer gives every node a new list of 256 numbers, computed from the
+node's neighbours.
+
+- A **channel** is one of those 256 positions. "Layer 2, channel 47" is one
+  number at every node in the graph.
+- A **unit** is one channel at one layer. Three layers of 256 channels is
+  **768 units per model**.
+- A unit can be strongly positive at some nodes and strongly negative at
+  others, and the two ends can mean different things. Each end is called a
+  **pole**. We try to explain both.
+
+**What each node starts with.** Two things, both given, not learned: a
+SapBERT embedding of the node's name and description (768 numbers summarising
+its text), and its Biolink categories. This matters later: the model can read
+a node's text.
+
+## 3. Why there are two models
+
+We trained the same network twice, differing in exactly two standard
+components:
+
+- **Residual connections.** Each layer *adds* its output to what was there
+  before, instead of replacing it.
+- **LayerNorm.** After each layer, each node's 256 numbers are rescaled
+  against each other.
+
+| Name in the code | What it is | Edge-prediction quality (MRR) |
+|---|---|---|
+| `residual_layernorm` | has both components | 0.39 |
+| `plain` | has neither | 0.33 |
+
+That is all "the residual model" and "the plain model" mean. They are the
+same architecture and data with those two switches on or off.
+
+**Why bother.** A recent essay ("Neural Networks Are Already Clean", referred
+to in the repo as Paper 18) claims that networks without residual connections
+and LayerNorm have messier, less interpretable units. Nobody has tested the
+two components in isolation. Ours is small enough to train both ways in a
+day. So the project has two goals: explain the units, and see whether the two
+models differ in how explainable their units are.
+
+Two models times 768 units is the **1,536 units** the full job would cover.
+
+**One caution that comes up again.** There is one training run of each
+model. Any difference between them describes these two runs, not
+architectures in general.
+
+## 4. What "labelling a unit" means
+
+A **labeller** is an AI agent. For each unit it is given a **dossier**: a
+long document listing the 200 nodes where the unit is highest and the 200
+where it is lowest, with names and descriptions, plus statistics.
+
+The labeller writes a **label**, which has two parts for each pole:
+
+- **Text**: one or two sentences. Example from the pilot: "nuclear
+  transcription and chromatin machinery, and compounds that inhibit nuclear
+  genes".
+- **Rule**: the same claim written so a computer can evaluate it at every
+  node. Example: "count of neighbours that sit under the GO term
+  *nucleoplasm*".
+
+**A rule gives a number at every node, not just yes or no.** A rule is made
+of up to three *terms* per pole. A term can be yes-or-no ("is a small
+molecule": 1 or 0) or graded ("how many genes affect this node's transport":
+0, 1, 2, ...). To turn the rule into a prediction of the unit, each term gets
+a weight, fitted to the data, and the weighted terms are added to the average
+for the node's type. So the prediction is a continuous number. Six worked
+examples, with the real values beside the predicted ones, are in
+[pilot/examples.md](pilot/examples.md).
+
+The rule is what gets tested. Rules may only refer to facts about the graph:
+a node's type, its source vocabulary, counts of neighbours by edge type, its
+degree, its place in the ontology hierarchy, patterns in its name.
+
+**Rules may not use the text embedding.** If they could, any unit could be
+"explained" by fitting a formula to the embedding, and every unit would pass.
+The cost is that a unit which responds to what a node's text says cannot be
+captured by a rule.
+
+## 5. How a label is judged
+
+**Node type is free.** A lot of any unit is just "genes are high, diseases
+are low". Every label gets that for nothing. A label is judged only on what
+it adds beyond node type.
+
+Three measurements:
+
+1. **Fit ("added R²").** How much of the unit's variation the rule explains,
+   beyond what node type explains. 0 means the rule adds nothing; 0.14 means
+   it explains another 14% of the variation.
+2. **Precision.** Take the 1% of nodes where the unit is strongest. Take the
+   nodes the rule ranks highest. What share of the rule's picks are really in
+   that top 1%? Picking at random gives 1%.
+3. **Replacement.** Put the rule's numbers into the model in place of the
+   real unit and see how much the model's behaviour changes. If the model
+   behaves the same, the rule captured what the unit does. This is the test
+   the whole design exists for.
+
+**Held-out nodes.** The labeller only ever sees half the nodes. Labels are
+scored on the other half, so a labeller cannot tune a rule to the answers.
+
+**Verdict.** Each label also carries a one-word summary:
+
+- `feature`: a real graph pattern beyond node type.
+- `block`: the pole is one big family of near-identical nodes (for example
+  thousands of lipid pathways that differ only in a fatty-acid chain).
+- `type`: essentially just node type.
+- `text`: a theme in the nodes' own text that no rule can express.
+- `mixed`: several unrelated things.
+- `unclear`: nothing explains it.
+
+## 6. How we got here
+
+**18 December: the first pass.** Agents labelled 1,032 units. All were
+discarded. The instructions were edited 15 times while the pass ran, and on
+the same layers the share called `feature` moved by 35 points depending on
+which version of the instructions an agent had. Two tool faults also meant
+labellers were shown a small, unrepresentative sample of each pole.
+
+**After that, a nine-unit trial** on fixed tooling changed four of eight
+verdicts. A new pass was paused before it started.
+
+**20 December: the strategy document.** You wrote down the plan and asked me
+to critique it. Two rounds of critique followed: mine, then six further
+problems you raised with my revision. The plan was revised each time.
+
+**The main changes from the critique**, each explained in section 7:
+
+- Add fake units as controls.
+- Hide from the labeller which model a unit came from.
+- Have some units labelled twice.
+- Measure how much a unit's text explains.
+- Stop trusting a number that the labeller could see while writing the rule.
+- Run a small pilot before committing to all 1,536 units.
+
+**20 December, later: built and ran the pilot.** That is everything in
+sections 8 and 9.
+
+## 7. The controls, and what each is for
+
+### Null units
+
+A **null unit** is a fake unit mixed in among the real ones. The labeller
+does not know it is fake. If fake units get explanations as good as real
+ones, the explanations are not telling us about the model. There are two
+kinds, and they test different things.
+
+- **Rotated direction.** A random blend of all 256 channels of one layer of a
+  trained model. *Tests whether a single channel is special.* If a random
+  blend is as explainable as a channel, then perhaps the layer as a whole is
+  describable, but individual channels are not the meaningful thing, and the
+  hypothesis as stated fails.
+- **Random-initialisation channel.** A channel from the same network before
+  any training, run over the same graph. *Tests whether training matters.* An
+  untrained network still passes numbers along the graph's edges, so its
+  channels still reflect node type and neighbour counts. If those are as
+  explainable as trained channels, the explanations describe the graph, not
+  anything the model learned.
+
+  An untrained channel is not empty. The network's input is the text
+  embedding, so before training each channel is a random mix of the text of a
+  node and its neighbours, plus a random score for each kind of edge the node
+  has. Yes, that means it is largely the text embeddings. What that implies
+  for the rule against using text is in
+  [pilot/untrained-channels.md](pilot/untrained-channels.md).
+
+- **Type-shuffled channel** (added for the second pass). A real channel with
+  its values dealt out again at random among nodes of the same type. It keeps
+  the channel's average for each node type and nothing else, so its strongest
+  nodes are a random draw with that channel's type bias. *Tests whether
+  labellers invent patterns, and whether the scoring rewards nothing.* It
+  should get no explanation and score zero.
+
+### Duplicates
+
+Some real units are labelled a second time by a different agent, to see how
+much two labellers agree. Half of the second labellers see the same half of
+the nodes as the first; half see the other half.
+
+### Blinding
+
+Labellers are not told which model a unit came from or whether it is real.
+Units are handed out under shuffled row numbers. Every value is shown
+rescaled, because the plain model's channels are about twice as wide and the
+raw scale would give it away. At the end of each label the labeller guesses
+the model and whether the unit is real, so we can check the blinding worked.
+
+It turned out the blinding was only partial: for most of both passes the
+labellers had also been shown, by the app and without anyone intending it,
+the messages in which the design was discussed. Section 9.1 and
+[pilot/blinding.md](pilot/blinding.md) say what that did and did not affect.
+
+### The text reference
+
+For every unit we also fit a simple formula from the text embedding to the
+unit. It is not an explanation. It is a yardstick: it says how much of the
+unit is in the nodes' text, which rules are not allowed to use.
+
+### Other scoring changes
+
+- Precision is reported on the held-out half, not the half the labeller saw.
+- Precision is also computed inside a node type, so a rule gets no credit for
+  merely naming the type.
+- Precision is reported at three sizes of "strongest": 0.1%, 1% and 5%.
+- A label is also tested with its numbers shuffled onto the wrong nodes. A
+  real label has to beat its own shuffle.
+
+## 8. The pilot: what was run
+
+**98 units**, handed out in 13 batches of up to 8:
+
+| What | How many |
+|---|---|
+| Real channels (11 per layer, per model) | 66 |
+| Rotated directions (2 per layer, per model) | 12 |
+| Random-initialisation channels (2 per layer, per model) | 12 |
+| Duplicates of real channels | 8 |
+
+All labelled by Claude Opus 5.5 agents, four running at a time. Then scored
+on the ASHE cluster.
+
+**What went wrong along the way:**
+
+- The first four batches were initially labelled by a different model (Fable
+  5.2). Those 32 labels were set aside when two tool faults turned up and
+  you decided to use Opus 5.5 throughout. The whole pilot was then relabelled.
+- **Tool fault 1.** For the negative pole, the tool that tells a labeller how
+  good each part of a rule is always said 0%. This fault was older than the
+  pilot. Fixed.
+- **Tool fault 2.** A duplicate shown the other half of the nodes printed
+  slightly different counts from its neighbours, so a labeller could see it
+  was odd. Fixed.
+- Opus 5.5's safety filter stopped three batches partway on a biology flag.
+  The seven units they had not finished were labelled one agent per unit.
+- Your usage limit interrupted the run twice. Agents were resumed where they
+  stopped.
+
+## 8a. The second pass: what was run
+
+**192 units**, 21 December, in 24 batches of 8, four agents at a time:
+
+| What | Per model | Total |
+|---|---|---|
+| Real channels (8 per layer) | 24 | 48 |
+| Random blends | 24 | 48 |
+| Untrained channels | 24 | 48 |
+| Type-shuffled channels | 24 | 48 |
+
+Same guide and same tools as the pilot, so the two can be pooled. Scored so
+far on fit and precision; the replacement test has not been run on it.
+
+**What went wrong along the way:**
+
+- **The blinding leak was found during this pass** (section 9.1). Batches 1
+  to 21 were labelled with it in place.
+- **Batches 22 to 24 were labelled blind, and on a newer model.** Opus 5.6
+  was released during the run, and you chose to use it for the last three
+  batches. So those 24 units differ from the rest in two ways at once.
+- The usage limit interrupted the run once, and the app restarted once. The
+  three batches running at the restart were redone from scratch.
+- No batch was stopped by the safety filter.
+
+## 9. Results
+
+Sections 9.1 and 9.2 pool the pilot and the second pass. Sections 9.3 to 9.6
+are from the pilot alone.
+
+Each result below ends with a link to a page that says exactly what was run,
+how the number was calculated, and shows the data behind it.
+
+### 9.1 Did the machinery work? Mostly.
+
+- All 290 labels across the two passes are valid and were scored.
+- **Labellers did not overfit.** In the pilot, precision on the nodes they
+  never saw (24.9%) matched precision on the nodes they did (24.8%).
+- **Labellers could not tell real channels from random blends or untrained
+  channels.** In the second pass they guessed "control" for 4 of those 96
+  fake units, and for 1 of 48 real channels. Guesses of which model a unit
+  came from were at chance in both passes.
+- **Blinding was only partial.** For 266 of the 290 labels, the labeller had
+  been shown your recent messages to me, word for word, alongside its
+  instructions. That is something the app does when a session is in "auto"
+  permission mode. So those labellers knew what *kinds* of fake unit existed.
+  They did not know which unit was which, and their guesses show they could
+  not work it out. The last 24 units were labelled with that switched off.
+
+Detail: [pilot/blinding.md](pilot/blinding.md).
+
+### 9.2 Are real channels more explainable than fake ones? No.
+
+Medians over units, both passes pooled. Rows are kinds of unit, columns are
+models.
+
+**How much the label explains beyond node type (added R²; higher is
+better):**
+
+| Kind of unit | Model with residual + LayerNorm | Plain model | Both |
+|---|---|---|---|
+| Real channels (114) | 0.07 | 0.08 | 0.08 |
+| Random blends of channels (60) | 0.07 | 0.11 | 0.09 |
+| Untrained channels (60) | 0.05 | 0.07 | 0.06 |
+| Type-shuffled channels (48) | 0.00 | 0.00 | 0.00 |
+
+**How often the label is right about the strongest 1% (precision; chance is
+1%):**
+
+| Kind of unit | Model with residual + LayerNorm | Plain model | Both |
+|---|---|---|---|
+| Real channels (114) | 41% | 42% | 41% |
+| Random blends of channels (60) | 26% | 37% | 32% |
+| Untrained channels (60) | 34% | 28% | 31% |
+| Type-shuffled channels (48) | 0% | 0% | 0% |
+
+What this says:
+
+- **The method can tell something from nothing.** Type-shuffled units got no
+  explanation 48 times out of 48 and score zero. Labellers do not invent
+  patterns, and the scoring does not reward nothing.
+- **On the first measure, real channels are not distinguishable from random
+  blends or from untrained channels.** Pick a real channel and a fake one at
+  random, and the real one scores higher 47% of the time against blends and
+  56% against untrained channels. Neither is distinguishable from 50%.
+- **The pilot's hint about untrained channels did not hold.** With 12
+  untrained units it looked as if they were explained worse (71%, p = 0.02).
+  With 60 that has faded (56%, p = 0.16).
+- **On the second measure, real channels have a small edge**, about 10
+  points. It goes away when precision is measured inside node types, and
+  precision has a known flaw (it depends on how a rule happens to be
+  written), so this is weak evidence.
+- **It is not a few lucky units.** The distributions overlap across their
+  whole range; the plot of every unit is on the linked page.
+- Labellers called 47 of the 96 blends and untrained channels in the second
+  pass `feature`, against 18 of the 48 real channels.
+
+Detail, with every unit plotted: [pilot/real-against-fake.md](pilot/real-against-fake.md).
+
+### 9.2a Are a unit's strongest nodes different from random nodes?
+
+A new check, run after the pilot, needing no labels. For each unit, compare
+the 200 nodes where it is strongest with 200 nodes picked at random, and
+with 200 picked at random but matching the same node types.
+
+- **Real channels:** for about a third of poles the strongest 200 are clearly
+  more alike than random nodes of the same types. For the other two thirds
+  they are not, on text, source or near-duplicate families.
+- **Random blends:** the same picture as real channels.
+- **Untrained channels:** indistinguishable from random nodes of the same
+  types in what they are about.
+- **All three kinds** pick nodes that are alike in how *connected* they are,
+  untrained channels most of all. That is something a rule can always
+  describe, for a real unit or a fake one.
+
+Detail: [pilot/strongest-against-random.md](pilot/strongest-against-random.md).
+
+### 9.2b How many things is a layer doing, and is a channel a special view of them?
+
+Also run after the pilot, and also needing no labels. It reads the model's
+activations directly.
+
+- **A layer's 256 channels amount to far fewer independent directions.**
+  At layer 3: 12 in the trained plain model, 35 in the trained residual
+  model. Untrained, both have 17 to 19.
+- **Message passing loses most of them before any training.** The untrained
+  models fall from about 62 directions at the input to under 20 by layer 3.
+- **Training moves the two models in opposite directions.** The plain model
+  collapses further; the residual model recovers.
+- **A single channel looks like a random blend of channels.** On how
+  selective it is, on whether its strongest nodes have anything in common,
+  and on how far it lines up with the layer's main directions, channels and
+  random blends give the same numbers, in every layer of every model.
+- **The layer's main directions are more coherent than its channels.** Their
+  strongest nodes are more alike than a channel's.
+- **In the plain model the main directions are lipid families.** The largest
+  direction of layer 3 is triglyceride species at one end; the next two are
+  cardiolipin pathways.
+
+This is the strongest evidence so far against the hypothesis as stated: it
+does not depend on labellers, rules or precision, and it says a channel is
+not a privileged way to look at a layer in either model.
+
+Detail, per layer and model: [pilot/directions.md](pilot/directions.md).
+
+### 9.2c Do principal directions label better than channels? No, but rank sorts them.
+
+A third pass ("run3") labelled 168 blind units on Opus 5.6: 96 principal
+directions of the trained models (the 16 largest per layer), 24 of the
+untrained models (the 4 largest per layer), 24 channels and 24 random
+blends. All 168 were labelled, four of them on Opus 5.0 after Opus 5.6's
+safeguards stopped them twice.
+
+- Taken together, principal directions label no better than channels: the
+  label adds a median 0.14 R² to node type for directions and 0.20 / 0.16
+  for channels (plain / residual model). Precision is the same.
+- Rank matters a great deal. For the 4 largest directions of a layer the
+  label adds a median 0.30 / 0.26; for ranks 9 to 16 it adds 0.08 / 0.10.
+  The largest directions are node type and the big redundant families.
+- The small directions are not noise: the text embedding explains a further
+  0.39 / 0.34 of them after the label.
+- The largest directions of an untrained model label as well as those of
+  the trained model, rank for rank. They come from the inputs and the
+  graph, not from training.
+
+Detail and a plot: [pilot/principal-directions-labelled.md](pilot/principal-directions-labelled.md).
+Every direction's label in words: [pilot/principal-labels.md](pilot/principal-labels.md).
+
+### 9.2d Are channels just a rotation of a few real directions? Nearly.
+
+Two label-free tests of that idea, over all nodes.
+
+**How explainability is spread over a basis.** For a fixed linear reference
+(node type, or type plus text), the variance-weighted average R² over a
+complete orthogonal basis is the same in every basis. So for such a
+reference, "do channels explain better than blends on average" has no
+content. A basis can only change how unevenly the R² is spread.
+
+- Principal directions spread it very unevenly (standard deviation 0.16 to
+  0.30 across a layer).
+- In the untrained models, channels spread it exactly as a random orthogonal
+  basis does. Their channels are a generic rotation.
+- In the trained models, channels are a little more uneven than any of 50
+  random bases, in every layer: typically 15 to 20% more, and 65% more in the
+  plain model's layer 1 against type and text. They are still far closer to a
+  random basis than to the principal directions.
+- A channel's R² is largely, not wholly, what its mix of principal
+  directions predicts (correlation 0.72 to 0.87 in trained layers, 0.50 in
+  the plain model's layer 1).
+
+So for what channels represent, the rotation picture is right to a first
+approximation, and training adds a small amount of structure to the channel
+basis that an untrained model does not have. Whether the model uses that
+basis is a separate question, and the answer is yes (9.2e).
+
+**Do layers share a subspace?** Predicting the 4 largest directions of one
+layer from another layer, median R²:
+
+| Comparison | Best single direction | The 4 largest together | 4 random blends | All 256 channels |
+|---|---|---|---|---|
+| A trained layer from the layer before | 0.36 to 0.46 | 0.68 to 0.86 | 0.14 to 0.29 | 0.91 to 0.99 |
+| A trained layer from the same layer untrained | 0.31 to 0.41 | 0.41 to 0.64 | 0.12 to 0.21 | 0.83 to 0.91 |
+| The plain model from the residual model | 0.30 to 0.33 | 0.50 to 0.60 | 0.14 to 0.17 | 0.92 to 0.94 |
+
+- Between adjacent layers the individual directions match poorly but the
+  subspace mostly carries over. That is why the labels seem to shift from
+  layer to layer while the kind of thing labelled stays the same: the axes
+  rotate inside a space that largely persists.
+- Nearly everything in a layer's largest directions is linearly present
+  somewhere in the layer before (0.91 to 0.99).
+- Most of what is in a trained layer's largest 4 directions is already
+  linearly present in the untrained layer (0.83 to 0.91), but not in its
+  largest 4 (0.41 to 0.64). Training mostly re-ranks what is there. For the
+  largest 16 the ceiling is about 0.75, so roughly a quarter of that is new.
+- The two trained models hold nearly the same things (0.92 to 0.94) and rank
+  them differently.
+
+Detail, per layer: [pilot/basis.md](pilot/basis.md).
+
+### 9.2e Does the model use its channel basis, and which directions do predictions rest on?
+
+9.2d is about what channels represent. These two tests are about function.
+
+**Rotation.** After a layer's units are computed, only the ELU acts per
+channel; everything downstream is linear and would absorb a rotation. The
+test applies the ELU in a rotated basis and rotates back, leaving the model
+otherwise unchanged.
+
+**Removal.** Flatten part of a layer to its mean: the 16 largest principal
+directions, then separately the other 240.
+
+Change in validation MRR, layers 1 / 2 / 3:
+
+| Intervention | Plain model (0.338 as trained) | Residual + LayerNorm model (0.388) |
+|---|---|---|
+| Rotate: random | −0.051 / −0.048 / −0.069 | −0.032 / −0.019 / −0.010 |
+| Rotate: onto the principal directions | −0.081 / −0.111 / −0.128 | −0.052 / −0.037 / −0.022 |
+| Rotate: within the 16 largest | −0.059 / −0.036 / −0.034 | −0.016 / −0.006 / −0.006 |
+| Rotate: within the other 240 | −0.042 / −0.040 / −0.070 | −0.031 / −0.028 / −0.009 |
+| Remove: the 16 largest | −0.202 / −0.219 / −0.239 | −0.080 / −0.019 / −0.021 |
+| Remove: the other 240 | −0.125 / −0.098 / −0.085 | −0.053 / −0.054 / −0.036 |
+| Destroy the layer | −0.318 / −0.320 / −0.316 | −0.200 / −0.097 / −0.083 |
+
+- **The basis is used.** A random rotation costs 12 to 22% of what
+  destroying the layer costs, in both models. The principal directions are
+  the worst basis tried, everywhere.
+- **The large directions are not a trend to subtract.** In the plain model,
+  removing the 16 largest costs 63 to 75% of the layer's worth. The two
+  best-predicted relations, both about lipids, rest on them alone: they lose
+  most of their MRR without the 16 largest and nothing without the other
+  240. Every other relation needs both parts.
+- **The residual model differs by layer.** Layer 1 behaves like the plain
+  model. In layers 2 and 3 the small directions matter two to three times as
+  much as the large ones, and rotation sensitivity is almost all in the
+  small ones. With a residual connection, later layers add detail to what
+  layer 1 already put in the running state.
+
+This revises 9.2d. "Channels are an arbitrary rotation" holds for what they
+represent, which the large directions dominate, and not for what the model
+does. The large directions are inherited, describable, and what the easy,
+popular relations rest on. The small ones are where labels and references
+barely reach, and where the other relations get much of their score.
+
+Detail and caveats: [pilot/rotation.md](pilot/rotation.md).
+
+### 9.2f What a second seed and a no-text run show
+
+Four more training runs, each identical to one of the first two except for
+one thing: a different random seed, or node features with no text in them.
+For the no-text runs each node's SapBERT embedding is replaced by a fixed
+random vector. Category flags and edges are kept. The vector still tells
+nodes apart, so a model can memorise a node; it loses what the text says
+about which nodes are alike.
+
+Best validation MRR:
+
+| Model | First seed | Second seed | No text |
+|---|---|---|---|
+| Plain | 0.338 (epoch 5) | 0.306 (epoch 5) | 0.267 (epoch 3) |
+| Residual + LayerNorm | 0.388 (epoch 12) | 0.399 (epoch 18, flat from 8) | 0.297 (epoch 2) |
+
+**A second seed gives the same kind of layer, a largely shared space, and a
+different basis.**
+
+- Layer statistics repeat almost exactly: 28 / 17 / 12 effective directions
+  in the plain model against 30 / 17 / 11, and 36 / 31 / 35 in the residual
+  model against 33 / 31 / 35. The difference between the two architectures
+  is not a seed effect.
+- One run's 16 largest directions, taken together, predict the other's at
+  0.61 to 0.70. The best single direction manages 0.24 to 0.33.
+- A whole layer predicts a channel of the other run at 0.72 to 0.90.
+- Channels do not pair up. For a channel of one run, the best-matching
+  channel of the other run does no better than the best of a random set of
+  axes in the other run's layer (0.16 to 0.40 against 0.15 to 0.37).
+
+Put with 9.2e: each run uses its channel basis, and each run has a different
+one. What training finds reproducibly is the space, not the axes. A channel
+has no counterpart in another run, which is a second reason a per-channel
+label is not a finding about the model.
+
+**Without text the score drops by about a quarter and the large structure
+stays.**
+
+- The largest directions of the no-text models are the same things as
+  before: the cardiolipin and triacylglycerol pathway series, triacylglycerol
+  and phospholipid species, anatomy. That structure comes from the graph,
+  not from the text.
+- The layers are, if anything, lower-dimensional: the plain model's layer 3
+  has 7 effective directions, with 92% of its variation in the 16 largest.
+- The real text embedding still explains much of these layers although the
+  model never saw it: type and text together explain 0.36 / 0.58 / 0.66 of
+  the plain no-text layers (0.69 / 0.70 / 0.67 with text). The graph carries
+  much of what the text says.
+- The with-text and no-text models differ most at layer 1 and converge with
+  depth in the plain model. By layer 3 the no-text model predicts a channel
+  of the with-text model at 0.82, where a second seed manages 0.90. In the
+  residual model they stay further apart (0.54 against 0.74), as expected
+  when the input is carried forward by the residual connection.
+
+So the text is not where the big structure comes from. It contributes about
+a quarter of the score and most of layer 1; deeper in, the graph's own
+neighbourhoods produce nearly the same layer.
+
+Detail, per layer: [pilot/runs.md](pilot/runs.md).
+
+Every rule the labellers wrote, with its scores and whether it uses
+connectedness, named biology or both, is tabulated by kind of unit in
+[pilot/rule-kinds.md](pilot/rule-kinds.md).
+
+### 9.3 Do two labellers agree? Moderately.
+
+A rule can be run at every node to give a column of numbers. Two labellers'
+rules for the same unit give two columns, and the correlation between them
+says whether they pick out the same nodes.
+
+On the 8 duplicated units that correlation is about 0.7 to 0.75 on average,
+ranging from 0.41 to 0.97. In words, the two labellers described the same
+thing in all eight cases; where the number is low, they turned the same idea
+into different rules. Eight pairs is too few to say more.
+
+Detail, with a scatter plot for each pair and what each labeller wrote:
+[pilot/duplicates.md](pilot/duplicates.md).
+
+### 9.4 How much is in the text? A lot.
+
+The text yardstick explains about 60% of a typical unit. The labels explain
+about 30%. This holds for every one of the 98 units, fake ones included.
+
+So roughly half of what these units do, that we can account for at all, is
+in the nodes' text and out of reach of any rule.
+
+Detail: [pilot/text-reference.md](pilot/text-reference.md).
+
+### 9.5 Do the labels describe what the model uses? Partly.
+
+Replacement test, real channels only:
+
+- A single unit barely affects the model. Switching one off changes its
+  predictions very slightly. This was already known.
+- **57 of 66 labels beat their own shuffle.** A shuffle takes the label's
+  predicted values and reassigns them at random among nodes of the same
+  type: same values, wrong nodes. If the real label is no better than that,
+  its rule was not picking out nodes the model cares about. Most labels are
+  better, **but only by about 10%.**
+- **A label recovers about a quarter** of what its unit contributes. Node
+  type alone recovers a sixth to a tenth.
+
+Detail: [pilot/replacement.md](pilot/replacement.md).
+
+### 9.6 Other things that showed up
+
+- **Rules describe broad groups, not the extremes.** Precision is 4% against
+  the strongest 0.1% of nodes, 25% against 1% and 50% against 5%.
+- **A few lipid families dominate.** The same large families of near-identical
+  lipid pathways and lipid species turn up as a pole in a large share of
+  units. Labellers mostly had to pick them out by patterns in their names.
+- **Some units are flat at the top.** In three units about 7,000 nodes sit at
+  nearly the same value, so "the strongest 1%" is an arbitrary 1,589 of them
+  and no rule can score well. Precision is the wrong measure there.
+
+## 10. Where this leaves the project, and what needs deciding
+
+**What now looks settled:**
+
+- Individual channels are not a privileged thing to describe in these
+  models. Three independent lines agree: random blends are explained as well
+  as channels (9.2); channels look like random blends in selectivity and in
+  what their strongest nodes share (9.2b); and a layer has far fewer
+  independent directions than channels (9.2b).
+- That is not the same as the channel basis being unused. Applying a layer's
+  nonlinearity in a rotated basis costs 12 to 22% of the layer's worth in
+  both models (9.2e).
+- The few large directions are what we can describe, and they carry the
+  easy, popular relations: the lipid relations rest on them alone. Most
+  other relations also need the many small directions, which labels and
+  references barely reach (9.2e).
+- Much of what can be explained is there before training (9.2, and
+  [pilot/untrained-channels.md](pilot/untrained-channels.md)).
+- The labelling method itself is sound as an instrument: it finds nothing
+  where there is nothing (9.2), and independent labellers describe the same
+  thing (9.3).
+
+**What needs your decision:**
+
+1. **Whether to label all 1,536 channels at all.** The case for it was that
+   channels are the unit of meaning. That case is now weak. The pilot and the
+   second pass together ran into your usage limit three times for 290 units.
+2. **What to do now that directions have been labelled (9.2c).** Switching
+   from channels to principal directions did not make units more
+   explainable. The largest few per layer are coarse and are there before
+   training; the rest follow the text. The open question is what training
+   adds, which means comparing trained with untrained directions directly,
+   not labelling more units.
+3. **What the comparison between the two models should be.** The clearest
+   difference found so far needs no labels: after training, the plain model's
+   last layer has 12 independent directions and the residual model's has 35.
+   One training run of each is still the limit on what can be claimed.
+4. **What to do about text.** About 60% of a unit is a simple function of the
+   node's own text, which rules cannot use. Any count of "explained" units
+   mostly measures how structural a unit is.
+5. **How precision should be scored.** As defined it depends on how a rule
+   is written, and it is meaningless for units that are flat at the top.
+   Fit has neither problem. Precision needs redefining before it is used as a
+   gate again.
+6. **Rulings the labellers asked for:** whether a list of gene names or a
+   pattern over lipid chain names counts as an explanation, and which wins
+   when a term improves fit but wrecks precision.
+7. **Whether to run the replacement test on the second pass.** It needs the
+   ASHE cluster. It can only be run on the 48 real channels, so it would not
+   bear on real against fake.
+8. **Whether the data should change.** A ninth of the nodes are near-identical
+   lipid pathways and species. They dominate what the model predicts well and
+   what its layers encode. Rebalancing or collapsing them would be a
+   different experiment.
+
+## 11. Glossary
+
+- **GAT**: graph attention network, the kind of model trained here.
+- **Channel**: one of the 256 numbers a layer gives each node.
+- **Unit**: one channel at one layer. 768 per model.
+- **Pole**: the high end or the low end of a unit.
+- **Residual model / `residual_layernorm`**: the model trained with residual
+  connections and LayerNorm.
+- **Plain model / `plain`**: the same model trained without them.
+- **Labeller**: an AI agent that writes an explanation for a unit.
+- **Dossier**: the document a labeller reads about one unit.
+- **Label**: the explanation: text plus a rule, for each pole.
+- **Rule**: a formula over graph facts that gives one number per node.
+- **Node type is free**: a label is judged only on what it adds beyond node
+  type.
+- **Added R²**: how much of a unit the rule explains beyond node type.
+- **Precision**: of the nodes a rule ranks highest, the share that are really
+  among the unit's strongest 1%.
+- **Held-out half**: the half of the nodes a labeller never sees, used for
+  scoring.
+- **Replacement**: putting a rule's numbers into the model in place of the
+  unit, to see whether the model behaves the same.
+- **Null unit**: a fake unit used as a control. A **rotated direction** (a
+  random blend of real channels), a **random-initialisation channel** (from
+  an untrained network), or a **type-shuffled channel** (a real channel with
+  its values shuffled among nodes of the same type).
+- **Principal direction**: a combination of a layer's channels along which
+  nodes vary most. The first is the single biggest pattern in the layer, the
+  second the biggest remaining one, and so on.
+- **Effective directions**: how many equally important independent
+  directions a layer's 256 channels are worth.
+- **Duplicate**: a real unit labelled a second time by another agent.
+- **Blind store**: the set of units as handed to labellers, with shuffled
+  row numbers and nothing to say what each one is.
+- **Text reference / text probe**: a formula from a node's text embedding to
+  the unit, used as a yardstick.
+- **Block**: a large family of near-identical nodes that owns a pole.
+- **Pilot**: the 98-unit trial run on 20 December.
+- **Second pass**: the 192-unit run on 21 December, three quarters of it fake
+  units.
+- **ASHE**: the cluster where training and scoring jobs run.
+
+## 12. Where things are
+
+**Documents**, all in `docs/`:
+
+- [results.md](results.md): the model, the graph and the training runs.
+- [labelling-guide.md](labelling-guide.md): the instructions labellers read.
+- [labelling-strategy.md](labelling-strategy.md): the design, as revised
+  after critique. Not revised in light of the results.
+- [pilot-results.md](pilot-results.md): the pilot in full detail, with every
+  number behind section 9.
+- `pilot/`: one page per conclusion in section 9, each with what ran, the
+  calculation and a plot. Also [worked examples](pilot/examples.md),
+  [what an untrained channel is](pilot/untrained-channels.md),
+  [what a layer's channels amount to](pilot/directions.md),
+  [whether channels are a rotation of a few directions](pilot/basis.md),
+  [whether the loss cares which way channels point](pilot/rotation.md),
+  [labelling principal directions](pilot/principal-directions-labelled.md),
+  [every rule and what it uses](pilot/rule-kinds.md) and
+  [how the blinding held](pilot/blinding.md).
+- [replacement-first-look.md](replacement-first-look.md): how the replacement
+  test works.
+
+**Code**: branch `labelling`. It has not been pushed. All tests pass.
+
+**Data**, under `data/` and not in git:
+
+- `data/labels/pilot/`: what the labellers read and wrote.
+- `data/labels/pilot-key/`: what each unit really was, and the scores.
+- `data/labels/pilot-archive/`: the 32 set-aside first-pass labels.
+- `data/labels/run2/`, `data/labels/run2-key/`: the same for the second
+  pass, with a record of which batch was labelled under which conditions.
+- `data/labels/run2-archive/`: 17 labels from three batches that were
+  interrupted and then redone.
+- `data/directions.json`: the numbers behind the direction analysis.

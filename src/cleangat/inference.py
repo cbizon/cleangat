@@ -57,23 +57,38 @@ def full_forward(
     device: torch.device,
     on_layer: Callable[[int, torch.Tensor], None] | None = None,
     max_block_edges: int = DEFAULT_MAX_BLOCK_EDGES,
+    start_layer: int = 0,
+    h: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Final-layer embeddings for every node.
 
     ``on_layer(index, values)`` is called with ``h_0`` (index 0) and each
     layer's pre-activation ``z`` (index 1..L) as they are finished, so a
     caller can write them out without holding them all.
+
+    To resume part way, pass ``h``, the state after ``start_layer`` layers
+    (``h_0`` is the input projection), and only the layers after it run.
+    Replacement tests use this: an intervention at layer k sets ``h_k`` and
+    the rest of the stack runs from there, so ``text`` and ``categories`` are
+    not read.
     """
+    if not 0 <= start_layer <= len(model.convs):
+        raise ValueError(f"start_layer must be in 0..{len(model.convs)}, got {start_layer}")
+    if (start_layer > 0) != (h is not None):
+        raise ValueError("Pass h exactly when start_layer > 0")
     model.eval()
     indptr = torch.as_tensor(graph.indptr, device=device)
     src_all = torch.as_tensor(graph.src.astype(np.int64), device=device)
     type_all = torch.as_tensor(graph.edge_type.astype(np.int64), device=device)
     blocks = list(destination_blocks(graph.indptr, max_block_edges))
 
-    h = project_features(model, text, categories, device)
-    if on_layer is not None:
-        on_layer(0, h)
+    if start_layer == 0:
+        h = project_features(model, text, categories, device)
+        if on_layer is not None:
+            on_layer(0, h)
     for layer, conv in enumerate(model.convs):
+        if layer < start_layer:
+            continue
         z = torch.empty_like(h)
         src_projected = conv.project_src(h)  # once per layer, reused by every block
         for start, stop in blocks:
