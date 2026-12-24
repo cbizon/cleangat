@@ -1,0 +1,53 @@
+# The residual + LayerNorm model trained on the graph with identical nodes merged.
+#
+# Everything is train-job.yml except the inputs: /workspace/data/inputs_merged
+# is the graph with one node per distinct set of edges (cleangat.merge):
+# 240,402 nodes for 316,952. The point is to see what the layers and the
+# scores look like once one set of 11,527 identical lipid chemicals, and the
+# other sets like it, each count once. Stage the inputs with
+#   k8s/ashe/stage.sh data/gat_inputs_merged_duplicates inputs_merged
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-train-merged
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.train
+        - --inputs-dir=/workspace/data/inputs_merged
+        - --output-dir=/workspace/data/runs/residual_layernorm_merged
+        - --epochs=20
+        - --batch-size=4096
+        - --fanouts
+        - "15"
+        - "10"
+        - "5"
+        - --checkpoint-every=1
+        - --eval-every=1
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '3'}
+        resources:
+          requests: {cpu: '3', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '3', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

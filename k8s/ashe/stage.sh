@@ -7,13 +7,17 @@
 #   oc wait --for=condition=Ready pod/cleangat-staging --timeout=300s
 #   k8s/ashe/stage.sh data/gat_inputs_mf1_subclass_reduced
 #   oc delete pod cleangat-staging --wait=true     # ReadWriteOnce, and the 8Gi cap
+#
+# A second argument names the folder the arrays land in under /workspace/data,
+# for a graph other than the first: stage.sh data/gat_inputs_merged_duplicates inputs_merged
 set -euo pipefail
 
-INPUTS_DIR=${1:?usage: stage.sh <gat inputs dir>}
+INPUTS_DIR=${1:?usage: stage.sh <gat inputs dir> [folder on the PVC, default inputs]}
+DEST=/workspace/data/${2:-inputs}
 POD=${POD:-cleangat-staging}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 
-oc exec "$POD" -- mkdir -p /workspace/data/cleangat /workspace/data/inputs
+oc exec "$POD" -- mkdir -p /workspace/data/cleangat "$DEST"
 
 # COPYFILE_DISABLE stops macOS tar from adding ._* AppleDouble files.
 COPYFILE_DISABLE=1 tar --no-xattrs --exclude=__pycache__ -cf - -C "$ROOT" src |
@@ -31,7 +35,7 @@ echo "staged code at $COMMIT"
 # the labeling work can tell which graph it came from; it, categories.json and
 # edge_types.json also hold the names that label rules refer to, for scoring.
 for file in text_embeddings.npy node_categories.npy edges.npz nodes.tsv categories.json edge_types.json; do
-  oc cp "$INPUTS_DIR/$file" "$POD:/workspace/data/inputs/$file"
+  oc cp "$INPUTS_DIR/$file" "$POD:$DEST/$file"
 done
 
-oc exec "$POD" -- ls -lh /workspace/data/inputs /workspace/data/cleangat/src/cleangat
+oc exec "$POD" -- ls -lh "$DEST" /workspace/data/cleangat/src/cleangat

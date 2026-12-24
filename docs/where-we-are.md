@@ -786,7 +786,10 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
 8. **Whether the data should change.** A ninth of the nodes are near-identical
    lipid pathways and species. They dominate what the model predicts well and
    what its layers encode. Rebalancing or collapsing them would be a
-   different experiment.
+   different experiment. The inputs for it now exist: merging every set of
+   nodes with identical edges takes the graph from 316,952 nodes to 240,402
+   ([pilot/merged-graph.md](pilot/merged-graph.md)). Nothing has been trained
+   on it yet.
 9. **Whether to follow up 9.2g.** Three options, none started: a cluster job
    for single-unit removals at layers 1 and 2 and for the second seed; the
    same test on the laptop with edges grouped by whether they have a
@@ -873,3 +876,5 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
   interrupted and then redone.
 - `data/directions.json`: the numbers behind the direction analysis.
 - `data/stable.json`, `data/relations/`: the numbers behind 9.2g.
+- `data/gat_inputs_merged_duplicates/`: model inputs for the graph with
+  identical nodes merged, with `merge_map.npy` from old node to new.
