@@ -108,10 +108,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     parser.add_argument("--min-neighbours", type=int, default=DEFAULT_MIN_NEIGHBOURS)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--num-hashes", type=int, default=64)
+    parser.add_argument("--rows", type=int, default=4, help="hashes per band; a lower threshold needs fewer, or pairs near it are missed")
     args = parser.parse_args(argv)
     inputs = load_inputs(args.inputs_dir)
     train = inputs.triples["train"]
-    families = twin_families(train, inputs.num_nodes, args.threshold, args.min_neighbours, args.seed)
+    families = twin_families(train, inputs.num_nodes, args.threshold, args.min_neighbours, args.seed, args.num_hashes, args.rows)
     degree = np.bincount(np.concatenate([train.src, train.dst]), minlength=inputs.num_nodes)
     excluded = redundant_nodes(families, degree)
     out = np.zeros(inputs.num_nodes, dtype=bool)
@@ -120,7 +122,7 @@ def main(argv: list[str] | None = None) -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     np.save(args.output, excluded)
     sizes = np.bincount(families)
-    print(f"{int((sizes > 1).sum()):,} families; {len(excluded):,} of {inputs.num_nodes:,} nodes left out ({len(excluded) / inputs.num_nodes:.1%}); "
+    print(f"{int((sizes > 1).sum()):,} families, the largest of {int(sizes.max()):,}; {len(excluded):,} of {inputs.num_nodes:,} nodes left out ({len(excluded) / inputs.num_nodes:.1%}); "
           f"{int(lost.sum()):,} of {len(train):,} training edges go with them ({lost.mean():.1%}); wrote {args.output}", flush=True)
 
 

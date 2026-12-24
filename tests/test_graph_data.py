@@ -179,3 +179,16 @@ def test_without_nodes_refuses_indices_outside_the_graph(inputs_dir, tmp_path):
     np.save(tmp_path / "bad.npy", np.array([10_000]))
     with pytest.raises(ValueError, match="node indices"):
         without_nodes(load_inputs(inputs_dir), tmp_path / "bad.npy")
+
+
+def test_without_nodes_drops_held_out_edges_of_a_relation_with_no_training_edge_left(tmp_path, capsys):
+    from cleangat.graph_data import GraphInputs, Triples, without_nodes
+
+    triples = {"train": Triples(np.array([0, 2]), np.array([0, 1]), np.array([1, 3])),
+               "valid": Triples(np.array([2, 4]), np.array([0, 1]), np.array([3, 5])),
+               "test": Triples(np.array([4]), np.array([0]), np.array([5]))}
+    inputs = GraphInputs(text=np.zeros((6, 2), np.float16), categories=np.zeros((6, 1), np.uint8), triples=triples, num_relations=2)
+    np.save(tmp_path / "out.npy", np.array([0]))  # takes relation 0's only training edge with it
+    kept = without_nodes(inputs, tmp_path / "out.npy")
+    assert kept.triples["train"].rel.tolist() == [1] and kept.triples["valid"].rel.tolist() == [1] and len(kept.triples["test"]) == 0
+    assert "relations left with no training edge" in capsys.readouterr().out
