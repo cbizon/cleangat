@@ -1,0 +1,45 @@
+# The no-twins run ranked on every validation edge it can be ranked on, with
+# each edge's two ranks saved. Its checkpoint records the nodes it left out,
+# so the edges and candidates are those of evaluate-job-twins-shared.yml.
+# Epoch 12, the first run's epoch: this run's validation MRR is flat from
+# about epoch 10 (0.258 to 0.265), so the choice of epoch is within the noise.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-evaluate-no-twins
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.evaluate
+        - --inputs-dir=/workspace/data/inputs
+        - --checkpoint=/workspace/data/runs/residual_layernorm_no_twins/checkpoint_epoch_0012.pt
+        - --split=valid
+        - --output=/workspace/data/runs/residual_layernorm_no_twins/valid_ranks_epoch_0012.json
+        - --ranks-output=/workspace/data/runs/residual_layernorm_no_twins/valid_ranks_epoch_0012.npz
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '2'}
+        resources:
+          requests: {cpu: '2', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '2', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage
