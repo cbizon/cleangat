@@ -108,12 +108,53 @@ def twins_kept_and_lost(inputs, excluded: Path, first: dict, no_twins: dict, rng
     sampled = np.sort(rng.choice(len(first["rel"]), size=min(sample, len(first["rel"])), replace=False))
     edges = Triples(first["src"][sampled], first["rel"][sampled], first["dst"][sampled])
     thinned = without_nodes(inputs, excluded).triples["train"]
-    before = twin_overlaps(inputs.triples["train"], edges, inputs.num_nodes, rng) >= TWIN_OVERLAP
-    after = twin_overlaps(thinned, edges, inputs.num_nodes, rng) >= TWIN_OVERLAP
+    full = twin_overlaps(inputs.triples["train"], edges, inputs.num_nodes, rng)
+    left = twin_overlaps(thinned, edges, inputs.num_nodes, rng)
+    before, after = full >= TWIN_OVERLAP, left >= TWIN_OVERLAP
+    reciprocal = {"first": (1 / first["ranks"][sampled]).mean(axis=1), "no_twins": (1 / no_twins["ranks"][sampled]).mean(axis=1)}
     groups = {"Had a twin, and still has one in the thinned graph": before & after, "Had a twin, and lost it": before & ~after,
               "Never had a twin": ~before}
-    return [{"edges": title, "number": int(mask.sum()), "first": float((1 / first["ranks"][sampled][mask]).mean()),
-             "no_twins": float((1 / no_twins["ranks"][sampled][mask]).mean())} for title, mask in groups.items()]
+    table = [{"edges": title, "number": int(mask.sum()), "first": float(reciprocal["first"][mask].mean()),
+              "no_twins": float(reciprocal["no_twins"][mask].mean())} for title, mask in groups.items()]
+    # Each run against the overlap of the closest look-alike in the graph that run was trained on.
+    curve = {run: by_overlap(overlap, reciprocal[run]) for run, overlap in (("first", full), ("no_twins", left))}
+    return table, curve
+
+
+OVERLAP_BINS = np.linspace(0, 1, 11)
+
+
+def by_overlap(overlap: np.ndarray, reciprocal: np.ndarray) -> list[dict]:
+    """Mean reciprocal rank of the edges in each tenth of overlap; an overlap of exactly 1 goes in the last."""
+    which = np.minimum((overlap * 10).astype(int), 9)
+    return [{"low": float(OVERLAP_BINS[b]), "high": float(OVERLAP_BINS[b + 1]), "edges": int((which == b).sum()),
+             "mrr": float(reciprocal[which == b].mean()) if (which == b).any() else None} for b in range(10)]
+
+
+def figure_overlap(result: dict, out: Path) -> None:
+    import matplotlib.pyplot as plt
+
+    from cleangat.pilot_report import INK, MUTED, _style
+
+    fig, (top, bottom) = plt.subplots(2, 1, figsize=(8, 6.4), sharex=True, gridspec_kw={"height_ratios": [3, 1.3]})
+    styles = {"first": ("#257de0", "Original model"), "no_twins": ("#f47230", "Model trained without the near-identical families")}
+    for offset, (run, (colour, label)) in zip((-0.017, 0.017), styles.items()):
+        bins = [b for b in result["overlap_curve"][run] if b["mrr"] is not None]
+        middle = np.array([(b["low"] + b["high"]) / 2 for b in bins])
+        top.plot(middle, [b["mrr"] for b in bins], "o-", color=colour, linewidth=2, label=label)
+        bottom.bar(middle + offset, [b["edges"] for b in bins], width=0.034, color=colour)
+    top.set_ylabel("MRR of the edges in the bin", fontsize=9, color=MUTED)
+    top.legend(frameon=False, fontsize=9, loc="upper left")
+    top.set_title("How well an edge is predicted, by how close its best look-alike in training is", fontsize=11, color=INK, loc="left")
+    bottom.set_yscale("log")
+    bottom.set_ylabel("edges (log)", fontsize=9, color=MUTED)
+    bottom.set_xlabel("overlap of the edge's closest look-alike, in the graph the model was trained on", fontsize=9, color=MUTED)
+    bottom.set_xticks(OVERLAP_BINS)
+    for ax in (top, bottom):
+        _style(ax)
+    fig.tight_layout()
+    fig.savefig(out, dpi=150, facecolor="white")
+    plt.close(fig)
 
 
 def compute(inputs_dir: Path, baseline: Path, first: Path, no_twins: Path, readout: Path, log: Path, excluded: Path, seed: int = 0,
@@ -133,7 +174,7 @@ def compute(inputs_dir: Path, baseline: Path, first: Path, no_twins: Path, reado
     out["shared_twin_share"] = float(has_twin.mean())
     for run in ("first", "no_twins"):
         out[run] = by_group(files[run], has_twin, sampled)
-    out["kept_and_lost"] = twins_kept_and_lost(inputs, excluded, files["first"], files["no_twins"], rng, sample // 2)
+    out["kept_and_lost"], out["overlap_curve"] = twins_kept_and_lost(inputs, excluded, files["first"], files["no_twins"], rng, sample // 2)
     families = twin_families(train, inputs.num_nodes)
     in_family = np.bincount(families)[families] > 1
     out["kept_nodes_in_a_family"] = int(len(np.unique(families[in_family])))
@@ -228,6 +269,11 @@ def page(result: dict) -> str:
         "|---|---|---|---|",
         *[f"| {g['edges']} | {g['number']:,} | {number(g['first'])} | {number(g['no_twins'])} |" for g in result["kept_and_lost"]],
         "",
+        "The same sample by how close each edge's best look-alike is. For each model the overlap is measured in the graph that model",
+        "was trained on, so an edge whose look-alikes were left out sits further left for the second model.",
+        "",
+        "![MRR by overlap of the closest look-alike](figures/no-twins-overlap.png)",
+        "",
         "## 3. By relation, edges without a twin",
         "",
         "Relations with at least 20 such edges in the sample, largest change first.",
@@ -299,6 +345,10 @@ def main(argv: list[str] | None = None) -> None:
     else:
         result = compute(args.inputs_dir, args.baseline, args.first, args.no_twins, args.readout, args.log, args.excluded_nodes)
         args.output.write_text(json.dumps(result) + "\n")
+    import matplotlib
+
+    matplotlib.use("Agg")
+    figure_overlap(result, args.docs_dir / "figures" / "no-twins-overlap.png")
     (args.docs_dir / "no-twins.md").write_text(page(result))
     print(f"wrote {args.docs_dir / 'no-twins.md'}", flush=True)
 

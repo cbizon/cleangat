@@ -73,6 +73,11 @@ there in the thinned training graph. Edge-averaged MRR.
 | Had a twin, and lost it | 1,112 | 0.459 | 0.445 |
 | Never had a twin | 23,163 | 0.190 | 0.194 |
 
+The same sample by how close each edge's best look-alike is. For each model the overlap is measured in the graph that model
+was trained on, so an edge whose look-alikes were left out sits further left for the second model.
+
+![MRR by overlap of the closest look-alike](figures/no-twins-overlap.png)
+
 ## 3. By relation, edges without a twin
 
 Relations with at least 20 such edges in the sample, largest change first.

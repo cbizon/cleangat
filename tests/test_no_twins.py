@@ -43,6 +43,10 @@ def test_compute_and_page(inputs_dir, tmp_path, monkeypatch):
     result = json.loads(json.dumps(no_twins.compute(inputs_dir, **files, readout=tmp_path / "readout.json", log=tmp_path / "metrics.jsonl",
                                                     excluded=tmp_path / "excluded.npy", sample=1000)))
     assert sum(g["number"] for g in result["kept_and_lost"]) == len(kept)
+    for run in ("first", "no_twins"):
+        assert sum(b["edges"] for b in result["overlap_curve"][run]) == len(kept)
+    no_twins.figure_overlap(result, tmp_path / "overlap.png")
+    assert (tmp_path / "overlap.png").stat().st_size
     assert set(result["layers"]) == {"residual_layernorm", "residual_layernorm_no_twins"}
     assert 0 <= result["layers"]["residual_layernorm"]["1"]["leading"][0]["high"]["family_share"] <= 1
     assert result["baseline"]["all"]["edges"] == len(valid) and result["first"]["all"]["edges"] == len(kept)
@@ -60,3 +64,9 @@ def test_compute_refuses_runs_ranked_on_different_edges(inputs_dir, tmp_path):
              "no_twins": _ranks(tmp_path / "n.npz", valid.take(np.arange(len(valid))[::-1]), rng)}
     with pytest.raises(ValueError, match="same edges"):
         no_twins.compute(inputs_dir, **files, readout=tmp_path / "none.json", log=tmp_path / "none.jsonl", excluded=tmp_path / "none.npy")
+
+
+def test_by_overlap_puts_each_edge_in_its_tenth():
+    bins = no_twins.by_overlap(np.array([0.0, 0.05, 0.55, 1.0]), np.array([0.2, 0.4, 0.5, 1.0]))
+    assert [b["edges"] for b in bins] == [2, 0, 0, 0, 0, 1, 0, 0, 0, 1]
+    assert bins[0]["mrr"] == pytest.approx(0.3) and bins[1]["mrr"] is None and bins[9]["mrr"] == 1.0
