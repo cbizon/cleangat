@@ -9,7 +9,7 @@ from cleangat.features import NodeTable, load_node_table, load_relation_names
 from cleangat.graph_data import KnownTriples, Triples, load_inputs
 from cleangat.lipids import (
     PATHWAYS,
-    SPECIES,
+    CHEMICALS,
     acyl_chains,
     all_triples,
     collapsed_size,
@@ -33,7 +33,7 @@ from cleangat.lipids import (
     series_before_filter,
     series_shape,
     series_stem,
-    species_shape,
+    chemicals_shape,
     standardise,
     text_likeness,
     twin_bins,
@@ -45,14 +45,14 @@ from cleangat.lipids import (
 
 RELATIONS = ["has_participant", "affects:abundance", "affects:transport:increased", "interacts_with"]
 HUB_MIN = 8  # the toy block's hub genes have 10 edges each; no other gene has any of these relations
-SPECIES_MIN = 3  # and each toy species has an edge from all 3 of them
+CHEMICALS_MIN = 3  # and each toy chemicals has an edge from all 3 of them
 CHAINS = ["16:0", "18:0", "18:1(9Z)", "20:4(5Z,8Z,11Z,14Z)", "22:0"]
 
 
 def toy_block():
     """A small graph with the lipid block's two shapes in it, and some unrelated nodes.
 
-    20 pathways of one series (10 chain pairs, each written twice), each with the same 3 cofactors and 2 of 5 intermediates; 10 species that 3 hub genes
+    20 pathways of one series (10 chain pairs, each written twice), each with the same 3 cofactors and 2 of 5 intermediates; 10 chemicals that 3 hub genes
     all act on (2 relations); 20 other genes joined in a ring with chords, none alike.
     """
     names, types, prefixes = [], [], []
@@ -69,7 +69,7 @@ def toy_block():
     other_pathway = add("Histidine Metabolism,Metabolic", "Pathway", "SMPDB")
     cofactors = [add(n, "SmallMolecule", "CHEBI") for n in ("Water", "NADH", "Coenzyme A")]
     intermediates = [add(f"PA({c}/{c})", "SmallMolecule", "CHEBI") for c in CHAINS]
-    species = [add(f"TG({CHAINS[i % 5]}/{CHAINS[(i // 5) % 5]}/1{i}:0)", "SmallMolecule", "PUBCHEM.COMPOUND") for i in range(10)]
+    chemicals = [add(f"TG({CHAINS[i % 5]}/{CHAINS[(i // 5) % 5]}/1{i}:0)", "SmallMolecule", "PUBCHEM.COMPOUND") for i in range(10)]
     hubs = [add(f"HUB{i}", "Gene", "NCBIGene") for i in range(3)]
     genes = [add(f"GENE{i}", "Gene", "NCBIGene") for i in range(20)]
 
@@ -77,7 +77,7 @@ def toy_block():
     for p, (a, b) in zip(pathways, pairs + pairs):
         triples += [(p, 0, c) for c in cofactors] + [(p, 0, intermediates[a]), (p, 0, intermediates[b])]
     triples += [(other_pathway, 0, cofactors[0]), (other_pathway, 0, genes[0])]
-    for s in species:
+    for s in chemicals:
         triples += [(hubs[0], 1, s), (hubs[1], 1, s), (hubs[2], 2, s)]
     for i, g in enumerate(genes):
         triples += [(g, 3, genes[(i + 1) % 20]), (g, 3, genes[(i * 7 + 3) % 20])]
@@ -87,14 +87,14 @@ def toy_block():
     nodes = NodeTable(ids=np.array([f"{p}:{i}" for i, p in enumerate(prefixes)], dtype=object), names=np.array(names, dtype=object),
                       primary_type=np.array([type_names.index(t) for t in types], dtype=np.int16), type_names=type_names,
                       categories=np.ones((len(names), 1), dtype=np.uint8), category_names=["biolink:NamedThing"], prefixes=np.array(prefixes, dtype=object))
-    parts = {"pathways": pathways, "cofactors": cofactors, "intermediates": intermediates, "species": species, "hubs": hubs, "genes": genes}
+    parts = {"pathways": pathways, "cofactors": cofactors, "intermediates": intermediates, "chemicals": chemicals, "hubs": hubs, "genes": genes}
     return nodes, Triples(src, rel, dst), {k: np.array(v) for k, v in parts.items()}
 
 
 @pytest.fixture
 def toy():
     nodes, edges, parts = toy_block()
-    sets = lipid_sets(nodes, edges, RELATIONS, hub_min_edges=HUB_MIN, species_min_hub_edges=SPECIES_MIN)
+    sets = lipid_sets(nodes, edges, RELATIONS, hub_min_edges=HUB_MIN, chemicals_min_hub_edges=CHEMICALS_MIN)
     matrix, codes = neighbourhood_matrix(edges, nodes.num_nodes, len(RELATIONS))
     return {"nodes": nodes, "edges": edges, "parts": parts, "sets": sets, "matrix": matrix, "codes": codes,
             "classes": duplicate_classes(matrix), "found": twins(matrix, np.arange(nodes.num_nodes), chunk=7)}
@@ -127,9 +127,9 @@ def test_lipid_sets_finds_each_part_of_the_block(toy):
     assert np.flatnonzero(sets.pathways).tolist() == parts["pathways"].tolist()  # the histidine pathway is not in a series
     assert np.flatnonzero(sets.hubs).tolist() == parts["hubs"].tolist()
     assert np.flatnonzero(sets.cofactors).tolist() == parts["cofactors"].tolist()
-    assert np.flatnonzero(sets.species).tolist() == sorted(parts["intermediates"].tolist() + parts["species"].tolist())
-    assert sets.hub_edges[parts["species"]].tolist() == [3] * 10 and sets.hub_edges[parts["genes"]].sum() == 0
-    assert (sets.block == (sets.pathways | sets.species)).all() and not sets.block[parts["cofactors"]].any()
+    assert np.flatnonzero(sets.chemicals).tolist() == sorted(parts["intermediates"].tolist() + parts["chemicals"].tolist())
+    assert sets.hub_edges[parts["chemicals"]].tolist() == [3] * 10 and sets.hub_edges[parts["genes"]].sum() == 0
+    assert (sets.block == (sets.pathways | sets.chemicals)).all() and not sets.block[parts["cofactors"]].any()
 
 
 def test_lipid_sets_needs_a_series(toy):
@@ -140,23 +140,23 @@ def test_lipid_sets_needs_a_series(toy):
         lipid_sets(renamed, toy["edges"], RELATIONS)
 
 
-def test_species_need_enough_hub_edges(toy):
-    strict = lipid_sets(toy["nodes"], toy["edges"], RELATIONS, hub_min_edges=HUB_MIN, species_min_hub_edges=4)
-    assert np.flatnonzero(strict.species).tolist() == toy["parts"]["intermediates"].tolist()
+def test_chemicals_need_enough_hub_edges(toy):
+    strict = lipid_sets(toy["nodes"], toy["edges"], RELATIONS, hub_min_edges=HUB_MIN, chemicals_min_hub_edges=4)
+    assert np.flatnonzero(strict.chemicals).tolist() == toy["parts"]["intermediates"].tolist()
 
 
 def test_families_put_every_node_in_one_family_lipids_first(toy):
     label, names = families(toy["nodes"], toy["sets"], min_size=5)
-    assert names == [PATHWAYS, SPECIES, "Gene, NCBIGene", lipids.OTHER]
-    assert (label[toy["parts"]["pathways"]] == 0).all() and (label[toy["parts"]["species"]] == 1).all()
+    assert names == [PATHWAYS, CHEMICALS, "Gene, NCBIGene", lipids.OTHER]
+    assert (label[toy["parts"]["pathways"]] == 0).all() and (label[toy["parts"]["chemicals"]] == 1).all()
     assert (label[toy["parts"]["hubs"]] == 2).all() and (label[toy["parts"]["cofactors"]] == 3).all()
     assert np.bincount(label).sum() == toy["nodes"].num_nodes
 
 
 def test_type_shares_count_block_members_by_type(toy):
     rows = {r["type"]: r for r in type_shares(toy["nodes"], toy["sets"])}
-    assert rows["Pathway"] == {"type": "Pathway", "nodes": 21, "pathways": 20, "species": 0}
-    assert rows["SmallMolecule"] == {"type": "SmallMolecule", "nodes": 18, "pathways": 0, "species": 15}
+    assert rows["Pathway"] == {"type": "Pathway", "nodes": 21, "pathways": 20, "chemicals": 0}
+    assert rows["SmallMolecule"] == {"type": "SmallMolecule", "nodes": 18, "pathways": 0, "chemicals": 15}
     assert "Gene" not in rows
 
 
@@ -185,7 +185,7 @@ def test_collapsed_size_merges_exact_duplicates_only_where_asked(toy):
     nowhere = collapsed_size(edges, classes, np.zeros(len(classes), dtype=bool))
     assert nowhere == {"nodes": len(classes), "edges": len(edges)}
     block = collapsed_size(edges, classes, sets.block)
-    # 10 identical species become 1; 20 pathways are 10 pairs; the 5 intermediates differ
+    # 10 identical chemicals become 1; 20 pathways are 10 pairs; the 5 intermediates differ
     assert block["nodes"] == len(classes) - 9 - 10
     assert block["edges"] == len(edges) - 27 - 50
 
@@ -205,7 +205,7 @@ def test_neighbourhood_matrix_keeps_relation_and_direction_apart():
 
 def test_duplicate_classes_group_equal_rows_and_leave_empty_rows_alone(toy):
     classes, parts = toy["classes"], toy["parts"]
-    assert len(set(classes[parts["species"]].tolist())) == 1
+    assert len(set(classes[parts["chemicals"]].tolist())) == 1
     assert len(set(classes[parts["pathways"]].tolist())) == 10 and (np.bincount(classes[parts["pathways"]])[classes[parts["pathways"]]] == 2).all()
     assert len(set(classes[parts["genes"]].tolist())) == 20
     edges = Triples(np.array([0, 1]), np.array([0, 0]), np.array([4, 4]))
@@ -232,8 +232,8 @@ def test_twins_match_a_brute_force_comparison(toy):
         assert found["count"][node] == int((overlaps >= 0.5).sum())
         if found["best"][node] > 0:
             assert overlaps[found["partner"][node]] == pytest.approx(found["best"][node])
-    species = toy["parts"]["species"]
-    assert (found["best"][species] == 1.0).all() and (found["count"][species] == 9).all()
+    chemicals = toy["parts"]["chemicals"]
+    assert (found["best"][chemicals] == 1.0).all() and (found["count"][chemicals] == 9).all()
     assert (found["best"][toy["parts"]["genes"]] < 0.5).all()
 
 
@@ -270,7 +270,7 @@ def test_redundancy_separates_the_block_from_the_ring(toy):
     rows = {r["family"]: r for r in redundancy(toy["classes"], toy["found"], label, names, many=5)}
     assert rows[PATHWAYS]["duplicated"] == 1.0 and rows[PATHWAYS]["distinct_neighbourhoods"] == 10 and rows[PATHWAYS]["with_twin"] == 1.0
     assert rows[PATHWAYS]["twin_in_family"] == 1.0 and rows[PATHWAYS]["median_twins"] >= 1
-    assert rows[SPECIES]["largest_class"] == 10 and rows[SPECIES]["with_many_twins"] == pytest.approx(10 / 15)
+    assert rows[CHEMICALS]["largest_class"] == 10 and rows[CHEMICALS]["with_many_twins"] == pytest.approx(10 / 15)
     genes = rows["Gene, NCBIGene"]
     assert genes["duplicated"] == pytest.approx(2 / 23) and genes["largest_class"] == 2  # two hubs act through the same relation
     assert genes["with_twin"] < 0.2 and genes["median_twins"] == 0
@@ -279,14 +279,14 @@ def test_redundancy_separates_the_block_from_the_ring(toy):
 def test_largest_classes_name_what_the_members_share(toy):
     label, names = families(toy["nodes"], toy["sets"], min_size=5)
     rows = largest_classes(toy["classes"], toy["found"], toy["matrix"], toy["codes"], toy["nodes"], RELATIONS, label, names, listed=2)
-    assert rows[0]["size"] == 10 and rows[0]["family"] == SPECIES and rows[0]["family_share"] == 1.0 and rows[0]["degree"] == 3
+    assert rows[0]["size"] == 10 and rows[0]["family"] == CHEMICALS and rows[0]["family_share"] == 1.0 and rows[0]["degree"] == 3
     assert sorted(rows[0]["shared"]) == ["affects:abundance from HUB0", "affects:abundance from HUB1", "affects:transport:increased from HUB2"]
     assert rows[0]["median_twins"] == 9 and len(rows[0]["examples"]) == 3 and rows[1]["size"] == 2
 
 
 def test_held_out_twins_reports_block_and_other_edges_apart():
     nodes, edges, _ = toy_block()
-    sets = lipid_sets(nodes, edges, RELATIONS, hub_min_edges=HUB_MIN, species_min_hub_edges=SPECIES_MIN)
+    sets = lipid_sets(nodes, edges, RELATIONS, hub_min_edges=HUB_MIN, chemicals_min_hub_edges=CHEMICALS_MIN)
     rng = np.random.default_rng(0)
     held = np.zeros(len(edges), dtype=bool)
     held[rng.choice(len(edges), size=24, replace=False)] = True
@@ -313,12 +313,12 @@ def test_series_shape_counts_what_pathways_share(toy):
     assert row["median_best_overlap"] == 1.0 and row["median_differing"] == 0 and row["median_twins"] >= 1
 
 
-def test_species_shape_describes_the_grid(toy):
-    grid = species_shape(toy["edges"], toy["sets"], RELATIONS, toy["classes"])
-    assert grid["hubs"] == 3 and grid["species"] == 15 and grid["hub_edges"] == 30
+def test_chemicals_shape_describes_the_grid(toy):
+    grid = chemicals_shape(toy["edges"], toy["sets"], RELATIONS, toy["classes"])
+    assert grid["hubs"] == 3 and grid["chemicals"] == 15 and grid["hub_edges"] == 30
     assert grid["by_relation"] == {"affects:abundance": 20, "affects:transport:increased": 10}
-    assert grid["max_hub_edges"] == 3 and grid["species_with_all"] == 10 and grid["largest_duplicate_class"] == 10
-    assert grid["hub_edge_counts"] == [(0, 5), (3, 10)] and grid["species_in_pathways"] == 5
+    assert grid["max_hub_edges"] == 3 and grid["chemicals_with_all"] == 10 and grid["largest_duplicate_class"] == 10
+    assert grid["hub_edge_counts"] == [(0, 5), (3, 10)] and grid["chemicals_in_pathways"] == 5
 
 
 def test_worked_example_lists_real_nodes(toy):
@@ -327,24 +327,24 @@ def test_worked_example_lists_real_nodes(toy):
     assert pathway["name"].startswith("Cardiolipin Biosynthesis CL(") and len(pathway["participants"]) == 5
     assert [p["name"] for p in pathway["participants"][:3]] == ["Water", "NADH", "Coenzyme A"] or {p["name"] for p in pathway["participants"] if p["cofactor"]} == {"Water", "NADH", "Coenzyme A"}
     assert pathway["participants"][0]["pathways"] == 20 and all(p["in_sibling"] for p in pathway["participants"]) and pathway["sibling_only"] == []
-    species = example["species"]
-    assert species["name"].startswith("TG(") and species["identical_nodes"] == 10 and species["other_edges"] == 0
-    assert {e["relation"]: e["genes"] for e in species["edges"]} == {"affects:abundance": ["HUB0", "HUB1"], "affects:transport:increased": ["HUB2"]}
+    chemicals = example["chemicals"]
+    assert chemicals["name"].startswith("TG(") and chemicals["identical_nodes"] == 10 and chemicals["other_edges"] == 0
+    assert {e["relation"]: e["genes"] for e in chemicals["edges"]} == {"affects:abundance": ["HUB0", "HUB1"], "affects:transport:increased": ["HUB2"]}
 
 
 def test_grid_samples_are_dense_where_the_block_is(toy):
     grids = grid_samples(toy["nodes"], toy["edges"], toy["sets"], RELATIONS, np.random.default_rng(0), rows=8, columns=5)
-    species, pathways = np.array(grids["species"]["cells"]), np.array(grids["pathways"]["cells"])
-    assert species.shape == (8, 3) and set(grids["species"]["columns"]) == {"HUB0", "HUB1", "HUB2"}
+    chemicals, pathways = np.array(grids["chemicals"]["cells"]), np.array(grids["pathways"]["cells"])
+    assert chemicals.shape == (8, 3) and set(grids["chemicals"]["columns"]) == {"HUB0", "HUB1", "HUB2"}
     assert pathways.shape == (8, 5) and grids["pathways"]["columns"][:3] == ["Water", "NADH", "Coenzyme A"] or set(grids["pathways"]["columns"][:3]) == {"Water", "NADH", "Coenzyme A"}
     assert pathways[:, :3].all() and pathways.sum() <= 8 * 5
 
 
 def test_twin_bins_keep_the_block_apart():
     sets = lipids.LipidSets(series=np.array([0, -1, -1, -1, -1, -1], dtype=np.int8), hubs=np.zeros(6, dtype=bool), cofactors=np.zeros(6, dtype=bool),
-                            species=np.array([False, True, False, False, False, False]), hub_edges=np.zeros(6, dtype=np.int64))
+                            chemicals=np.array([False, True, False, False, False, False]), hub_edges=np.zeros(6, dtype=np.int64))
     label, names = twin_bins(np.array([5000, 5000, 0, 9, 10, 1000]), sets)
-    assert names[-2:] == [PATHWAYS, SPECIES] and len(names) == 7
+    assert names[-2:] == [PATHWAYS, CHEMICALS] and len(names) == 7
     assert label.tolist() == [5, 6, 0, 1, 2, 4]
 
 
@@ -503,11 +503,11 @@ def test_main_writes_the_result_page_and_figures(tmp_path, monkeypatch):
     monkeypatch.setattr(lipids, "HELD_OUT_MINIMUM", 1)
     output, docs = tmp_path / "lipids.json", tmp_path / "docs"
     arguments = ["--inputs-dir", str(inputs), "--graph-dir", str(graph), "--activations-dir", str(activations), "--raw-graph-dir", str(raw),
-                 "--output", str(output), "--docs-dir", str(docs), "--hub-min-edges", str(HUB_MIN), "--species-min-hub-edges", str(SPECIES_MIN), "--min-family", "5"]
+                 "--output", str(output), "--docs-dir", str(docs), "--hub-min-edges", str(HUB_MIN), "--chemicals-min-hub-edges", str(CHEMICALS_MIN), "--min-family", "5"]
     main(arguments)
     result = json.loads(output.read_text())
-    assert result["sets"]["pathways"] == 20 and result["sets"]["species"] == 15 and result["sets"]["hubs"] == ["HUB0", "HUB1", "HUB2"]
-    assert result["family_names"][:2] == [PATHWAYS, SPECIES] and len(result["redundancy"]) == len(result["family_names"])
+    assert result["sets"]["pathways"] == 20 and result["sets"]["chemicals"] == 15 and result["sets"]["hubs"] == ["HUB0", "HUB1", "HUB2"]
+    assert result["family_names"][:2] == [PATHWAYS, CHEMICALS] and len(result["redundancy"]) == len(result["family_names"])
     assert set(result["activations"]) == set(lipids.VARIANTS) and set(result["activations"]["plain, trained"]) == {"1", "2", "3"}
     assert result["before_filter"][1]["raw_pathways"] == 20 and result["collapsed"]["block"]["nodes"] == result["nodes"] - 19
     text = (docs / "lipids.md").read_text()
@@ -521,6 +521,6 @@ def test_main_writes_the_result_page_and_figures(tmp_path, monkeypatch):
 def test_page_leaves_out_the_raw_graph_section_when_it_was_not_read(tmp_path, monkeypatch):
     inputs, graph, _, activations = write_toy(tmp_path)
     monkeypatch.setattr(lipids, "HELD_OUT_MINIMUM", 1)
-    result = lipids.compute(inputs, graph, activations, hub_min_edges=HUB_MIN, species_min_hub_edges=SPECIES_MIN, min_family=5)
+    result = lipids.compute(inputs, graph, activations, hub_min_edges=HUB_MIN, chemicals_min_hub_edges=CHEMICALS_MIN, min_family=5)
     assert result["before_filter"] is None
     assert "unfiltered graph was not read" in page(result)

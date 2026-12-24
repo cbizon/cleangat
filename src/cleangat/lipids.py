@@ -1,6 +1,6 @@
 """Why the lipids stand out: volume, or a pattern in the graph?
 
-Lipid pathway series and lipid species are the largest principal directions of
+Lipid pathway series and lipid chemicals are the largest principal directions of
 every layer of every model, trained or not, with text or without. This module
 looks at the graph for the reason. It needs no model except for one section
 that reads stored activations.
@@ -15,8 +15,8 @@ The block, as node sets
     delicate.
   - **cofactors**: participants found in at least half the pathways of a
     series (water, NADH, coenzyme A, ...).
-  - **lipid species**: chemical nodes that take part in a series pathway and
-    are not cofactors, or that have at least ``SPECIES_MIN_HUB_EDGES`` edges
+  - **lipid chemicals**: chemical nodes (individual lipid molecules) that take part in a series pathway and
+    are not cofactors, or that have at least ``CHEMICALS_MIN_HUB_EDGES`` edges
     from hub genes.
 
 The definition is structural on purpose. Names are used only to find the four
@@ -57,7 +57,7 @@ HUB_RELATIONS = ("affects:abundance", "affects:transport:increased")
 LIPID_RELATIONS = (PARTICIPANT, *HUB_RELATIONS)
 HUB_MIN_EDGES = 10_000
 COFACTOR_SHARE = 0.5
-SPECIES_MIN_HUB_EDGES = 6
+CHEMICALS_MIN_HUB_EDGES = 6
 CHEMICAL_TYPES = ("SmallMolecule", "Drug", "MolecularMixture", "ChemicalEntity", "ChemicalMixture", "ComplexMolecularMixture")
 TWIN_OVERLAP = 0.5
 MANY_TWINS = 1_000
@@ -65,7 +65,7 @@ MANY_TWINS = 1_000
 NAME_PATTERN = re.compile(
     r"^(TG|DG|MG|PA|PC|PE|PS|PG|PGP|PI|PIP|CL|CDP-DG|LysoPA|LysoPC|LysoPE|LPA|LPC|SM|Cer|CE|GlcCer|LacCer)\(|^1-.+-2-.+-glycerol", re.IGNORECASE
 )
-PATHWAYS, SPECIES = "Lipid pathway series", "Lipid species"
+PATHWAYS, CHEMICALS = "Lipid pathway series", "Lipid chemicals"
 MIN_FAMILY = 2_500
 HELD_OUT_MINIMUM = 50  # a relation's validation edges on one side of the block are reported only if there are this many
 TWIN_BINS = ((0, "no twin"), (1, "1 to 9 twins"), (10, "10 to 99 twins"), (100, "100 to 999 twins"), (MANY_TWINS, "1,000 or more twins"))
@@ -86,7 +86,7 @@ class LipidSets:
     series: np.ndarray  # int8 (N,): index into SERIES, or -1
     hubs: np.ndarray  # bool (N,)
     cofactors: np.ndarray  # bool (N,)
-    species: np.ndarray  # bool (N,)
+    chemicals: np.ndarray  # bool (N,)
     hub_edges: np.ndarray  # int64 (N,): edges a node receives from hub genes through HUB_RELATIONS
 
     @property
@@ -95,8 +95,8 @@ class LipidSets:
 
     @property
     def block(self) -> np.ndarray:
-        """Series pathways and lipid species. Hubs and cofactors are what they attach to, not members."""
-        return self.pathways | self.species
+        """Series pathways and lipid chemicals. Hubs and cofactors are what they attach to, not members."""
+        return self.pathways | self.chemicals
 
 
 def series_stem(name: str) -> str:
@@ -132,7 +132,7 @@ def all_triples(parts: dict[str, Triples]) -> Triples:
 
 
 def lipid_sets(nodes: NodeTable, edges: Triples, relation_names: list[str], hub_min_edges: int = HUB_MIN_EDGES,
-               species_min_hub_edges: int = SPECIES_MIN_HUB_EDGES) -> LipidSets:
+               chemicals_min_hub_edges: int = CHEMICALS_MIN_HUB_EDGES) -> LipidSets:
     n = nodes.num_nodes
     stems = {stem: i for i, stem in enumerate(SERIES)}
     series = np.array([stems.get(series_stem(name), -1) if prefix == SERIES_PREFIX else -1 for name, prefix in zip(nodes.names, nodes.prefixes)], dtype=np.int8)
@@ -152,8 +152,8 @@ def lipid_sets(nodes: NodeTable, edges: Triples, relation_names: list[str], hub_
     participants[edges.dst[participant]] = True
 
     chemical = np.isin(nodes.primary_type, [nodes.type_names.index(t) for t in CHEMICAL_TYPES if t in nodes.type_names])
-    species = chemical & ~cofactors & (participants | (hub_edges >= species_min_hub_edges))
-    return LipidSets(series=series, hubs=hubs, cofactors=cofactors, species=species, hub_edges=hub_edges)
+    chemicals = chemical & ~cofactors & (participants | (hub_edges >= chemicals_min_hub_edges))
+    return LipidSets(series=series, hubs=hubs, cofactors=cofactors, chemicals=chemicals, hub_edges=hub_edges)
 
 
 def families(nodes: NodeTable, sets: LipidSets, min_size: int = MIN_FAMILY) -> tuple[np.ndarray, list[str]]:
@@ -162,10 +162,10 @@ def families(nodes: NodeTable, sets: LipidSets, min_size: int = MIN_FAMILY) -> t
     Returns the family index per node and the family names, lipid families first and the others largest first.
     """
     keys = np.array([f"{nodes.type_names[t]}, {p}" for t, p in zip(nodes.primary_type, nodes.prefixes)], dtype=object)
-    keys[sets.species] = SPECIES
+    keys[sets.chemicals] = CHEMICALS
     keys[sets.pathways] = PATHWAYS
     counts = Counter(keys.tolist())
-    names = [f for f in (PATHWAYS, SPECIES) if f in counts]
+    names = [f for f in (PATHWAYS, CHEMICALS) if f in counts]
     names += [f for f, c in counts.most_common() if c >= min_size and f not in names]
     index = {f: i for i, f in enumerate(names)}
     label = np.array([index.get(k, len(names)) for k in keys], dtype=np.int32)
@@ -188,12 +188,12 @@ def volume(edges: Triples, member: np.ndarray, relation_names: list[str]) -> dic
 
 
 def type_shares(nodes: NodeTable, sets: LipidSets) -> list[dict]:
-    """For each primary type with a block member: its nodes, and how many are series pathways or lipid species."""
+    """For each primary type with a block member: its nodes, and how many are series pathways or lipid chemicals."""
     out = []
     for t in np.argsort(-np.bincount(nodes.primary_type, minlength=len(nodes.type_names))):
         of_type = nodes.primary_type == t
         if (of_type & sets.block).any():
-            out.append({"type": nodes.type_names[t], "nodes": int(of_type.sum()), "pathways": int((of_type & sets.pathways).sum()), "species": int((of_type & sets.species).sum())})
+            out.append({"type": nodes.type_names[t], "nodes": int(of_type.sum()), "pathways": int((of_type & sets.pathways).sum()), "chemicals": int((of_type & sets.chemicals).sum())})
     return out
 
 
@@ -416,19 +416,19 @@ def series_shape(nodes: NodeTable, edges: Triples, sets: LipidSets, relation_nam
     return out
 
 
-def species_shape(edges: Triples, sets: LipidSets, relation_names: list[str], classes: np.ndarray) -> dict:
-    """The gene side of the block: how complete the species-by-hub-gene grid is."""
+def chemicals_shape(edges: Triples, sets: LipidSets, relation_names: list[str], classes: np.ndarray) -> dict:
+    """The gene side of the block: how complete the chemicals-by-hub-gene grid is."""
     hub_relation = np.isin(edges.rel, [relation_names.index(r) for r in HUB_RELATIONS])
-    full = sets.species & (sets.hub_edges == sets.hub_edges.max())
-    inside = hub_relation & sets.hubs[edges.src] & sets.species[edges.dst]
+    full = sets.chemicals & (sets.hub_edges == sets.hub_edges.max())
+    inside = hub_relation & sets.hubs[edges.src] & sets.chemicals[edges.dst]
     class_size = np.bincount(classes)[classes]
     by_relation = {r: int((edges.rel[inside] == relation_names.index(r)).sum()) for r in HUB_RELATIONS}
     return {
-        "hubs": int(sets.hubs.sum()), "species": int(sets.species.sum()), "hub_edges": int(inside.sum()), "by_relation": by_relation,
-        "max_hub_edges": int(sets.hub_edges.max()), "species_with_all": int(full.sum()),
-        "hub_edge_counts": sorted(Counter(sets.hub_edges[sets.species].tolist()).items()),
-        "largest_duplicate_class": int(class_size[sets.species].max()),
-        "species_in_pathways": int((sets.species & participants_of(edges, sets, relation_names)).sum()),
+        "hubs": int(sets.hubs.sum()), "chemicals": int(sets.chemicals.sum()), "hub_edges": int(inside.sum()), "by_relation": by_relation,
+        "max_hub_edges": int(sets.hub_edges.max()), "chemicals_with_all": int(full.sum()),
+        "hub_edge_counts": sorted(Counter(sets.hub_edges[sets.chemicals].tolist()).items()),
+        "largest_duplicate_class": int(class_size[sets.chemicals].max()),
+        "chemicals_in_pathways": int((sets.chemicals & participants_of(edges, sets, relation_names)).sum()),
     }
 
 
@@ -439,7 +439,7 @@ def participants_of(edges: Triples, sets: LipidSets, relation_names: list[str]) 
 
 
 def worked_example(nodes: NodeTable, edges: Triples, sets: LipidSets, relation_names: list[str], found: dict[str, np.ndarray], classes: np.ndarray) -> dict:
-    """One pathway with its participants and nearest sibling, and one species with its genes."""
+    """One pathway with its participants and nearest sibling, and one chemical with its genes."""
     n = nodes.num_nodes
     participant = (edges.rel == relation_names.index(PARTICIPANT)) & sets.pathways[edges.src]
     used = np.bincount(edges.dst[participant], minlength=n)
@@ -453,13 +453,13 @@ def worked_example(nodes: NodeTable, edges: Triples, sets: LipidSets, relation_n
     own, theirs = members(pathway), members(sibling)
     rows = [{"name": str(nodes.names[m]), "id": str(nodes.ids[m]), "pathways": int(used[m]), "cofactor": bool(sets.cofactors[m]), "in_sibling": bool(m in set(theirs.tolist()))}
             for m in own[np.argsort(-used[own])]]
-    largest = np.argmax(np.bincount(classes[sets.species]))  # the commonest neighbourhood among the species
-    one = int(np.flatnonzero(sets.species & (classes == largest))[0])
+    largest = np.argmax(np.bincount(classes[sets.chemicals]))  # the commonest neighbourhood among the chemicals
+    one = int(np.flatnonzero(sets.chemicals & (classes == largest))[0])
     incoming = edges.dst == one
     return {
         "pathway": {"name": str(nodes.names[pathway]), "id": str(nodes.ids[pathway]), "participants": rows,
                     "sibling": str(nodes.names[sibling]), "sibling_only": [str(nodes.names[m]) for m in np.setdiff1d(theirs, own)]},
-        "species": {"name": str(nodes.names[one]), "id": str(nodes.ids[one]),
+        "chemicals": {"name": str(nodes.names[one]), "id": str(nodes.ids[one]),
                     "edges": [{"relation": relation_names[r], "genes": sorted(str(nodes.names[g]) for g in edges.src[incoming & (edges.rel == r)])}
                               for r in np.unique(edges.rel[incoming])],
                     "other_edges": int((edges.src == one).sum()), "identical_nodes": int((classes == classes[one]).sum())},
@@ -470,12 +470,12 @@ def twin_bins(count: np.ndarray, sets: LipidSets) -> tuple[np.ndarray, list[str]
     """Every node in one group: the two lipid families, and the rest by how many twins they have."""
     label = np.searchsorted([low for low, _ in TWIN_BINS], count, side="right") - 1
     names = [f"Outside the block, {name}" for _, name in TWIN_BINS]
-    label[sets.pathways], label[sets.species] = len(names), len(names) + 1
-    return label.astype(np.int32), [*names, PATHWAYS, SPECIES]
+    label[sets.pathways], label[sets.chemicals] = len(names), len(names) + 1
+    return label.astype(np.int32), [*names, PATHWAYS, CHEMICALS]
 
 
 def grid_samples(nodes: NodeTable, edges: Triples, sets: LipidSets, relation_names: list[str], rng: np.random.Generator, rows: int = 120, columns: int = 70) -> dict:
-    """Two small pieces of the block as 0/1 grids, for drawing: species by the genes that act on them, pathways by their participants."""
+    """Two small pieces of the block as 0/1 grids, for drawing: chemicals by the genes that act on them, pathways by their participants."""
 
     def grid(picked: np.ndarray, own: np.ndarray, other: np.ndarray) -> dict:
         position = {int(node): i for i, node in enumerate(picked)}
@@ -493,9 +493,9 @@ def grid_samples(nodes: NodeTable, edges: Triples, sets: LipidSets, relation_nam
 
     hub_relation = np.isin(edges.rel, [relation_names.index(r) for r in HUB_RELATIONS])
     participant = edges.rel == relation_names.index(PARTICIPANT)
-    species = np.sort(rng.choice(np.flatnonzero(sets.species), size=min(rows, int(sets.species.sum())), replace=False))
+    chemicals = np.sort(rng.choice(np.flatnonzero(sets.chemicals), size=min(rows, int(sets.chemicals.sum())), replace=False))
     pathways = np.sort(rng.choice(np.flatnonzero(sets.pathways), size=min(rows, int(sets.pathways.sum())), replace=False))
-    return {"species": grid(species, edges.dst[hub_relation], edges.src[hub_relation]),
+    return {"chemicals": grid(chemicals, edges.dst[hub_relation], edges.src[hub_relation]),
             "pathways": grid(pathways, edges.src[participant], edges.dst[participant])}
 
 
@@ -684,13 +684,13 @@ def activations(activations_dir: Path, sets: LipidSets, label: np.ndarray, famil
 
 
 def compute(inputs_dir: Path, graph_dir: Path, activations_dir: Path, raw_dir: Path | None = None, seed: int = 0,
-            hub_min_edges: int = HUB_MIN_EDGES, species_min_hub_edges: int = SPECIES_MIN_HUB_EDGES, min_family: int = MIN_FAMILY) -> dict:
+            hub_min_edges: int = HUB_MIN_EDGES, chemicals_min_hub_edges: int = CHEMICALS_MIN_HUB_EDGES, min_family: int = MIN_FAMILY) -> dict:
     inputs = load_inputs(inputs_dir)
     nodes = load_node_table(inputs_dir)
     relation_names = load_relation_names(inputs_dir)
     edges = all_triples(inputs.triples)
     n, rng = nodes.num_nodes, np.random.default_rng(seed)
-    sets = lipid_sets(nodes, edges, relation_names, hub_min_edges, species_min_hub_edges)
+    sets = lipid_sets(nodes, edges, relation_names, hub_min_edges, chemicals_min_hub_edges)
     label, family_names = families(nodes, sets, min_family)
     matrix, codes = neighbourhood_matrix(edges, n, len(relation_names))
     classes = duplicate_classes(matrix)
@@ -698,13 +698,13 @@ def compute(inputs_dir: Path, graph_dir: Path, activations_dir: Path, raw_dir: P
     chemical = np.isin(nodes.primary_type, [nodes.type_names.index(t) for t in CHEMICAL_TYPES if t in nodes.type_names])
     result = {
         "nodes": n, "edges": len(edges), "family_names": family_names,
-        "sets": {"pathways": int(sets.pathways.sum()), "species": int(sets.species.sum()), "hubs": sorted(str(x) for x in nodes.names[sets.hubs]),
+        "sets": {"pathways": int(sets.pathways.sum()), "chemicals": int(sets.chemicals.sum()), "hubs": sorted(str(x) for x in nodes.names[sets.hubs]),
                  "cofactors": sorted(str(x) for x in nodes.names[sets.cofactors]),
-                 "species_by_source": Counter(nodes.prefixes[sets.species].tolist()).most_common(),
-                 "species_named_like_lipids": float(named[sets.species].mean()),
-                 "named_like_lipids_outside": int((named & chemical & ~sets.species).sum()), "types": type_shares(nodes, sets)},
+                 "chemicals_by_source": Counter(nodes.prefixes[sets.chemicals].tolist()).most_common(),
+                 "chemicals_named_like_lipids": float(named[sets.chemicals].mean()),
+                 "named_like_lipids_outside": int((named & chemical & ~sets.chemicals).sum()), "types": type_shares(nodes, sets)},
         "volume": {"block": volume(edges, sets.block, relation_names), "pathways": volume(edges, sets.pathways, relation_names),
-                   "species": volume(edges, sets.species, relation_names)},
+                   "chemicals": volume(edges, sets.chemicals, relation_names)},
         "family_volume": family_volume(edges, label, len(family_names)),
         "collapsed": {"block": collapsed_size(edges, classes, sets.block), "everywhere": collapsed_size(edges, classes, np.ones(n, dtype=bool))},
     }
@@ -714,7 +714,7 @@ def compute(inputs_dir: Path, graph_dir: Path, activations_dir: Path, raw_dir: P
     result["largest_classes"] = largest_classes(classes, found, matrix, codes, nodes, relation_names, label, family_names)
     print("redundancy done", flush=True)
     result["series"] = series_shape(nodes, edges, sets, relation_names, matrix, found, rng)
-    result["species_grid"] = species_shape(edges, sets, relation_names, classes)
+    result["chemicals_grid"] = chemicals_shape(edges, sets, relation_names, classes)
     result["example"] = worked_example(nodes, edges, sets, relation_names, found, classes)
     result["grids"] = grid_samples(nodes, edges, sets, relation_names, rng)
     print("shape done", flush=True)
@@ -740,7 +740,7 @@ def figure_grid(result: dict, out: Path) -> None:
     import matplotlib.pyplot as plt
     from matplotlib.colors import ListedColormap
 
-    panels = [("species", "Lipid species (rows) by the genes that act on them (columns)", "genes, commonest first"),
+    panels = [("chemicals", "Lipid chemicals (rows) by the genes that act on them (columns)", "genes, commonest first"),
               ("pathways", "Series pathways (rows) by their participants (columns)", "participants, commonest first")]
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.2))
     for ax, (key, title, xlabel) in zip(axes, panels):
@@ -809,15 +809,15 @@ def page(result: dict) -> str:
         return next(r for r in rows if r["family"] == family)
 
     def both(variant: str, layer: str, field: str) -> float:
-        return sum(geometry(variant, layer, f)[field] for f in (PATHWAYS, SPECIES))
+        return sum(geometry(variant, layer, f)[field] for f in (PATHWAYS, CHEMICALS))
 
     def both_twins(variant: str, layer: str) -> float:
-        return sum(geometry(variant, layer, f, "by_twins")["leading_share"] for f in (PATHWAYS, SPECIES))
+        return sum(geometry(variant, layer, f, "by_twins")["leading_share"] for f in (PATHWAYS, CHEMICALS))
 
-    grid, example, series = result["species_grid"], result["example"], result["series"]
+    grid, example, series = result["chemicals_grid"], result["example"], result["series"]
     biggest = max(result["family_volume"], key=lambda r: r["edges"])
     biggest_name = names[result["family_volume"].index(biggest)]
-    outside = [c for c in result["largest_classes"] if c["family"] not in (PATHWAYS, SPECIES)]
+    outside = [c for c in result["largest_classes"] if c["family"] not in (PATHWAYS, CHEMICALS)]
     hmdb = next((r for r in result["sources"]["sources"] if r["source"] == "infores:hmdb"), {"touching": 0, "other": 0})
     touching_records = sum(r["touching"] for r in result["sources"]["sources"])
     collapsed = result["collapsed"]
@@ -831,31 +831,31 @@ def page(result: dict) -> str:
         f"- **Volume is ordinary.** The block is {block['node_share']:.0%} of nodes and touches {block['edge_share']:.0%} of edges. `{biggest_name}` nodes touch",
         f"  {biggest['edges'] / total_edges:.0%} of edges and hold {geometry(PLAIN, last, biggest_name)['variation_share']:.0%} of the plain model's layer-{last} variation.",
         f"  The block holds {both(PLAIN, last, 'variation_share'):.0%}.",
-        f"- **The members are interchangeable.** {grid['largest_duplicate_class']:,} lipid species have exactly the same edges as each other: the same",
-        f"  {grid['max_hub_edges']} genes, through the same relations, and nothing else that differs. A typical lipid species has {red[SPECIES]['median_twins']:,.0f}",
+        f"- **The members are interchangeable.** {grid['largest_duplicate_class']:,} lipid chemicals have exactly the same edges as each other: the same",
+        f"  {grid['max_hub_edges']} genes, through the same relations, and nothing else that differs. A typical lipid chemical has {red[CHEMICALS]['median_twins']:,.0f}",
         f"  *twins* (other nodes sharing at least half its edges) and a typical series pathway {red[PATHWAYS]['median_twins']:,.0f}.",
         "  A typical gene, disease or GO term has none.",
-        "- **The shape is two grids.** Species by genes: every species linked to the same genes. Pathways by participants: every",
+        "- **The shape is two grids.** Chemicals by genes: every chemical linked to the same genes. Pathways by participants: every",
         f"  pathway of a series lists the same {series[0]['median_cofactors']:.0f} cofactors and differs from its nearest sibling by about",
         f"  {series[0]['median_differing']:.0f} participant in {series[0]['median_size']:.0f}.",
         f"- **It comes from one source.** {hmdb['touching'] / max(touching_records, 1):.1%} of the block's edge records are from HMDB (which carries the SMPDB",
-        "  pathways). HMDB writes out one pathway per combination of acyl chains and gives every species of a lipid class the same list of genes.",
+        "  pathways). HMDB writes out one pathway per combination of acyl chains and gives every member of a lipid class the same list of genes.",
         "  The redundancy is how the source enumerates the biology. Our filter did not create it, and makes it slightly worse.",
         "- **Text agrees but is not needed.** Lipid names and embeddings are far more alike than any other family's, which is why the models with",
         "  text see the same thing. The graph alone already makes the nodes identical.",
         "- **Others have the pattern at a smaller scale.** Drug-like compound series (hundreds to a few thousand compounds sharing the same three or",
-        "  four target genes) and lipid species outside the block. They lead the layers when the block is left out.", "",
+        "  four target genes) and lipid chemicals outside the block. They lead the layers when the block is left out.", "",
         "## 1. What \"the lipids\" means here", "",
         "The block is defined from the graph's structure. Names are used only to find the pathway series.", "",
         f"- **Series pathways** ({sets['pathways']:,}): SMPDB pathways whose name, up to its first bracket, is one of: " + "; ".join(f"`{s}`" for s in SERIES) + ".",
         f"- **Hub genes** ({len(sets['hubs'])}): genes with at least {HUB_MIN_EDGES:,} edges of `affects:abundance` or `affects:transport:increased`. There is a wide gap",
         "  below them, so the threshold is not delicate. They are: " + ", ".join(sets["hubs"]) + ".",
         f"- **Cofactors** ({len(sets['cofactors'])}): participants found in at least half the pathways of a series: " + ", ".join(sets["cofactors"]) + ".",
-        f"- **Lipid species** ({sets['species']:,}): chemical nodes that take part in a series pathway and are not cofactors, or that have at least",
-        f"  {SPECIES_MIN_HUB_EDGES} edges from hub genes. By source: " + ", ".join(f"{p} {c:,}" for p, c in sets["species_by_source"]) + ".",
-        "- **The block** is the series pathways plus the lipid species. Hub genes and cofactors are what the block attaches to. They stay in their",
+        f"- **Lipid chemicals** ({sets['chemicals']:,}): chemical nodes (individual lipid molecules, mostly typed SmallMolecule) that take part in a series pathway and are not cofactors, or that have at least",
+        f"  {CHEMICALS_MIN_HUB_EDGES} edges from hub genes. By source: " + ", ".join(f"{p} {c:,}" for p, c in sets["chemicals_by_source"]) + ".",
+        "- **The block** is the series pathways plus the lipid chemicals. Hub genes and cofactors are what the block attaches to. They stay in their",
         "  own families below.", "",
-        f"Check against names: {sets['species_named_like_lipids']:.0%} of the lipid species have a lipid shorthand name such as `TG(16:0/18:1(9Z)/18:0)` or the",
+        f"Check against names: {sets['chemicals_named_like_lipids']:.0%} of the lipid chemicals have a lipid shorthand name such as `TG(16:0/18:1(9Z)/18:0)` or the",
         f"spelled-out acylglycerol form. Another {sets['named_like_lipids_outside']:,} chemical nodes have such a name and are outside the block, mostly",
         "phosphatidylcholines and phosphatidylethanolamines that different genes act on. They come back in section 8.", "",
         "The other families are every (node type, source vocabulary) pair with at least " f"{MIN_FAMILY:,} nodes, without the block's members.", "",
@@ -880,8 +880,8 @@ def page(result: dict) -> str:
     lines += _table(["Relation", "Edges", "Touching the block", "Share"],
                     [[f"`{r['name']}`", f"{r['edges']:,}", f"{r['touching']:,}", f"{r['touching'] / r['edges']:.0%}"] for r in block["relations"] if r["touching"] >= 0.01 * r["edges"] and r["touching"] >= 100])
     lines += ["**By node type.** Types that have a block member:", ""]
-    lines += _table(["Node type", "Nodes", "Series pathways", "Lipid species", "Block's share of the type"],
-                    [[t["type"], f"{t['nodes']:,}", f"{t['pathways']:,}", f"{t['species']:,}", f"{(t['pathways'] + t['species']) / t['nodes']:.0%}"] for t in sets["types"]])
+    lines += _table(["Node type", "Nodes", "Series pathways", "Lipid chemicals", "Block's share of the type"],
+                    [[t["type"], f"{t['nodes']:,}", f"{t['pathways']:,}", f"{t['chemicals']:,}", f"{(t['pathways'] + t['chemicals']) / t['nodes']:.0%}"] for t in sets["types"]])
     lines += [
         "## 3. Redundancy", "",
         "A node's *neighbourhood* is its set of (relation, direction, neighbour) triples, over all edges. Two nodes are *exact duplicates* when",
@@ -897,8 +897,8 @@ def page(result: dict) -> str:
         "  as often as the lipids do.",
         "- **What sets the lipids apart is how many.** Thousands of twins each, against hundreds for other PubChem compounds, tens for PANTHER",
         "  families, and none for a typical gene, disease, phenotype or GO term.",
-        f"- **Lipid species are exact copies.** {red[SPECIES]['nodes']:,} species have {red[SPECIES]['distinct_neighbourhoods']:,} distinct neighbourhoods, and one of those is",
-        f"  shared by {red[SPECIES]['largest_class']:,} of them.",
+        f"- **Lipid chemicals are exact copies.** {red[CHEMICALS]['nodes']:,} chemicals have {red[CHEMICALS]['distinct_neighbourhoods']:,} distinct neighbourhoods, and one of those is",
+        f"  shared by {red[CHEMICALS]['largest_class']:,} of them.",
         f"- **Series pathways are near copies.** Only {red[PATHWAYS]['duplicated']:.0%} are exact duplicates, because most keep one or two participants of their own,",
         f"  but the median overlap with the nearest other pathway is {red[PATHWAYS]['median_best_overlap']:.0%}.", "",
         "**Held-out edges.** The training-balance work found that a relation's score follows the share of its held-out edges that have a twin in",
@@ -926,13 +926,13 @@ def page(result: dict) -> str:
         "- This is per edge in the graph, not per edge against the model. Whether an edge with a twin is ranked better than one without, inside",
         "  a relation, needs per-edge ranks from a model and is not done here.", "",
         "## 4. The shape of the block", "",
-        "Two grids, joined by the species that appear in both.", "",
+        "Two grids, joined by the chemicals that appear in both.", "",
         "![The two grids](figures/lipids-grid.png)", "",
-        "**Species by genes.**", "",
+        "**Chemicals by genes.**", "",
         f"- {grid['hubs']} hub genes: lipases, acyltransferases, lipid transfer proteins, apolipoproteins.",
-        f"- {grid['species_with_all']:,} species have an edge from all {grid['max_hub_edges']} of them. Together the hub genes send {grid['hub_edges']:,} edges to lipid species: "
+        f"- {grid['chemicals_with_all']:,} chemicals have an edge from all {grid['max_hub_edges']} of them. Together the hub genes send {grid['hub_edges']:,} edges to lipid chemicals: "
         + ", ".join(f"{c:,} `{r}`" for r, c in grid["by_relation"].items()) + ".",
-        "- Lipid species by how many hub genes act on them (genes: species): " + ", ".join(f"{k}: {c:,}" for k, c in grid["hub_edge_counts"]) + ".",
+        "- Lipid chemicals by how many hub genes act on them (genes: chemicals): " + ", ".join(f"{k}: {c:,}" for k, c in grid["hub_edge_counts"]) + ".",
         "  The smaller counts are diacylglycerols, acyl-CoAs and pathway intermediates, each group with its own fixed gene list.",
         "- So there is no information in *which* triglyceride a gene acts on: every hub gene acts on every one.", "",
         "**Pathways by participants.** One pathway template, written out once per combination of acyl chains.", "",
@@ -962,10 +962,10 @@ def page(result: dict) -> str:
         f"Its nearest sibling is `{_clean(example['pathway']['sibling'])}`, which has "
         + ("no participant this one lacks." if not extra else "these participants this one lacks: " + ", ".join(_clean(x) for x in extra) + "."),
         "The only thing that tells the two apart is the end product, and for most pathways the end product is not in the graph at all (section 6).", "",
-        f"`{_clean(example['species']['name'])}` ({example['species']['id']}) has these edges and {example['species']['other_edges']} others:", "",
+        f"`{_clean(example['chemicals']['name'])}` ({example['chemicals']['id']}) has these edges and {example['chemicals']['other_edges']} others:", "",
     ]
-    lines += [f"- `{e['relation']}` from {len(e['genes'])} genes: " + ", ".join(e["genes"]) + "." for e in example["species"]["edges"]]
-    lines += ["", f"{example['species']['identical_nodes']:,} nodes have exactly this neighbourhood.", "",
+    lines += [f"- `{e['relation']}` from {len(e['genes'])} genes: " + ", ".join(e["genes"]) + "." for e in example["chemicals"]["edges"]]
+    lines += ["", f"{example['chemicals']['identical_nodes']:,} nodes have exactly this neighbourhood.", "",
               "## 5. Text", "",
               "For 2,000 nodes drawn from each family: the mean cosine between the SapBERT embeddings of two of them, the median cosine to the nearest",
               "other one, and how many distinct names are left after dropping bracketed parts, digits and punctuation (which is where lipid variants differ).", ""]
@@ -986,10 +986,10 @@ def page(result: dict) -> str:
         f"- {hmdb['touching'] / max(touching_records, 1):.1%} of the block's records come from HMDB. HMDB supplies {hmdb['touching'] / max(hmdb['touching'] + hmdb['other'], 1):.0%} of its records to the block.",
         "- Identifiers at the block's end of those records, as the graph has them and as the source wrote them: "
         + "; ".join(f"{r['prefix']} from {r['original']} ({r['edge_ends']:,})" for r in result["sources"]["original_prefixes"][:4]) + ".",
-        "  The species are HMDB metabolites that Babel mapped to PubChem or ChEBI identifiers.", "",
+        "  The chemicals are HMDB metabolites that Babel mapped to PubChem or ChEBI identifiers.", "",
         "**Biology, source, or our build?**", "",
-        "- *Biology* supplies the fact that a lipid class is a family of species differing in their acyl chains, handled by the same enzymes.",
-        "- *The source* turns that into redundancy. SMPDB has one pathway record per chain combination. HMDB lists the expected species of a class",
+        "- *Biology* supplies the fact that a lipid class is a family of molecules differing in their acyl chains, handled by the same enzymes.",
+        "- *The source* turns that into redundancy. SMPDB has one pathway record per chain combination. HMDB lists the expected members of a class",
         "  one by one and attaches the class's enzyme and transporter list to each. A statement about a class is stored as thousands of identical",
         "  statements about its members.",
         "- *Our build* neither adds nor removes it. `multi_filter_1` has no rule that touches these nodes, and every series pathway survives.",
@@ -1004,8 +1004,8 @@ def page(result: dict) -> str:
     else:
         lines += ["- The unfiltered graph was not read for this run, so the effect of the 3-core step on the series is not reported."]
     lines += [
-        "- *The split matters too.* Validation and test edges are drawn by node pair. A held-out (gene, species) edge leaves thousands of identical",
-        "  species in training with the same edge, so the lipid relations score 0.93 to 0.98 for a reason that has nothing to do with learning biology.", "",
+        "- *The split matters too.* Validation and test edges are drawn by node pair. A held-out (gene, chemical) edge leaves thousands of identical",
+        "  chemicals in training with the same edge, so the lipid relations score 0.93 to 0.98 for a reason that has nothing to do with learning biology.", "",
         "## 7. Why this makes them the largest directions in a model", "",
         "A GAT layer computes a node's value from its neighbours and its own input. Nodes with the same neighbours get nearly the same value. So a",
         "set of thousands of interchangeable nodes lands on one spot, or on a thin streak, far from where the other nodes are. Principal directions",
@@ -1068,7 +1068,7 @@ def page(result: dict) -> str:
                       " / ".join(f"{acts[v][layer]['without_block']['effective_directions']:.0f}" for layer in layers)] for v in variants])
     lines += [
         "- In the trained models, one end of most of the new leading directions is a set of nodes with hundreds to thousands of twins: lipid",
-        "  species outside the block (phosphatidylethanolamines and phosphatidylcholines) and the compound series. The other end is often",
+        "  chemicals outside the block (phosphatidylethanolamines and phosphatidylcholines) and the compound series. The other end is often",
         "  anatomy or disease terms with no twins.",
         "- A typical node has no twin, so the leading directions are still picking out interchangeable sets, only smaller ones.",
         "- The layers stay low-dimensional. Leaving the block out adds a few effective directions, not many. The lipids are the largest case of",
@@ -1081,7 +1081,7 @@ def page(result: dict) -> str:
                      ["Exact duplicates merged inside the block", f"{collapsed['block']['nodes']:,}", f"{collapsed['block']['edges']:,}"],
                      ["Exact duplicates merged everywhere", f"{collapsed['everywhere']['nodes']:,}", f"{collapsed['everywhere']['edges']:,}"]])
     lines += [
-        f"- It would take the lipid species from {red[SPECIES]['nodes']:,} to {red[SPECIES]['distinct_neighbourhoods']:,} nodes and remove most of the species-by-gene grid.",
+        f"- It would take the lipid chemicals from {red[CHEMICALS]['nodes']:,} to {red[CHEMICALS]['distinct_neighbourhoods']:,} nodes and remove most of the chemicals-by-gene grid.",
         "  Nothing is lost that a graph model could use: merged nodes had the same edges, so only their names differed.",
         f"- It would barely touch the series pathways ({red[PATHWAYS]['nodes']:,} to {red[PATHWAYS]['distinct_neighbourhoods']:,}), because most differ from a sibling by one",
         "  participant. They need a rule for near-duplicates: for example one node per series, or one per pair of intermediates. That loses the",
@@ -1116,7 +1116,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--output", type=Path, default=Path("data/lipids.json"))
     parser.add_argument("--docs-dir", type=Path, default=Path("docs/pilot"))
     parser.add_argument("--hub-min-edges", type=int, default=HUB_MIN_EDGES)
-    parser.add_argument("--species-min-hub-edges", type=int, default=SPECIES_MIN_HUB_EDGES)
+    parser.add_argument("--chemicals-min-hub-edges", type=int, default=CHEMICALS_MIN_HUB_EDGES)
     parser.add_argument("--min-family", type=int, default=MIN_FAMILY)
     args = parser.parse_args(argv)
     import matplotlib
@@ -1127,7 +1127,7 @@ def main(argv: list[str] | None = None) -> None:
         result = json.loads(args.output.read_text())
     else:
         result = compute(args.inputs_dir, args.graph_dir, args.activations_dir, args.raw_graph_dir, hub_min_edges=args.hub_min_edges,
-                         species_min_hub_edges=args.species_min_hub_edges, min_family=args.min_family)
+                         chemicals_min_hub_edges=args.chemicals_min_hub_edges, min_family=args.min_family)
         args.output.write_text(json.dumps(result) + "\n")
     figures = args.docs_dir / "figures"
     figures.mkdir(parents=True, exist_ok=True)

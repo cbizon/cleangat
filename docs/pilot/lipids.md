@@ -10,20 +10,20 @@ Everything here is read from the graph, except section 7, which reads stored act
 - **Volume is ordinary.** The block is 15% of nodes and touches 15% of edges. `Gene, NCBIGene` nodes touch
   67% of edges and hold 2% of the plain model's layer-3 variation.
   The block holds 41%.
-- **The members are interchangeable.** 11,527 lipid species have exactly the same edges as each other: the same
-  30 genes, through the same relations, and nothing else that differs. A typical lipid species has 13,906
+- **The members are interchangeable.** 11,527 lipid chemicals have exactly the same edges as each other: the same
+  30 genes, through the same relations, and nothing else that differs. A typical lipid chemical has 13,906
   *twins* (other nodes sharing at least half its edges) and a typical series pathway 4,940.
   A typical gene, disease or GO term has none.
-- **The shape is two grids.** Species by genes: every species linked to the same genes. Pathways by participants: every
+- **The shape is two grids.** Chemicals by genes: every chemical linked to the same genes. Pathways by participants: every
   pathway of a series lists the same 11 cofactors and differs from its nearest sibling by about
   1 participant in 19.
 - **It comes from one source.** 99.7% of the block's edge records are from HMDB (which carries the SMPDB
-  pathways). HMDB writes out one pathway per combination of acyl chains and gives every species of a lipid class the same list of genes.
+  pathways). HMDB writes out one pathway per combination of acyl chains and gives every member of a lipid class the same list of genes.
   The redundancy is how the source enumerates the biology. Our filter did not create it, and makes it slightly worse.
 - **Text agrees but is not needed.** Lipid names and embeddings are far more alike than any other family's, which is why the models with
   text see the same thing. The graph alone already makes the nodes identical.
 - **Others have the pattern at a smaller scale.** Drug-like compound series (hundreds to a few thousand compounds sharing the same three or
-  four target genes) and lipid species outside the block. They lead the layers when the block is left out.
+  four target genes) and lipid chemicals outside the block. They lead the layers when the block is left out.
 
 ## 1. What "the lipids" means here
 
@@ -33,12 +33,12 @@ The block is defined from the graph's structure. Names are used only to find the
 - **Hub genes** (30): genes with at least 10,000 edges of `affects:abundance` or `affects:transport:increased`. There is a wide gap
   below them, so the threshold is not delicate. They are: APOA1, APOA4, APOB, APOC3, APOE, CD36, CES1, CETP, CPT1A, CPT1B, CPT2, DGAT1, DGAT2, LIPA, LIPC, LIPF, LIPG, LPL, MGLL, MOGAT1, MOGAT2, MOGAT3, MTTP, P4HB, PNLIP, PNLIPRP1, PNLIPRP2, PNPLA3, PNPLA4, SLC27A1.
 - **Cofactors** (22): participants found in at least half the pathways of a series: ATP, Adenosine disphosphate, CDP-ethanolamine, Carbon dioxide, Choline, Coenzyme A, Cytidine-5'-Monophosphate, Cytidine-5'-Triphosphate, Dihydroxyacetone phosphate, Ethanolamine, NADH, Nadide, Phosphoric acid, Phosphorylcolamine, Pyrophosphoric acid, S-adenosyl-L-homocysteine, S-adenosyl-L-methionine, Serine, Water, hydron, phosphocholine, sn-glycerol 3-phosphate.
-- **Lipid species** (17,082): chemical nodes that take part in a series pathway and are not cofactors, or that have at least
+- **Lipid chemicals** (17,082): chemical nodes (individual lipid molecules, mostly typed SmallMolecule) that take part in a series pathway and are not cofactors, or that have at least
   6 edges from hub genes. By source: PUBCHEM.COMPOUND 14,882, CHEBI 2,066, HMDB 117, UNII 17.
-- **The block** is the series pathways plus the lipid species. Hub genes and cofactors are what the block attaches to. They stay in their
+- **The block** is the series pathways plus the lipid chemicals. Hub genes and cofactors are what the block attaches to. They stay in their
   own families below.
 
-Check against names: 99% of the lipid species have a lipid shorthand name such as `TG(16:0/18:1(9Z)/18:0)` or the
+Check against names: 99% of the lipid chemicals have a lipid shorthand name such as `TG(16:0/18:1(9Z)/18:0)` or the
 spelled-out acylglycerol form. Another 2,456 chemical nodes have such a name and are outside the block, mostly
 phosphatidylcholines and phosphatidylethanolamines that different genes act on. They come back in section 8.
 
@@ -52,7 +52,7 @@ variation is the same amount per node on average). Variation is for layer 3 of t
 | Family | Nodes | Share of nodes | Edges touching it | Share of edges | Median degree | Share of layer-3 variation, trained | Untrained |
 |---|---|---|---|---|---|---|---|
 | Lipid pathway series | 29,363 | 9.3% | 484,128 | 6.5% | 19 | 24.7% | 12.9% |
-| Lipid species | 17,082 | 5.4% | 851,195 | 11.5% | 34 | 16.6% | 8.5% |
+| Lipid chemicals | 17,082 | 5.4% | 851,195 | 11.5% | 34 | 16.6% | 8.5% |
 | SmallMolecule, PUBCHEM.COMPOUND | 57,557 | 18.2% | 366,627 | 5.0% | 4 | 17.3% | 19.0% |
 | SmallMolecule, CHEBI | 36,505 | 11.5% | 725,827 | 9.8% | 5 | 8.9% | 11.3% |
 | GeneFamily, PANTHER.FAMILY | 21,101 | 6.7% | 640,635 | 8.7% | 29 | 5.6% | 5.4% |
@@ -86,7 +86,7 @@ variation is the same amount per node on average). Variation is for layer 3 of t
 
 **By node type.** Types that have a block member:
 
-| Node type | Nodes | Series pathways | Lipid species | Block's share of the type |
+| Node type | Nodes | Series pathways | Lipid chemicals | Block's share of the type |
 |---|---|---|---|---|
 | SmallMolecule | 114,181 | 0 | 17,080 | 15% |
 | Pathway | 33,028 | 29,363 | 0 | 89% |
@@ -102,7 +102,7 @@ compared with every other node.
 | Family | Nodes | Exact duplicate of another node | Has a twin | Median number of twins | Has 1,000 or more twins | Largest set of identical nodes | Distinct neighbourhoods |
 |---|---|---|---|---|---|---|---|
 | Lipid pathway series | 29,363 | 10% | 100% | 4,940 | 97% | 52 | 26,928 |
-| Lipid species | 17,082 | 83% | 97% | 13,906 | 91% | 11,527 | 3,244 |
+| Lipid chemicals | 17,082 | 83% | 97% | 13,906 | 91% | 11,527 | 3,244 |
 | SmallMolecule, PUBCHEM.COMPOUND | 57,557 | 88% | 97% | 361 | 28% | 933 | 10,940 |
 | SmallMolecule, CHEBI | 36,505 | 24% | 48% | 0 | 16% | 1,443 | 28,842 |
 | GeneFamily, PANTHER.FAMILY | 21,101 | 1% | 97% | 17 | 5% | 64 | 20,934 |
@@ -124,7 +124,7 @@ compared with every other node.
   as often as the lipids do.
 - **What sets the lipids apart is how many.** Thousands of twins each, against hundreds for other PubChem compounds, tens for PANTHER
   families, and none for a typical gene, disease, phenotype or GO term.
-- **Lipid species are exact copies.** 17,082 species have 3,244 distinct neighbourhoods, and one of those is
+- **Lipid chemicals are exact copies.** 17,082 chemicals have 3,244 distinct neighbourhoods, and one of those is
   shared by 11,527 of them.
 - **Series pathways are near copies.** Only 10% are exact duplicates, because most keep one or two participants of their own,
   but the median overlap with the nearest other pathway is 95%.
@@ -168,15 +168,15 @@ neighbourhood with the node it replaces. Up to 400 validation edges per cell; th
 
 ## 4. The shape of the block
 
-Two grids, joined by the species that appear in both.
+Two grids, joined by the chemicals that appear in both.
 
 ![The two grids](figures/lipids-grid.png)
 
-**Species by genes.**
+**Chemicals by genes.**
 
 - 30 hub genes: lipases, acyltransferases, lipid transfer proteins, apolipoproteins.
-- 13,627 species have an edge from all 30 of them. Together the hub genes send 433,254 edges to lipid species: 350,735 `affects:abundance`, 82,519 `affects:transport:increased`.
-- Lipid species by how many hub genes act on them (genes: species): 0: 1,653, 1: 201, 7: 30, 10: 1, 12: 8, 13: 1, 14: 804, 15: 473, 17: 1, 18: 170, 22: 113, 30: 13,627.
+- 13,627 chemicals have an edge from all 30 of them. Together the hub genes send 433,254 edges to lipid chemicals: 350,735 `affects:abundance`, 82,519 `affects:transport:increased`.
+- Lipid chemicals by how many hub genes act on them (genes: chemicals): 0: 1,653, 1: 201, 7: 30, 10: 1, 12: 8, 13: 1, 14: 804, 15: 473, 17: 1, 18: 170, 22: 113, 30: 13,627.
   The smaller counts are diacylglycerols, acyl-CoAs and pathway intermediates, each group with its own fixed gene list.
 - So there is no information in *which* triglyceride a gene acts on: every hub gene acts on every one.
 
@@ -238,7 +238,7 @@ other one, and how many distinct names are left after dropping bracketed parts, 
 | Family | Mean cosine between two members | Median cosine to the nearest member | Distinct name patterns per 2,000 | Share with the commonest pattern |
 |---|---|---|---|---|
 | Lipid pathway series | 0.77 | 0.997 | 5 | 58% |
-| Lipid species | 0.63 | 0.979 | 1,211 | 18% |
+| Lipid chemicals | 0.63 | 0.979 | 1,211 | 18% |
 | SmallMolecule, PUBCHEM.COMPOUND | 0.44 | 0.809 | 1,468 | 12% |
 | SmallMolecule, CHEBI | 0.39 | 0.741 | 1,828 | 2% |
 | GeneFamily, PANTHER.FAMILY | 0.37 | 0.743 | 1,703 | 2% |
@@ -280,20 +280,20 @@ Primary knowledge source of the edge records in the filtered graph, by whether t
 
 - 99.7% of the block's records come from HMDB. HMDB supplies 84% of its records to the block.
 - Identifiers at the block's end of those records, as the graph has them and as the source wrote them: PUBCHEM.COMPOUND from HMDB (685,360); SMPDB from SMPDB (484,128); CHEBI from HMDB (156,688); HMDB from HMDB (4,408).
-  The species are HMDB metabolites that Babel mapped to PubChem or ChEBI identifiers.
+  The chemicals are HMDB metabolites that Babel mapped to PubChem or ChEBI identifiers.
 
 **Biology, source, or our build?**
 
-- *Biology* supplies the fact that a lipid class is a family of species differing in their acyl chains, handled by the same enzymes.
-- *The source* turns that into redundancy. SMPDB has one pathway record per chain combination. HMDB lists the expected species of a class
+- *Biology* supplies the fact that a lipid class is a family of molecules differing in their acyl chains, handled by the same enzymes.
+- *The source* turns that into redundancy. SMPDB has one pathway record per chain combination. HMDB lists the expected members of a class
   one by one and attaches the class's enzyme and transporter list to each. A statement about a class is stored as thousands of identical
   statements about its members.
 - *Our build* neither adds nor removes it. `multi_filter_1` has no rule that touches these nodes, and every series pathway survives.
 - *The 3-core step makes it slightly worse.* Before filtering, the 17,304 cardiolipin pathways had 17,710 distinct participants:
   nearly every pathway had an end product of its own. A product that appears in one pathway and little else has fewer than three neighbours
   and is pruned. 589 participants remain, and the one node that told a pathway from its siblings is gone.
-- *The split matters too.* Validation and test edges are drawn by node pair. A held-out (gene, species) edge leaves thousands of identical
-  species in training with the same edge, so the lipid relations score 0.93 to 0.98 for a reason that has nothing to do with learning biology.
+- *The split matters too.* Validation and test edges are drawn by node pair. A held-out (gene, chemical) edge leaves thousands of identical
+  chemicals in training with the same edge, so the lipid relations score 0.93 to 0.98 for a reason that has nothing to do with learning biology.
 
 ## 7. Why this makes them the largest directions in a model
 
@@ -312,7 +312,7 @@ along a layer's 16 largest directions, for layers 1 / 2 / 3. A group placed like
 | Outside the block, 100 to 999 twins | 10.3% | 9% / 7% / 9% | 15% / 8% / 11% | 9% / 11% / 11% | 12% / 9% / 11% |
 | Outside the block, 1,000 or more twins | 7.5% | 7% / 8% / 11% | 13% / 9% / 12% | 11% / 13% / 14% | 11% / 8% / 10% |
 | Lipid pathway series | 9.3% | 19% / 28% / 28% | 9% / 21% / 18% | 29% / 20% / 23% | 17% / 18% / 13% |
-| Lipid species | 5.4% | 8% / 15% / 20% | 7% / 10% / 11% | 13% / 21% / 24% | 9% / 11% / 9% |
+| Lipid chemicals | 5.4% | 8% / 15% / 20% | 7% / 10% / 11% | 13% / 21% / 24% | 9% / 11% / 9% |
 
 ![Share of nodes against share of the leading directions](figures/lipids-variation.png)
 
@@ -323,7 +323,7 @@ directions the family's spread covers. Each cell is untrained / trained / traine
 | Family | Distance from the centre | Spread | Own directions |
 |---|---|---|---|
 | Lipid pathway series | 1.37 / 0.95 / 1.51 | 0.02 / 1.72 / 0.89 | 3 / 3 / 5 |
-| Lipid species | 1.17 / 2.36 / 3.23 | 0.41 / 0.73 / 0.98 | 2 / 3 / 2 |
+| Lipid chemicals | 1.17 / 2.36 / 3.23 | 0.41 / 0.73 / 0.98 | 2 / 3 / 2 |
 | SmallMolecule, PUBCHEM.COMPOUND | 0.29 / 0.24 / 0.26 | 0.76 / 0.71 / 0.90 | 8 / 9 / 5 |
 | SmallMolecule, CHEBI | 0.27 / 0.24 / 0.36 | 0.71 / 0.53 / 0.49 | 12 / 11 / 5 |
 | GeneFamily, PANTHER.FAMILY | 0.54 / 0.46 / 0.37 | 0.27 / 0.38 / 0.28 | 4 / 11 / 7 |
@@ -356,7 +356,7 @@ directions the family's spread covers. Each cell is untrained / trained / traine
 
 | Nodes in the set | Family | Edges each has | Median number of twins | What they all have | Examples |
 |---|---|---|---|---|---|
-| 11,527 | Lipid species | 34 | 13,906 | affects:abundance from DGAT1; affects:abundance from CES1; affects:abundance from MGLL; affects:abundance from P4HB ... | 1-Myristoyl-2-myristoyl-3-meadoyl-glycerol; 1-Vaccenoyl-2-stearidonoyl-3-Stearyl-glycerol |
+| 11,527 | Lipid chemicals | 34 | 13,906 | affects:abundance from DGAT1; affects:abundance from CES1; affects:abundance from MGLL; affects:abundance from P4HB ... | 1-Myristoyl-2-myristoyl-3-meadoyl-glycerol; 1-Vaccenoyl-2-stearidonoyl-3-Stearyl-glycerol |
 | 1,443 | SmallMolecule, CHEBI | 3 | 1,488 | subclass_of to benzenes; subclass_of to ring assembly; subclass_of to azetidines | (2S,3S,4R)-3-[4-(3-cyclopentylprop-1-ynyl)phenyl]-4-(hydroxy; LSM-40190 |
 | 1,317 | SmallMolecule, CHEBI | 3 | 2,025 | subclass_of to organic amino compound; subclass_of to carboxamide; subclass_of to lactone | Quinomycin C; Salinamide D |
 | 933 | SmallMolecule, PUBCHEM.COMPOUND | 8 | 4,008 | related_to to CA1; related_to to CA2; related_to to CA9; related_to to CA12 ... | 3-[(2,3,4,5,6-Pentafluorophenyl)amino]-1-(4-sulfamoylphenyl); 4-[[[4-(Sulfamoylamino)phenyl]sulfonylamino]methyl]benzenesu |
@@ -364,7 +364,7 @@ directions the family's spread covers. Each cell is untrained / trained / traine
 | 904 | SmallMolecule, PUBCHEM.COMPOUND | 3 | 1,508 | affects:activity:decreased to FGFR1; affects:activity:decreased to FGFR2; affects:activity:decreased to FGFR3 | US20250382297, Example 3; US10208024, Example 24 |
 | 858 | SmallMolecule, CHEBI | 3 | 1,226 | subclass_of to organooxygen compound; subclass_of to organonitrogen compound; related_to to alpha-amino acid | 5'-(4-methylphenyl)-2-spiro[1H-indole-3,2'-3H-1,3,4-thiadiaz; Penicisulfuranol E |
 | 656 | SmallMolecule, PUBCHEM.COMPOUND | 4 | 3,237 | related_to to CA1; related_to to CA2; related_to to CA9; related_to to CA12 | L 731988; Methyl 4-[(3-sulfamoylphenyl)carbamoylamino]butanoate |
-| 647 | Lipid species | 35 | 13,907 | affects:abundance from DGAT1; affects:abundance from CES1; affects:abundance from MGLL; affects:abundance from P4HB ... | TG(14:0/15:0/20:3(5Z,8Z,11Z)); TG(18:1(11Z)/22:1(13Z)/18:2(9Z,12Z)) |
+| 647 | Lipid chemicals | 35 | 13,907 | affects:abundance from DGAT1; affects:abundance from CES1; affects:abundance from MGLL; affects:abundance from P4HB ... | TG(14:0/15:0/20:3(5Z,8Z,11Z)); TG(18:1(11Z)/22:1(13Z)/18:2(9Z,12Z)) |
 | 640 | SmallMolecule, PUBCHEM.COMPOUND | 3 | 1,772 | affects:activity:decreased to JAK2; affects:activity:decreased to JAK3; affects:activity:decreased to JAK1 | 1-(cyanomethyl)-3-((1r,4r)-4-(methyl(7H-pyrrolo[2,3-d]pyrimi; 2-[1-methylsulfonyl-3-[4-(1H-pyrrolo[2,3-b]pyridin-4-yl)pyra |
 | 574 | SmallMolecule, PUBCHEM.COMPOUND | 4 | 1,739 | affects:activity:decreased to JAK2; affects:activity:decreased to JAK3; affects:activity:decreased to TYK2; affects:activity:decreased to JAK1 | 1-[4-[4,7-dihydro-1H-pyrrolo[2,3-d]pyrimidin-4-yl(methyl)ami; 2-[3-[1-(cyanomethyl)cyclohexyl]-3,5,8,10-tetrazatricyclo[7. |
 | 491 | SmallMolecule, PUBCHEM.COMPOUND | 4 | 536 | related_to to JAK2; related_to to JAK3; related_to to TYK2; related_to to JAK1 | 5-amino-N-[2-(5-chloro-2-methylphenyl)-5-methylpyrazol-3-yl]; US10072026, Example 6-30 |
@@ -417,7 +417,7 @@ layers 1 / 2 / 3:
 | Residual, trained | 36 / 31 / 35 | 41 / 36 / 38 |
 
 - In the trained models, one end of most of the new leading directions is a set of nodes with hundreds to thousands of twins: lipid
-  species outside the block (phosphatidylethanolamines and phosphatidylcholines) and the compound series. The other end is often
+  chemicals outside the block (phosphatidylethanolamines and phosphatidylcholines) and the compound series. The other end is often
   anatomy or disease terms with no twins.
 - A typical node has no twin, so the leading directions are still picking out interchangeable sets, only smaller ones.
 - The layers stay low-dimensional. Leaving the block out adds a few effective directions, not many. The lipids are the largest case of
@@ -433,7 +433,7 @@ layers 1 / 2 / 3:
 | Exact duplicates merged inside the block | 300,679 | 6,781,258 |
 | Exact duplicates merged everywhere | 240,098 | 6,374,977 |
 
-- It would take the lipid species from 17,082 to 3,244 nodes and remove most of the species-by-gene grid.
+- It would take the lipid chemicals from 17,082 to 3,244 nodes and remove most of the chemicals-by-gene grid.
   Nothing is lost that a graph model could use: merged nodes had the same edges, so only their names differed.
 - It would barely touch the series pathways (29,363 to 26,928), because most differ from a sibling by one
   participant. They need a rule for near-duplicates: for example one node per series, or one per pair of intermediates. That loses the
