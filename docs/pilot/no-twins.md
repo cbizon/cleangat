@@ -227,3 +227,32 @@ with the first run's log, which is on other edges and candidates; sections 2 and
 | 18 | 0.280 | 0.261 | 0.281 |
 | 19 | 0.279 | 0.256 | 0.268 |
 | 20 | 0.278 | 0.255 | 0.269 |
+
+## 6. Thinning at 50%
+
+The run above left look-alikes of 50 to 80% overlap in place. A third run forms families at 50%, the level an edge's twin is
+judged at. All three runs are ranked here on the same 214,584 validation edges, those touching no node left out at 50%,
+against the same candidates. The curves and the table are from a sample of 30,000.
+
+![MRR by overlap of the closest look-alike, three runs](figures/no-twins-overlap-three.png)
+
+| Run | MRR, all shared edges | Sampled edges that still have a twin in the run's own training graph |
+|---|---|---|
+| Original model | 0.197 | 6% |
+| Thinned at 80% overlap | 0.201 | 6% |
+| Thinned at 50% overlap | 0.201 | 3% |
+
+The same edges in every row: grouped by the overlap of the closest look-alike in the full training graph. MRR of each run.
+
+| Overlap in the full graph | Edges | Original model | Thinned at 80% overlap | Thinned at 50% overlap |
+|---|---|---|---|---|
+| 0.0 to 0.1 | 9,848 | 0.161 | 0.169 | 0.173 |
+| 0.1 to 0.2 | 9,179 | 0.123 | 0.127 | 0.130 |
+| 0.2 to 0.3 | 4,779 | 0.204 | 0.205 | 0.211 |
+| 0.3 to 0.4 | 2,552 | 0.274 | 0.290 | 0.280 |
+| 0.4 to 0.5 | 1,748 | 0.325 | 0.328 | 0.323 |
+| 0.5 to 0.6 | 676 | 0.483 | 0.479 | 0.418 |
+| 0.6 to 0.7 | 782 | 0.624 | 0.588 | 0.581 |
+| 0.7 to 0.8 | 365 | 0.460 | 0.471 | 0.437 |
+| 0.8 to 0.9 | 70 | 0.671 | 0.680 | 0.636 |
+| 0.9 to 1.0 | 1 | 1.000 | 1.000 | 0.375 |
