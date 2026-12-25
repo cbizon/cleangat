@@ -45,7 +45,7 @@ def test_compute_and_page(inputs_dir, tmp_path, monkeypatch):
     assert sum(g["number"] for g in result["kept_and_lost"]) == len(kept)
     for run in ("first", "no_twins"):
         assert sum(b["edges"] for b in result["overlap_curve"][run]) == len(kept)
-    no_twins.figure_overlap(result, tmp_path / "overlap.png")
+    no_twins.figure_overlap(result["overlap_curve"], tmp_path / "overlap.png")
     assert (tmp_path / "overlap.png").stat().st_size
     assert set(result["layers"]) == {"residual_layernorm", "residual_layernorm_no_twins"}
     assert 0 <= result["layers"]["residual_layernorm"]["1"]["leading"][0]["high"]["family_share"] <= 1
@@ -54,7 +54,10 @@ def test_compute_and_page(inputs_dir, tmp_path, monkeypatch):
         assert result[run]["twin"]["edges"] + result[run]["no_twin"]["edges"] == result[run]["all"]["edges"]
     text = no_twins.page(result)
     assert "Trained without the families" in text and "## 3. By relation" in text
-    assert "## 4. The layers" in text and "| 1 | 0.300 | 0.200 | 0.250 |" in text
+    assert "## 4. The layers" in text and "| 1 | 0.300 | 0.200 | 0.250 |" in text and "## 6." not in text
+    curve = {run: result["overlap_curve"]["first"] for run in no_twins.RUN_TITLES}
+    thinnings = {"edges": 10, "sampled": 10, "curve": curve, "by_full_overlap": curve, "all": dict.fromkeys(curve, 0.2), "own_twin_share": dict.fromkeys(curve, 0.5)}
+    assert "## 6. Thinning at 50%" in no_twins.page(result, thinnings)
 
 
 def test_compute_refuses_runs_ranked_on_different_edges(inputs_dir, tmp_path):
@@ -70,3 +73,20 @@ def test_by_overlap_puts_each_edge_in_its_tenth():
     bins = no_twins.by_overlap(np.array([0.0, 0.05, 0.55, 1.0]), np.array([0.2, 0.4, 0.5, 1.0]))
     assert [b["edges"] for b in bins] == [2, 0, 0, 0, 0, 1, 0, 0, 0, 1]
     assert bins[0]["mrr"] == pytest.approx(0.3) and bins[1]["mrr"] is None and bins[9]["mrr"] == 1.0
+
+
+def test_compare_thinnings_reads_each_run_against_its_own_graph(inputs_dir, tmp_path):
+    valid = load_inputs(inputs_dir).triples["valid"]
+    np.save(tmp_path / "out.npy", np.arange(0, 10))
+    kept = valid.take(np.flatnonzero(~(np.isin(valid.src, np.arange(10)) | np.isin(valid.dst, np.arange(10)))))
+    ranks = {run: _ranks(tmp_path / f"{run}.npz", kept, np.random.default_rng(i)) for i, run in enumerate(no_twins.RUN_TITLES)}
+    excluded = {"first": None, "no_twins": tmp_path / "out.npy", "no_twins_050": tmp_path / "out.npy"}
+    result = json.loads(json.dumps(no_twins.compare_thinnings(inputs_dir, ranks, excluded, sample=1000)))
+    for run in no_twins.RUN_TITLES:
+        assert sum(b["edges"] for b in result["curve"][run]) == len(kept) == result["edges"]
+        assert [b["edges"] for b in result["by_full_overlap"][run]] == [b["edges"] for b in result["by_full_overlap"]["first"]]
+    no_twins.figure_overlap(result["curve"], tmp_path / "three.png")
+    assert (tmp_path / "three.png").stat().st_size
+    ranks["no_twins"] = _ranks(tmp_path / "other.npz", valid, np.random.default_rng(5))
+    with pytest.raises(ValueError, match="same edges"):
+        no_twins.compare_thinnings(inputs_dir, ranks, excluded)

@@ -131,18 +131,23 @@ def by_overlap(overlap: np.ndarray, reciprocal: np.ndarray) -> list[dict]:
              "mrr": float(reciprocal[which == b].mean()) if (which == b).any() else None} for b in range(10)]
 
 
-def figure_overlap(result: dict, out: Path) -> None:
+RUN_TITLES = {"first": "Original model", "no_twins": "Thinned at 80% overlap", "no_twins_050": "Thinned at 50% overlap"}
+RUN_COLOURS = {"first": "#257de0", "no_twins": "#f47230", "no_twins_050": "#00b894"}
+
+
+def figure_overlap(curves: dict, out: Path) -> None:
+    """``curves`` maps a run to its ``by_overlap`` bins."""
     import matplotlib.pyplot as plt
 
     from cleangat.pilot_report import INK, MUTED, _style
 
     fig, (top, bottom) = plt.subplots(2, 1, figsize=(8, 6.4), sharex=True, gridspec_kw={"height_ratios": [3, 1.3]})
-    styles = {"first": ("#257de0", "Original model"), "no_twins": ("#f47230", "Model trained without the near-identical families")}
-    for offset, (run, (colour, label)) in zip((-0.017, 0.017), styles.items()):
-        bins = [b for b in result["overlap_curve"][run] if b["mrr"] is not None]
+    width = 0.07 / len(curves)
+    for i, (run, bins) in enumerate(curves.items()):
+        bins = [b for b in bins if b["mrr"] is not None]
         middle = np.array([(b["low"] + b["high"]) / 2 for b in bins])
-        top.plot(middle, [b["mrr"] for b in bins], "o-", color=colour, linewidth=2, label=label)
-        bottom.bar(middle + offset, [b["edges"] for b in bins], width=0.034, color=colour)
+        top.plot(middle, [b["mrr"] for b in bins], "o-", color=RUN_COLOURS[run], linewidth=2, label=RUN_TITLES[run])
+        bottom.bar(middle + (i - (len(curves) - 1) / 2) * width, [b["edges"] for b in bins], width=width, color=RUN_COLOURS[run])
     top.set_ylabel("MRR of the edges in the bin", fontsize=9, color=MUTED)
     top.legend(frameon=False, fontsize=9, loc="upper left")
     top.set_title("How well an edge is predicted, by how close its best look-alike in training is", fontsize=11, color=INK, loc="left")
@@ -155,6 +160,35 @@ def figure_overlap(result: dict, out: Path) -> None:
     fig.tight_layout()
     fig.savefig(out, dpi=150, facecolor="white")
     plt.close(fig)
+
+
+def compare_thinnings(inputs_dir: Path, ranks: dict[str, Path], excluded: dict[str, Path | None], seed: int = 0, sample: int = 30_000) -> dict:
+    """Several runs ranked on the same edges and candidates, each against look-alike overlap in its own training graph.
+
+    ``ranks`` and ``excluded`` are keyed by run; ``excluded`` is the file of
+    nodes that run was trained without, or None. Also gives every run's MRR
+    on the same groups of edges, grouped by overlap in the full graph.
+    """
+    inputs = load_inputs(inputs_dir)
+    files = {run: load_ranks(path) for run, path in ranks.items()}
+    reference = next(iter(files.values()))
+    for run, saved in files.items():
+        for key in ("src", "rel", "dst", "rivals"):
+            if not np.array_equal(saved[key], reference[key]):
+                raise ValueError(f"{run} was not ranked on the same edges against the same candidates as the others: {key} differs")
+    rng = np.random.default_rng(seed)
+    sampled = np.sort(rng.choice(len(reference["rel"]), size=min(sample, len(reference["rel"])), replace=False))
+    edges = Triples(reference["src"][sampled], reference["rel"][sampled], reference["dst"][sampled])
+    full = twin_overlaps(inputs.triples["train"], edges, inputs.num_nodes, rng)
+    out = {"edges": int(len(reference["rel"])), "sampled": int(len(sampled)), "all": {}, "curve": {}, "by_full_overlap": {}, "own_twin_share": {}}
+    for run, saved in files.items():
+        reciprocal = (1 / saved["ranks"]).mean(axis=1)
+        own = full if excluded[run] is None else twin_overlaps(without_nodes(inputs, excluded[run]).triples["train"], edges, inputs.num_nodes, rng)
+        out["all"][run] = float(reciprocal.mean())
+        out["curve"][run] = by_overlap(own, reciprocal[sampled])
+        out["by_full_overlap"][run] = by_overlap(full, reciprocal[sampled])
+        out["own_twin_share"][run] = float((own >= TWIN_OVERLAP).mean())
+    return out
 
 
 def compute(inputs_dir: Path, baseline: Path, first: Path, no_twins: Path, readout: Path, log: Path, excluded: Path, seed: int = 0,
@@ -185,7 +219,7 @@ def compute(inputs_dir: Path, baseline: Path, first: Path, no_twins: Path, reado
     return out
 
 
-def page(result: dict) -> str:
+def page(result: dict, thinnings: dict | None = None) -> str:
     names = result["names"]
 
     def number(value) -> str:
@@ -325,6 +359,31 @@ def page(result: dict) -> str:
     ]
     for row in result["log"]:
         lines.append(f"| {row['epoch']} | {row['loss']:.3f} | {row['edge']:.3f} | {row['relation']:.3f} |")
+    if thinnings is not None:
+        runs = list(thinnings["curve"])
+        lines += [
+            "",
+            "## 6. Thinning at 50%",
+            "",
+            "The run above left look-alikes of 50 to 80% overlap in place. A third run forms families at 50%, the level an edge's twin is",
+            f"judged at. All three runs are ranked here on the same {thinnings['edges']:,} validation edges, those touching no node left out at 50%,",
+            "against the same candidates. The curves and the table are from a sample of " + f"{thinnings['sampled']:,}.",
+            "",
+            "![MRR by overlap of the closest look-alike, three runs](figures/no-twins-overlap-three.png)",
+            "",
+            "| Run | MRR, all shared edges | Sampled edges that still have a twin in the run's own training graph |",
+            "|---|---|---|",
+            *[f"| {RUN_TITLES[run]} | {thinnings['all'][run]:.3f} | {thinnings['own_twin_share'][run]:.0%} |" for run in runs],
+            "",
+            "The same edges in every row: grouped by the overlap of the closest look-alike in the full training graph. MRR of each run.",
+            "",
+            "| Overlap in the full graph | Edges | " + " | ".join(RUN_TITLES[run] for run in runs) + " |",
+            "|---|---|" + "---|" * len(runs),
+        ]
+        for i, bin_ in enumerate(thinnings["by_full_overlap"][runs[0]]):
+            if bin_["edges"]:
+                lines.append(f"| {bin_['low']:.1f} to {bin_['high']:.1f} | {bin_['edges']:,} | "
+                             + " | ".join(f"{thinnings['by_full_overlap'][run][i]['mrr']:.3f}" for run in runs) + " |")
     return "\n".join(lines) + "\n"
 
 
@@ -337,6 +396,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--readout", type=Path, required=True)
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--excluded-nodes", type=Path, default=Path("data/twins/excluded_nodes.npy"))
+    parser.add_argument("--thinnings", type=Path, nargs=3, default=None, metavar=("FIRST", "AT_80", "AT_50"),
+                        help="rank files of the first run and the runs thinned at 80% and 50%, all on the 50% run's edges and candidates")
+    parser.add_argument("--excluded-nodes-050", type=Path, default=Path("data/twins/excluded_nodes_050.npy"))
+    parser.add_argument("--thinnings-output", type=Path, default=Path("data/no_twins_thinnings.json"))
     parser.add_argument("--output", type=Path, default=Path("data/no_twins.json"))
     parser.add_argument("--docs-dir", type=Path, default=Path("docs/pilot"))
     args = parser.parse_args(argv)
@@ -348,8 +411,17 @@ def main(argv: list[str] | None = None) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
-    figure_overlap(result, args.docs_dir / "figures" / "no-twins-overlap.png")
-    (args.docs_dir / "no-twins.md").write_text(page(result))
+    figure_overlap(result["overlap_curve"], args.docs_dir / "figures" / "no-twins-overlap.png")
+    thinnings = None
+    if args.thinnings is not None:
+        if args.thinnings_output.exists():
+            thinnings = json.loads(args.thinnings_output.read_text())
+        else:
+            runs = dict(zip(RUN_TITLES, args.thinnings))
+            thinnings = compare_thinnings(args.inputs_dir, runs, dict(zip(RUN_TITLES, [None, args.excluded_nodes, args.excluded_nodes_050])))
+            args.thinnings_output.write_text(json.dumps(thinnings) + "\n")
+        figure_overlap(thinnings["curve"], args.docs_dir / "figures" / "no-twins-overlap-three.png")
+    (args.docs_dir / "no-twins.md").write_text(page(result, thinnings))
     print(f"wrote {args.docs_dir / 'no-twins.md'}", flush=True)
 
 
