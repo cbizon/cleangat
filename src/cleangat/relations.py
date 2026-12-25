@@ -219,16 +219,22 @@ def relation_facts(inputs, eval_set: EvalSet, names: list[str], types: np.ndarra
     return out
 
 
-def compute(model_name: str, inputs_dir: Path, runs_dir: Path, activations_dir: Path, device: torch.device, seed: int = 0, draws: int = 3) -> tuple[dict, dict]:
-    """Everything this module measures on one model's last layer: a JSON-ready summary and the single-unit tables as arrays."""
+def compute(model_name: str, run: tuple[str, str], inputs_dir: Path, runs_dir: Path, activations_dir: Path, device: torch.device,
+            split_with: dict[str, tuple[str, str]] | None = None, seed: int = 0, draws: int = 3) -> tuple[dict, dict]:
+    """Everything this module measures on one model's last layer: a JSON-ready summary and the single-unit tables as arrays.
+
+    ``run`` is the run's folder and checkpoint name. ``split_with`` names the
+    ``untrained`` and ``second seed`` activations (folder, snapshot) for the
+    three-part split; without it only the bands of principal directions are
+    removed.
+    """
     from cleangat.extract import load_model
     from cleangat.features import load_node_table, load_relation_names
     from cleangat.graph_data import KnownTriples, RelationPools, load_inputs
-    from cleangat.runs import RUNS
     from cleangat.stable import split
 
     inputs = load_inputs(inputs_dir)
-    folder, checkpoint = MODELS[model_name]
+    folder, checkpoint = run
     model, _ = load_model(runs_dir / folder / f"{checkpoint}.pt", device)
     pools = RelationPools.from_train(inputs.triples["train"], inputs.num_relations)
     known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
@@ -244,16 +250,17 @@ def compute(model_name: str, inputs_dir: Path, runs_dir: Path, activations_dir: 
     axes = principal_axes(z)
     pieces = {f"principal {low} to {high}": along(z, axes[low - 1:high]) for low, high in BANDS}
 
-    def other_layer(run: str) -> np.ndarray:
+    def other_layer(which: str) -> np.ndarray:
         from cleangat.directions import standardise
 
-        run_folder, sub = RUNS[f"{model_name}, {run}"]
+        run_folder, sub = split_with[which]
         return standardise(np.load(activations_dir / run_folder / sub / f"layer_{layers}.npy"))
 
-    centred = (z - z.mean(dim=0, keepdim=True)).T.cpu().numpy()
-    for name, part in split(np.ascontiguousarray(centred), other_layer("untrained"), other_layer("second seed")).items():
-        pieces[name] = torch.from_numpy(np.ascontiguousarray(part.T)).to(device)
-    del centred
+    if split_with is not None:
+        centred = (z - z.mean(dim=0, keepdim=True)).T.cpu().numpy()
+        for name, part in split(np.ascontiguousarray(centred), other_layer("untrained"), other_layer("second seed")).items():
+            pieces[name] = torch.from_numpy(np.ascontiguousarray(part.T)).to(device)
+        del centred
     result["removals"] = subspace_removals(model, z, base, eval_set, reference, pieces)
     del pieces
     print(f"{model_name}: " + ", ".join(f"{name} {r['mrr_delta']:+.3f}" for name, r in result["removals"].items()), flush=True)
@@ -424,7 +431,10 @@ def main(argv: list[str] | None = None) -> None:
         rotation[model] = json.loads((args.rotation_dir / folder / f"{checkpoint}.json").read_text())
         output = args.output_dir / f"{model}.json"
         if not output.exists():
-            result, arrays = compute(model, args.inputs_dir, args.runs_dir, args.activations_dir, pick_device(args.device))
+            from cleangat.runs import RUNS
+
+            result, arrays = compute(model, (folder, checkpoint), args.inputs_dir, args.runs_dir, args.activations_dir, pick_device(args.device),
+                                     split_with={which: RUNS[f"{model}, {which}"] for which in ("untrained", "second seed")})
             np.savez_compressed(args.output_dir / f"{model}_single_units.npz", **arrays)
             output.write_text(json.dumps(result) + "\n")
         last[model] = json.loads(output.read_text())

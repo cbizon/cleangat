@@ -678,6 +678,53 @@ endpoint type; only layer 3 was tested one unit at a time.
 Reading of both tests: [pilot/clean.md](pilot/clean.md). Tables:
 [pilot/relations.md](pilot/relations.md), [pilot/stable.md](pilot/stable.md).
 
+### 9.2h Merging identical nodes and retraining
+
+One set of 11,527 lipid chemicals has exactly the same edges, and there are
+7,204 smaller sets like it. Each was merged into one node (316,952 nodes to
+240,402; [pilot/merged-graph.md](pilot/merged-graph.md)) and both
+architectures were retrained with the first runs' settings.
+
+Validation MRR. "Untouched edges" are those whose two ends merging left
+alone, which is the same kind of edge in both graphs.
+
+| Model | Graph | All validation edges | Untouched edges | Edges with a merged end | Share of edges untouched |
+|---|---|---|---|---|---|
+| Plain | Original | 0.338 | 0.249 | 0.846 | 85% |
+| Plain | Merged | 0.233 | 0.231 | 0.421 | 99% |
+| Residual + LayerNorm | Original | 0.388 | 0.298 | 0.900 | 85% |
+| Residual + LayerNorm | Merged | 0.308 | 0.305 | 0.576 | 99% |
+
+- **The headline score was inflated by the copies.** In the original graph
+  15% of validation edges had a merged end, and the models scored 0.85 to
+  0.90 on them. Take those away and the original models score 0.25 and 0.30,
+  about what the merged-graph models score on everything.
+- **Merging did not make the models better or worse at the rest.** On
+  untouched edges the plain model goes from 0.249 to 0.231 and the residual
+  model from 0.298 to 0.305.
+- **The layers hardly change.** Effective directions at layer 3 go from 12 to
+  16 in the plain model and 35 to 38 in the residual model. Node type and
+  text explain slightly more of every layer. The copies were not what made
+  the layers low-dimensional.
+- **The lipid pathway series still lead.** They are near-copies, not exact
+  ones, so merging left them (pathways fell 8%). Cardiolipin and
+  triacylglycerol pathways are still one end of the largest direction in
+  most layers of both models. What is gone is the lipid chemicals.
+- **The lipid relations lean less on the largest directions.** Removing the 4
+  largest from the plain model's layer 3 cost 0.136 of MRR before and costs
+  0.063 now; the other bands cost the same as before.
+- **Channels are no more relation-selective.** A relation is still spread
+  over about 100 to 125 channels and a channel still matters to more than
+  half the relations.
+
+Limits: one seed per model on the merged graph, so there is no seed-stable
+split for it; untouched edges are the same kind of edge in both graphs but
+not the same sample, and their candidates differ; the plain run was trained
+on the training session's version of the code, which differs only in what it
+reports.
+
+Detail: [pilot/merged-runs.md](pilot/merged-runs.md).
+
 ### 9.3 Do two labellers agree? Moderately.
 
 A rule can be run at every node to give a column of numbers. Two labellers'
@@ -788,8 +835,9 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
    what its layers encode. Rebalancing or collapsing them would be a
    different experiment. The inputs for it now exist: merging every set of
    nodes with identical edges takes the graph from 316,952 nodes to 240,402
-   ([pilot/merged-graph.md](pilot/merged-graph.md)). Nothing has been trained
-   on it yet.
+   ([pilot/merged-graph.md](pilot/merged-graph.md)). Both models have been
+   trained on it (9.2h). The pathway series are near-copies and survive it;
+   merging those needs a threshold and is the open part of this decision.
 9. **Whether to follow up 9.2g.** Three options, none started: a cluster job
    for single-unit removals at layers 1 and 2 and for the second seed; the
    same test on the laptop with edges grouped by whether they have a
@@ -878,3 +926,5 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
 - `data/stable.json`, `data/relations/`: the numbers behind 9.2g.
 - `data/gat_inputs_merged_duplicates/`: model inputs for the graph with
   identical nodes merged, with `merge_map.npy` from old node to new.
+- `data/runs/*_merged/`, `data/activations/*_merged/`, `data/merged_runs.json`,
+  `data/relations_merged/`: the runs on that graph and the numbers behind 9.2h.
