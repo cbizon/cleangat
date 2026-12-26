@@ -81,8 +81,8 @@ def figure_relations(result: dict, out: Path) -> None:
         ax.set_xlabel("share of held-out edges with a twin", fontsize=8.5, color=MUTED)
     for ax in axes[:, 0]:
         ax.set_ylabel("relation's MRR", fontsize=8.5, color=MUTED)
-    fig.suptitle("Each relation's MRR against its share of held-out edges with a twin in training (rank correlation in brackets; open circles are the lipid relations)",
-                 fontsize=10, color=INK, x=0.01, ha="left")
+    fig.suptitle("Each relation's MRR against its share of held-out edges with a twin in training (rank correlation in brackets; open circles: lipid relations)",
+                 fontsize=9.5, color=INK, x=0.01, ha="left")
     fig.tight_layout()
     fig.savefig(out, dpi=150, facecolor="white")
     plt.close(fig)
@@ -395,5 +395,90 @@ def page(test: dict, valid: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _compared(value: float, reference: float, noise: float = 0.015) -> str:
+    return "about the same as" if abs(value - reference) <= noise else ("above" if value > reference else "below")
+
+
+def _bins(model: dict, low: float, high: float) -> str:
+    """The range of a model's MRR over the overlap bins from ``low`` to ``high``."""
+    values = [b["mrr"] for b in model["curve"] if low <= b["low"] < high and b["mrr"] is not None]
+    return f"{min(values):.2f} to {max(values):.2f}"
+
+
 def answer(test: dict, valid: dict) -> list[str]:
-    return ["(to be written from the results)"]
+    """The conclusions, each with the condition under which it describes the results.
+
+    They were written for the runs that were made. A conclusion whose
+    condition fails is replaced by a line saying so, not printed regardless.
+    """
+    models = test["models"]
+    title = lambda key: MODELS[key]["title"]
+    edge = lambda key: models[key]["all"]["edge"]["mrr"]
+    group = lambda key, name: models[key]["groups"][name]["edge"]["mrr"]
+    twins = [m["correlation"]["twins"] for m in models.values()]
+    sizes = [m["correlation"]["size"] for m in models.values()]
+    lowest = [m["curve"][0]["mrr"] for m in models.values()]
+    highest = [m["curve"][8]["mrr"] for m in models.values() if m["curve"][8]["mrr"] is not None]
+    by_name = {r["name"]: r for r in test["relations"]}
+    bullets = []
+
+    def say(holds: bool, name: str, text) -> None:
+        """``text`` is called only when the conclusion holds, since it may quote relations other results lack."""
+        bullets.extend(text() if holds else [f"- **Not shown by these results: {name}.** The sentence written for the original runs is left out."])
+
+    say(min(twins) >= 0.7 and max(sizes) <= 0.5 and all(t > s + 0.3 for t, s in zip(twins, sizes)), "every model follows twin share and not size", lambda: [
+        "- **No: the dependence on likeness is not the GAT's.** For every model here, a relation's MRR follows its share of held-out edges with a twin",
+        f"  in training (rank correlation {min(twins):.2f} to {max(twins):.2f}) and not its size ({min(sizes):.2f} to {max(sizes):.2f}). Edge by edge, every model goes from",
+        f"  {min(lowest):.2f} to {max(lowest):.2f} where an edge has almost no look-alike to {min(highest):.2f} or more where it has a near-copy."])
+    if "features_mlp" in models and "plain" in models:
+        say(abs(edge("features_mlp") - edge("plain")) <= 0.02 and abs(models["features_mlp"]["correlation"]["twins"] - models["plain"]["correlation"]["twins"]) <= 0.05,
+            "the scorer alone matches the plain GAT", lambda: [
+            f"- **It is there with no graph in the model.** The scorer alone, on each node's own text and categories, scores {edge('features_mlp'):.3f}; the plain GAT, {edge('plain'):.3f}.",
+            f"  It follows twin share just as closely ({models['features_mlp']['correlation']['twins']:.2f}), and its curve lies on the plain GAT's. Nodes with look-alike neighbourhoods have",
+            f"  look-alike text, so a model can answer by likeness without reading a single edge. The plain GAT's three layers add nothing that shows in these numbers; residual connections and LayerNorm add {edge(REFERENCE) - edge('features_mlp'):.2f}."])
+    if "distmult" in models and "rotate" in models:
+        say(edge("distmult") > edge(REFERENCE) + 0.05 and edge("rotate") > edge(REFERENCE) + 0.03 and group("distmult", "no_twin") > group(REFERENCE, "no_twin") + 0.05,
+            "the free-vector models beat the GAT, also on edges without a twin", lambda: [
+            f"- **What is the GAT's is how little it gets out of likeness.** DistMult scores {edge('distmult'):.3f} and RotatE {edge('rotate'):.3f}, against {edge(REFERENCE):.3f} for the better GAT. They have one free",
+            f"  vector per node, no text and no message passing, and each trained in under four hours on 16 CPU cores. Averaged over relations the lead is smaller ({models['distmult']['all']['relation']['mrr']:.3f} and",
+            f"  {models['rotate']['all']['relation']['mrr']:.3f} against {models[REFERENCE]['all']['relation']['mrr']:.3f}), because part of it is in the largest relations.",
+            f"- **On edges without a twin, the part likeness at 50% does not explain, DistMult scores {group('distmult', 'no_twin'):.3f} and RotatE {group('rotate', 'no_twin'):.3f}; the GAT scores {group(REFERENCE, 'no_twin'):.3f}.**",
+            f"  But this is likeness too, of a weaker kind. The gap is widest where the closest look-alike shares 20 to 50% of its neighbourhood (DistMult {_bins(models['distmult'], 0.2, 0.5)},",
+            f"  GAT {_bins(models[REFERENCE], 0.2, 0.5)}), and it is gone where there is next to none (overlap below 10%: {models['distmult']['curve'][0]['mrr']:.2f} and {models[REFERENCE]['curve'][0]['mrr']:.2f}).",
+            "  The embedding models use a partial look-alike nearly as well as the GAT uses a near-copy. No model here predicts an edge that nothing in training resembles."])
+        named = [n for n in ("has_adverse_event", "causes", "contraindicated_in", "has_phenotype", "expressed_in", "located_in") if n in by_name]
+        say(len(named) == 6 and all(by_name[n]["mrr"]["distmult"] >= by_name[n]["mrr"][REFERENCE] + 0.2 for n in named),
+            "DistMult gets large relations the GAT does not", lambda: [
+            "- **Some large relations the GAT cannot do, DistMult can:** " + ", ".join(f"`{n}` {by_name[n]['mrr']['distmult']:.2f} against {by_name[n]['mrr'][REFERENCE]:.2f}" for n in named) + ".",
+            "  These have few twins and many partial look-alikes: two drugs that share some adverse events, not most of their neighbourhood."])
+        back = [n for n in ("subclass_of", "has_input", "has_output", "affects", "precedes") if n in by_name]
+        say("features_mlp" in models and len(back) == 5 and all(by_name[n]["mrr"][REFERENCE] >= by_name[n]["mrr"]["distmult"] + 0.15 for n in back) and group(REFERENCE, "no_stand_in") > group("distmult", "no_stand_in") + 0.2,
+            "the GAT gets hierarchy relations DistMult does not", lambda: [
+            "- **The reverse: the GAT is ahead on the hierarchy-like relations between low-degree nodes** (" + ", ".join(f"`{n}` {by_name[n]['mrr'][REFERENCE]:.2f} against {by_name[n]['mrr']['distmult']:.2f}" for n in back) + "),",
+            f"  and on the few edges that no other node has at all ({group(REFERENCE, 'no_stand_in'):.2f} against {group('distmult', 'no_stand_in'):.2f}). That is what text gives and a free vector cannot: the scorer alone is already",
+            f"  at {group('features_mlp', 'no_stand_in'):.2f} there."])
+        stuck = [n for n in ("regulates", "correlated_with", "regulates:activity_or_abundance:upregulated", "regulates:activity_or_abundance:downregulated") if n in by_name]
+        say(len(stuck) == 4 and all(max(by_name[n]["mrr"].values()) <= 0.12 for n in stuck), "the regulates relations are near chance for every model", lambda: [
+            f"- **`regulates` is near chance for every model.** It has {by_name['regulates']['train_edges']:,} training edges and scores {min(by_name['regulates']['mrr'].values()):.2f} to {max(by_name['regulates']['mrr'].values()):.2f}; a model that knows nothing",
+            "  scores about 0.01. The two `regulates:activity_or_abundance` relations and `correlated_with` are the same, at 0.10 or less everywhere. That is the data or the",
+            "  task, not the GAT."])
+    if "rgcn" in models:
+        say(abs(models["rgcn"]["correlation"]["twins"] - models[REFERENCE]["correlation"]["twins"]) <= 0.1, "the R-GCN follows twin share as the GAT does", lambda: [
+            f"- **Swapping the GAT layer for an R-GCN layer changes little.** With everything else the same it scores {edge('rgcn'):.3f}, {_compared(edge('rgcn'), edge(REFERENCE))} the GAT's {edge(REFERENCE):.3f},",
+            f"  and {group('rgcn', 'no_twin'):.3f} on edges without a twin, {_compared(group('rgcn', 'no_twin'), group(REFERENCE, 'no_twin'))} the GAT's {group(REFERENCE, 'no_twin'):.3f}. It follows twin share at {models['rgcn']['correlation']['twins']:.2f}.",
+            "  So attention is not what limits the GAT. What the two share is an encoder over text followed by a scorer that sees each node's vector separately."])
+    if "node2vec_mlp" in models and "features_mlp" in models:
+        say(edge("node2vec_mlp") < edge("features_mlp"), "node2vec with the scorer is below the scorer on text", lambda: [
+            f"- **Structure alone is not what makes the embedding models good.** node2vec vectors with the GAT's scorer score {edge('node2vec_mlp'):.3f}, below the scorer on text ({edge('features_mlp'):.3f}), and follow twin share",
+            f"  most closely of all ({models['node2vec_mlp']['correlation']['twins']:.2f}). DistMult and RotatE differ from it in two ways at once: their vectors are trained on the task, and their score multiplies the two",
+            "  vectors instead of adding them inside one hidden layer. These runs do not say which matters."])
+    bullets += [
+        "",
+        "**So:** the dependence of prediction on likeness belongs to link prediction on this graph, and a model needs no graph to show it. What is specific to the",
+        "GAT" + (", and to the R-GCN built the same way," if "rgcn" in models else "") + " is that it turns likeness into predictions poorly: it needs a near-copy where DistMult makes do with a partial one.",
+        "The relations nobody can predict are not the GAT's fault either.",
+        "",
+        "Not tested here, and the natural next step: whether the GAT's shortfall is its scorer or its encoder. A GAT with a DistMult-style score, or with a free",
+        "vector per node beside the text, would say.",
+    ]
+    return bullets
