@@ -1,0 +1,88 @@
+import json
+
+import numpy as np
+import pytest
+
+from cleangat import other_graphs
+from cleangat.graph_lookalikes import compute, load_triples
+from cleangat.other_graphs import best_epoch, headline_row, load, main, number, page
+from tests.conftest import write_inputs
+
+
+@pytest.fixture
+def results_dir(tmp_path):
+    """Results for two graphs: one with a GAT rank file, a baseline sweep, a log and a full ranking, one with structure only."""
+    results = tmp_path / "results"
+    for graph, seed in (("robokop", 0), ("fb15k237", 1)):
+        inputs = write_inputs(tmp_path / f"inputs_{graph}", num_nodes=150, num_edges=9000, seed=seed)
+        valid = load_triples(inputs)["valid"]
+        ranks = {}
+        if graph == "fb15k237":
+            rng = np.random.default_rng(seed)
+            np.savez(tmp_path / "ranks.npz", src=valid.src, rel=valid.rel, dst=valid.dst, ranks=rng.integers(1, 40, size=(len(valid), 2)), rivals=np.full((len(valid), 2), 900))
+            ranks = {"gat_residual": tmp_path / "ranks.npz"}
+        (results / graph).mkdir(parents=True)
+        (results / graph / "lookalikes.json").write_text(json.dumps(compute(inputs, ranks, sample=2000)))
+    fb = results / "fb15k237"
+    (fb / "provenance.json").write_text(json.dumps({"split": {"unit": "as published"}, "node_types": {"Entity": 150}}))
+    (fb / "metrics_residual_layernorm.jsonl").write_text(
+        "\n".join(json.dumps({"epoch": e, "seconds": 10.0 * e, **({"valid": {"mrr": m}} if m else {})}) for e, m in ((1, 0.1), (2, None), (3, 0.3), (4, 0.2))) + "\n"
+    )
+    (fb / "full_ranking_test_residual_layernorm.json").write_text(json.dumps({"epoch": 3, "mrr": 0.25, "hits_at_1": 0.2, "hits_at_3": 0.3, "hits_at_10": 0.4}))
+    sweep = {"variants": ["any", "sum_squared"], "thresholds": [
+        {"threshold": 0.0, "any": {"mrr": {"edge": 0.1}}, "sum_squared": {"mrr": {"edge": 0.2}}},
+        {"threshold": 0.1, "any": {"mrr": {"edge": 0.15}}, "sum_squared": {"mrr": {"edge": 0.31}}},
+    ]}
+    (fb / "similarity_summary.json").write_text(json.dumps(sweep))
+    return results
+
+
+def test_load_finds_graphs_with_results_only(results_dir):
+    data = load(results_dir)
+    assert list(data) == ["robokop", "fb15k237"]  # in the page's order; Hetionet and PrimeKG have nothing
+    assert list(data["fb15k237"]["logs"]) == ["residual_layernorm"] and list(data["fb15k237"]["full_ranking"]) == ["residual_layernorm"]
+    assert data["robokop"]["logs"] == {} and "provenance" not in data["robokop"]
+
+
+def test_headline_row_with_and_without_a_model(results_dir):
+    data = load(results_dir)
+    scored = headline_row("fb15k237", data["fb15k237"])
+    main_scores = data["fb15k237"]["lookalikes"]["scores"]["gat_residual"]
+    assert scored["mrr"] == main_scores["mrr"] and scored["mrr_gat_residual"] == main_scores["mrr"]
+    assert scored["left_without_twin"] == pytest.approx(main_scores["mrr_without_twin"] / main_scores["mrr"])
+    assert scored["mrr_gat_plain"] is None and scored["mrr_similarity"] is None
+    assert 0 <= scored["nodes_with_twin"] <= 1 and 0 <= scored["edges_with_twin"] <= 1
+    assert scored["relations_reported"] == len(data["fb15k237"]["lookalikes"]["relations_reported"]) > 0
+    bare = headline_row("robokop", data["robokop"])
+    assert bare["mrr"] is None and bare["left_without_twin"] is None and bare["nodes"] == 150
+
+
+def test_best_epoch_and_number():
+    log = [{"epoch": 1, "valid": {"mrr": 0.1}}, {"epoch": 2}, {"epoch": 3, "valid": {"mrr": 0.3}}]
+    assert best_epoch(log)["epoch"] == 3 and best_epoch([{"epoch": 1}]) is None
+    assert number(None) == "not run" and number(0.5, ".0%") == "50%" and number(0.12345) == "0.123"
+
+
+def test_page_has_a_row_per_graph_and_reports_missing_ones(results_dir, monkeypatch):
+    monkeypatch.setattr(other_graphs, "NOT_FINISHED", {"primekg": "the download was refused"})
+    text = page(load(results_dir))
+    headline = text.split("## 1.")[1].split("## 2.")[0]
+    assert headline.count("\n| ROBOKOP |") == 1 and headline.count("\n| FB15k-237 |") == 1 and "| Hetionet |" not in headline
+    assert "not run" in headline  # the graph with no model
+    assert "not finished: the download was refused" in text and "not finished: no results" in text
+    assert "as published" in text and "fixed random vectors |" in text  # one node type: no type flags claimed
+    assert "## 5. FB15k-237 against published numbers" in text and "| 0.250 | 0.200 | 0.300 | 0.400 |" in text
+    assert "0.310 (sum squared, overlap at least 0.1)" in text
+    assert "| FB15k-237 | GAT, residual + LayerNorm | 4 | 2 | 3 | 0.300 | 0.200 |" in text
+    assert "figures/other-graphs-overlap.png" in text
+
+
+def test_main_writes_page_and_figures(results_dir, tmp_path):
+    docs = tmp_path / "docs"
+    (docs / "figures").mkdir(parents=True)
+    main(["--results-dir", str(results_dir), "--docs-dir", str(docs)])
+    assert (docs / "other-graphs.md").read_text().startswith("# Is it a ROBOKOP problem?")
+    assert (docs / "figures" / "other-graphs-overlap.png").stat().st_size > 10_000
+    assert (docs / "figures" / "other-graphs-relations.png").stat().st_size > 10_000
+    with pytest.raises(FileNotFoundError):
+        main(["--results-dir", str(tmp_path / "nothing"), "--docs-dir", str(docs)])
