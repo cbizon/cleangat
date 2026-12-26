@@ -80,7 +80,7 @@ for run_epoch in plain:0005 residual_layernorm:0012; do
   done
 done
 
-# Every model's ranks read against node likeness; writes two small JSON files, which are all that is copied back.
+# Every model's ranks read against node likeness; writes one small JSON file per split, which are all that is copied back.
 # It waits for the evaluations above, and it also reads the R-GCN's rank files, which come from ASHE
 # (k8s/ashe/evaluate-job-other-models-rgcn-*.yml) and have to be in $RUNS/rgcn_residual_layernorm by then.
 EVALUATIONS=""
@@ -89,4 +89,7 @@ for word in $SUBMITTED; do
     EVALUATIONS="$EVALUATIONS,${word%%=*}"
   fi
 done
-job analysis "${EVALUATIONS:--}" cleangat.other_models compute --inputs-dir=$INPUTS --runs-dir=$RUNS --output-dir=$ROOT/results
+# One job per split: finding each edge's closest look-alike is a Python loop of about 40 minutes a split.
+for split in test valid; do
+  job analysis-of-$split "${EVALUATIONS:--}" cleangat.other_models compute --inputs-dir=$INPUTS --runs-dir=$RUNS --output-dir=$ROOT/results --splits=$split
+done
