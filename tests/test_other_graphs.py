@@ -5,7 +5,7 @@ import pytest
 
 from cleangat import other_graphs
 from cleangat.graph_lookalikes import compute, load_triples
-from cleangat.other_graphs import best_epoch, headline_row, load, main, number, page
+from cleangat.other_graphs import best_epoch, findings, headline_row, headline_rows, load, main, number, page
 from tests.conftest import write_inputs
 
 
@@ -60,6 +60,25 @@ def test_headline_row_with_and_without_a_model(results_dir):
     assert bare["mrr"] is None and bare["left_without_twin"] is None and bare["nodes"] == 150
 
 
+def test_headline_rows_add_a_row_for_a_random_vector_run(results_dir):
+    data = load(results_dir)
+    assert [(r["graph"], r["features"]) for r in headline_rows(data)] == [("robokop", "text embeddings"), ("fb15k237", "random vectors")]
+    scores = data["fb15k237"]["lookalikes"]["scores"]
+    scores["gat_residual_random"] = dict(scores["gat_residual"], mrr=0.123)
+    rows = headline_rows(data)
+    assert len(rows) == 3 and rows[2]["mrr"] == 0.123 and rows[2]["features"] == "random vectors"
+    assert 0 <= rows[0]["edges_overlap_080"] <= 1 and rows[0]["largest_family"] >= 0
+
+
+def test_findings_quote_the_results(results_dir):
+    data = load(results_dir)
+    rows = headline_rows(data)
+    text = "\n".join(findings(data, rows))
+    assert text.startswith("## The answer")
+    assert f"FB15k-237 {rows[1]['correlation_with_twin_share']:.2f}" in text and "ROBOKOP not run" in text
+    assert "PrimeKG is not done" in text and "has no per-edge ranks yet" in text
+
+
 def test_best_epoch_and_number():
     log = [{"epoch": 1, "valid": {"mrr": 0.1}}, {"epoch": 2}, {"epoch": 3, "valid": {"mrr": 0.3}}]
     assert best_epoch(log)["epoch"] == 3 and best_epoch([{"epoch": 1}]) is None
@@ -72,9 +91,10 @@ def test_page_has_a_row_per_graph_and_reports_missing_ones(results_dir, monkeypa
     headline = text.split("## 1.")[1].split("## 2.")[0]
     assert headline.count("\n| ROBOKOP |") == 1 and headline.count("\n| FB15k-237 |") == 1 and "| Hetionet |" not in headline
     assert "not run" in headline  # the graph with no model
-    assert "not finished: the download was refused" in text and "not finished: no results" in text
+    assert "not finished: the download was refused" in text and "not finished: no results" in text  # PrimeKG and Hetionet
     assert "as published" in text and "fixed random vectors |" in text  # one node type: no type flags claimed
     assert "## 5. FB15k-237 against published numbers" in text and "| GAT, residual + LayerNorm | 3 | 0.050 | 0.400 | 0.250 | 0.300 |" in text
+    assert "## The answer" in text and "## 7. How it was run" in text and "No look-alike |" in text
     assert "| GAT, residual + LayerNorm, all negatives uniform | 7 | 0.220 | 0.410 | not run | not run |" in text
     assert "0.310 (sum squared, overlap at least 0.1)" in text
     assert "| FB15k-237 | GAT, residual + LayerNorm | 4 | 2 | 3 | 0.300 | 0.200 |" in text

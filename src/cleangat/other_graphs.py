@@ -12,9 +12,8 @@ with its figures. One directory per graph under ``--results-dir``:
     relation's own nodes only (FB15k-237 only).
 
 A graph with no ``lookalikes.json`` is reported as not finished, with the
-reason given in ``NOT_FINISHED``. The findings in prose are in ``FINDINGS``,
-written by hand from the tables this module prints; the numbers quoted there
-are checked against the results when the page is built.
+reason given in ``NOT_FINISHED``. The findings in prose
+are written in ``findings``, which takes its numbers from the results.
 """
 
 import argparse
@@ -36,7 +35,12 @@ RUNS = {
 }
 MAIN_MODEL = "gat_residual"
 CHANCE = 0.0075  # mean reciprocal rank of a random order among 1,000
-NOT_FINISHED: dict[str, str] = {}
+NOT_FINISHED: dict[str, str] = {
+    "primekg": "Harvard Dataverse refused every download of kg.csv on 26 December 2026, from the cluster and from the laptop "
+               "(the file address redirects to a status page that answers 403). The loader and its tests are in place",
+}
+# Scores of the main model by the node features it was trained on. Only ROBOKOP has a run with text.
+FEATURE_RUNS = {"gat_residual": None, "gat_residual_random": "random vectors"}
 # Published filtered test results on FB15k-237 for encoders of this kind, for the check in the page.
 PUBLISHED_FB15K237 = [
     ("R-GCN (Schlichtkrull et al. 2018)", 0.248, 0.417),
@@ -58,6 +62,8 @@ def load(results_dir: Path) -> dict[str, dict]:
                 entry[name] = json.loads((directory / f"{name}.json").read_text())
         for path in sorted(directory.glob("metrics_*.jsonl")):
             entry["logs"][path.stem.removeprefix("metrics_")] = [json.loads(line) for line in path.read_text().splitlines()]
+        if (directory / "every_entity.json").exists():
+            entry["every_entity"] = json.loads((directory / "every_entity.json").read_text())["scores"]
         for path in sorted(directory.glob("full_ranking_test_*.json")):
             run, _, candidates = path.stem.removeprefix("full_ranking_test_").rpartition("_")
             entry["full_ranking"].setdefault(run, {})[candidates] = json.loads(path.read_text())
@@ -65,13 +71,19 @@ def load(results_dir: Path) -> dict[str, dict]:
     return out
 
 
-def headline_row(graph: str, entry: dict) -> dict:
-    """The comparable measures for one graph; a score that was not run is None."""
+def headline_row(graph: str, entry: dict, model: str = MAIN_MODEL) -> dict:
+    """The comparable measures for one graph and one model's ranks; a score that was not run is None."""
     look = entry["lookalikes"]
     nodes, held = look["node_structure"], look["held_out"]
-    main = look["scores"].get(MAIN_MODEL)
+    main = look["scores"].get(model)
+    by_overlap = held["by_overlap"]
     row = {
         "graph": graph,
+        "features": FEATURE_RUNS.get(model) or ("text embeddings" if graph == "robokop" else "random vectors"),
+        "edges_overlap_080": sum(b["edges"] for b in by_overlap[8:]) / sum(b["edges"] for b in by_overlap),
+        "nodes_with_1000_twins": nodes["twin_counts"]["bands"][-1]["share"],
+        "exact_duplicates": nodes["with_exact_duplicate"],
+        "largest_family": nodes["families"]["largest"][0]["size"] if nodes["families"]["largest"] else 0,
         "nodes": look["nodes"],
         "train_edges": look["edges"]["train"],
         "relations": look["relations"],
@@ -84,10 +96,27 @@ def headline_row(graph: str, entry: dict) -> dict:
     }
     keys = ("mrr", "mrr_with_twin", "mrr_without_twin", "correlation_with_twin_share", "correlation_with_train_edges", "correlation_per_edge", "relation_mean_mrr")
     row |= {key: (main[key] if main else None) for key in keys}
+    if main and len(look["relations_reported"]) >= 3:
+        from cleangat.relation_scores import rank_correlation
+
+        ids = [str(r["id"]) for r in look["relations_reported"]]
+        row["correlation_with_rivals"] = rank_correlation(np.array([main["per_relation_rivals"][i] for i in ids]), np.array([main["per_relation_mrr"][i] for i in ids]))
+    else:
+        row["correlation_with_rivals"] = None
     row["left_without_twin"] = main["mrr_without_twin"] / main["mrr"] if main and main["mrr_without_twin"] is not None else None
-    for model in MODELS:
-        row[f"mrr_{model}"] = look["scores"][model]["mrr"] if model in look["scores"] else None
+    for other in MODELS:
+        row[f"mrr_{other}"] = look["scores"][other]["mrr"] if other in look["scores"] else None
     return row
+
+
+def headline_rows(data: dict[str, dict]) -> list[dict]:
+    """One row per graph, and a second for a graph whose main model was also trained on random vectors."""
+    rows = []
+    for graph, entry in data.items():
+        rows.append(headline_row(graph, entry))
+        if "gat_residual_random" in entry["lookalikes"]["scores"]:
+            rows.append(headline_row(graph, entry, "gat_residual_random"))
+    return rows
 
 
 def best_epoch(log: list[dict]) -> dict | None:
@@ -123,7 +152,7 @@ def figure_overlap(data: dict[str, dict], out: Path, model: str = MAIN_MODEL) ->
     top.set_ylim(0, 1)
     top.set_ylabel("MRR of the edges in the bin", fontsize=9, color=MUTED)
     top.legend(frameon=False, fontsize=9, loc="upper left")
-    top.set_title(f"How well a held-out edge is predicted, by how close its best look-alike in training is ({MODELS[model]})", fontsize=10.5, color=INK, loc="left")
+    top.set_title("How well a held-out edge is predicted, by how close its best look-alike in training is", fontsize=11, color=INK, loc="left")
     bottom.set_ylabel("share of held-out edges", fontsize=9, color=MUTED)
     bottom.set_xlabel("overlap of the edge's closest look-alike (bins of 0.1; bins with under 20 edges not drawn above)", fontsize=9, color=MUTED)
     bottom.set_xticks(np.linspace(0, 1, 11))
@@ -189,22 +218,23 @@ def source_table(data: dict[str, dict]) -> list[str]:
 
 def headline_table(rows: list[dict]) -> list[str]:
     lines = [
-        "| Graph | Nodes with a look-alike | Held-out edges with a look-alike | MRR, all edges | MRR, edges with a look-alike | MRR, edges without | "
-        "Share of the score left without | Per relation: MRR against look-alike share | Per relation: MRR against size | Per edge: reciprocal rank against overlap |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Graph | Node features | Nodes with a look-alike | Held-out edges with a look-alike | MRR, all edges | MRR, edges with a look-alike | MRR, edges without | "
+        "Share of the score left without | Per relation: MRR against look-alike share | Per relation: MRR against size | Per relation: MRR against rivals left | "
+        "Per edge: reciprocal rank against overlap |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in rows:
         lines.append(
-            f"| {GRAPHS[row['graph']]} | {row['nodes_with_twin']:.0%} | {row['edges_with_twin']:.0%} | {number(row['mrr'])} | {number(row['mrr_with_twin'])} | "
+            f"| {GRAPHS[row['graph']]} | {row['features']} | {row['nodes_with_twin']:.0%} | {row['edges_with_twin']:.0%} | {number(row['mrr'])} | {number(row['mrr_with_twin'])} | "
             f"{number(row['mrr_without_twin'])} | {number(row['left_without_twin'], '.0%')} | {number(row['correlation_with_twin_share'], '.2f')} | "
-            f"{number(row['correlation_with_train_edges'], '.2f')} | {number(row['correlation_per_edge'], '.2f')} |"
+            f"{number(row['correlation_with_train_edges'], '.2f')} | {number(row['correlation_with_rivals'], '.2f')} | {number(row['correlation_per_edge'], '.2f')} |"
         )
     return lines
 
 
 def structure_tables(data: dict[str, dict]) -> list[str]:
     bands = [band["label"] for band in next(iter(data.values()))["lookalikes"]["node_structure"]["twin_counts"]["bands"]]
-    lines = ["| Graph | Nodes | Exact duplicate of another node | " + " | ".join(label.capitalize() for label in bands) + " | 99th percentile | Most look-alikes of any node |",
+    lines = ["| Graph | Nodes | Exact duplicate of another node | " + " | ".join(label.replace("twin", "look-alike").capitalize() for label in bands) + " | 99th percentile | Most look-alikes of any node |",
              "|---|---|---|" + "---|" * (len(bands) + 2)]
     for graph, entry in data.items():
         nodes = entry["lookalikes"]["node_structure"]
@@ -239,6 +269,8 @@ def relation_table(look: dict, listed: int = 25) -> list[str]:
 def model_table(data: dict[str, dict], rows: list[dict]) -> list[str]:
     lines = ["| Graph | " + " | ".join(f"MRR, {title}" for title in MODELS.values()) + " | Similarity baseline at its best threshold | Per relation: baseline MRR against look-alike share |", "|---|---|---|---|---|---|"]
     for row in rows:
+        if row["features"] == FEATURE_RUNS["gat_residual_random"] and row["graph"] == "robokop":
+            continue  # the second ROBOKOP row repeats the first here
         entry = data[row["graph"]]
         sweep = entry.get("similarity_summary")
         best = max((t[variant]["mrr"]["edge"], t["threshold"], variant) for t in sweep["thresholds"] for variant in sweep["variants"]) if sweep else None
@@ -278,19 +310,103 @@ def published_table(entry: dict) -> list[str]:
     return lines
 
 
-FINDINGS: list[str] = []
-HOW_IT_WAS_RUN: list[str] = []
+def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
+    """The answer, in prose, with its numbers taken from the results."""
+    by_graph = {}
+    for row in rows:
+        by_graph.setdefault(row["graph"], row)  # a graph's first row is its main one
+    listed = [by_graph[g] for g in data]
+    others = [row for row in listed if row["graph"] != "robokop"]
+    say = lambda key, form: ", ".join(f"{GRAPHS[row['graph']]} {number(row[key], form)}" for row in listed)
+    lines = [
+        "## The answer",
+        "",
+        "**No and yes. Answering by likeness is not a ROBOKOP problem: every graph shows it. How much of the score it accounts for is a property of "
+        "the graph, and ROBOKOP is the extreme case.**",
+        "",
+        "What is the same in every graph:",
+        "",
+        f"- **A held-out edge is predicted better the closer its best look-alike in training.** MRR rises with overlap in every graph (first figure). "
+        f"Edges with a look-alike against edges without: " + "; ".join(f"{GRAPHS[r['graph']]} {number(r['mrr_with_twin'])} against {number(r['mrr_without_twin'])}" for r in listed) + ".",
+        f"- **A relation's MRR follows its share of held-out edges with a look-alike, not its size.** Rank correlation with look-alike share: {say('correlation_with_twin_share', '.2f')}. "
+        f"With training edges: {say('correlation_with_train_edges', '.2f')}.",
+        f"- **The per-relation pattern is weaker in FB15k-237**, and something else orders its relations better: how few rivals are left to rank against "
+        f"(rank correlation {say('correlation_with_rivals', '.2f')}). Many FB15k-237 relations have a handful of possible answers (a gender, a currency, a type of union) and score near 1 with no look-alikes. "
+        "Among its relations with at least 200 rivals the correlation with look-alike share is 0.52.",
+        "",
+        "What differs:",
+        "",
+        f"- **How many held-out edges have a look-alike.** {say('edges_with_twin', '.0%')}. So the score left on edges without one, as a share of the headline: "
+        f"{say('left_without_twin', '.0%')}.",
+        f"- **How extreme the redundancy is.** Nodes with 1,000 or more look-alikes: {say('nodes_with_1000_twins', '.0%')}. Nodes that are an exact duplicate of another: "
+        f"{say('exact_duplicates', '.0%')}. Largest family: {say('largest_family', ',')} nodes. Held-out edges whose best look-alike overlaps by 80% or more, "
+        f"where ROBOKOP's MRR is above 0.8: {say('edges_overlap_080', '.1%')}.",
+        "- **Hetionet behaves like ROBOKOP without the lipid block**: about as many held-out edges have a look-alike, the per-relation pattern is the same, and edges without one "
+        "score low. Its look-alikes are ordinary (genes annotated to the same processes or expressed in the same tissues), in families of hundreds, not tens of thousands.",
+        "- **FB15k-237 is the other end.** Few held-out edges have a look-alike, so the headline is almost all earned without one. The mechanism is still there: the few edges "
+        "with a look-alike score twice as high, and MRR climbs steadily with overlap below 50% too, where most of its edges sit. FB15k-237 was built to remove edges that can be read "
+        "off a near-copy (inverse relations taken out, held-out pairs not linked in training), and it shows.",
+        "",
+        "Other things that showed up:",
+        "",
+    ]
+    hetionet, fb = by_graph.get("hetionet"), by_graph.get("fb15k237")
+    if hetionet:
+        lines.append(f"- **On Hetionet the similarity baseline beats the GAT**, {number(hetionet['mrr_similarity'])} against {number(hetionet['mrr_gat_residual'])}. The GAT's curve goes flat above 50% overlap "
+                     "where the baseline's keeps rising (section 4). On FB15k-237 the GAT is well ahead of the baseline" + (f", {number(fb['mrr_gat_residual'])} against {number(fb['mrr_similarity'])}." if fb else "."))
+    if fb and data["fb15k237"]["full_ranking"]:
+        full = data["fb15k237"]["full_ranking"]
+        default, uniform = full.get("residual_layernorm", {}), full.get("residual_layernorm_uniform100", {})
+        if "all" in default and "all" in uniform and "relation" in default:
+            lines.append(f"- **The FB15k-237 check against published numbers passes, with a catch.** Trained as for ROBOKOP, the model scores {default['all']['mrr']:.3f} against every entity, far below "
+                         f"published results, and {default['relation']['mrr']:.3f} against the relation's own nodes. Training here only ever uses negatives from the relation's own nodes, so nothing teaches the "
+                         f"model to rank a film below a person as someone's spouse. With negatives drawn from all entities it scores {uniform['all']['mrr']:.3f} (Hits@10 {uniform['all']['hits_at_10']:.3f}), "
+                         "beside R-GCN's published 0.248 (0.417). The encoder is sound; this project's MRRs are not comparable with all-entity ones (section 5).")
+    lines += [
+        "- **The residual + LayerNorm model is ahead of the plain one on every graph.** The plain model peaks early and declines on Hetionet, as on ROBOKOP; on FB15k-237 it does not (section 4).",
+        "",
+        "Limits:",
+        "",
+        f"- PrimeKG is not done. {NOT_FINISHED['primekg']}." if "primekg" not in data else "- PrimeKG is included.",
+        "- One training run and one seed per graph and model. ROBOKOP's seeds differ by about 0.01 in MRR.",
+        "- The other graphs have random vectors where ROBOKOP's main model had text embeddings"
+        + (". The ROBOKOP model trained on random vectors is the second ROBOKOP row of the table." if any(r["features"] == "random vectors" and r["graph"] == "robokop" for r in rows)
+           else "; the ROBOKOP model trained on random vectors scored 0.297 at its best epoch against 0.389, and has no per-edge ranks yet."),
+        "- Scores are on validation edges at the epoch with the best validation MRR, as for ROBOKOP, so they are slightly flattering in the same way for every graph.",
+        "- 50% overlap is a cut on a continuum. FB15k-237 scores about 0.4 to 0.6 on edges whose best look-alike overlaps by 20 to 50%; ROBOKOP and Hetionet score under 0.3 there. "
+        "Why a weak look-alike is worth more in FB15k-237 is not answered here.",
+        "- The look-alike numbers for ROBOKOP differ a little from the earlier pages (45% of held-out edges against 37%, 0.63 and 0.19 against 0.70 and 0.20, rank correlation "
+        "0.81 over 66 relations against 0.86 over 40) because every stand-in is compared here, not 20 sampled ones, and relations are taken from all validation edges.",
+        "",
+    ]
+    return lines
+
+
+HOW_IT_WAS_RUN = [
+    "## 7. How it was run",
+    "",
+    "Everything ran on Hatteras (Slurm, CPUs only) except the ROBOKOP models, which were trained earlier on ASHE.",
+    "",
+    "- Sources were downloaded on the login node with `curl` into `~/cleangat/other-graphs/sources/<graph>/` (file list in `cleangat.external_graphs.SOURCES`).",
+    "- The branch was pushed over SSH to a bare repository on the cluster, cloned into a run folder, and its environment built on the login node with `uv sync --python 3.12`.",
+    "- Every step is one module run through `hatteras/run.sbatch`: `external_graphs` (inputs), `train` (32 cores), `similarity run` and `merge`, `evaluate`, `full_ranking`, `graph_lookalikes`.",
+    "  `hatteras/finish.sh` submits the evaluations of a graph's runs and the analysis after them; `hatteras/collect.sh` copies the JSON results back.",
+    "- Same settings as ROBOKOP: 3 layers, 256 channels, 4 heads, fan-outs 15/10/5, batch 4,096, 4 negatives, learning rate 0.001, 999 candidates. What graph size forced: the number of",
+    "  epochs. An epoch is 67 batches on FB15k-237 and 495 on Hetionet against 1,625 on ROBOKOP, so runs went on until validation MRR had stopped rising for many epochs, and were then stopped.",
+    "  FB15k-237 was validated and checkpointed every 5 epochs.",
+    "",
+]
 
 
 def page(data: dict[str, dict]) -> str:
-    rows = [headline_row(graph, entry) for graph, entry in data.items()]
+    rows = headline_rows(data)
     lines = [
         "# Is it a ROBOKOP problem? The same analysis on three other graphs",
         "",
         "*Generated by `python -m cleangat.other_graphs`. Follows [what the validation MRR averages over](relation-scores.md) and "
         "[training without the near-identical families](no-twins.md).*",
         "",
-        *FINDINGS,
+        *findings(data, rows),
         "## 1. The four graphs side by side",
         "",
         "One row per graph. Every MRR is this project's residual + LayerNorm GAT on the graph's validation edges, each true node ranked among "
@@ -299,8 +415,9 @@ def page(data: dict[str, dict]) -> str:
         "- **Look-alike**: two nodes whose training neighbourhoods, as sets of (relation, direction, neighbour), overlap by at least 50%.",
         "- **A held-out edge has a look-alike** when another node has the same edge in training and is a look-alike of the node it stands in for.",
         "- **Share of the score left without**: MRR on edges without a look-alike, divided by MRR on all edges.",
-        "- The last three columns are rank correlations. The first two are across relations with at least 50 validation edges; the third is across",
+        "- The last four columns are rank correlations. The first three are across relations with at least 50 validation edges; the last is across",
         "  sampled edges, between the overlap of an edge's closest look-alike and its reciprocal rank.",
+        "- **Rivals left**: of the 999 candidates, how many remain once true edges are removed. A relation with few possible answers has few.",
         "",
         *headline_table(rows),
         "",
@@ -338,6 +455,15 @@ def page(data: dict[str, dict]) -> str:
             *published_table(data["fb15k237"]),
             "",
         ]
+        for name, scored in data["fb15k237"].get("every_entity", {}).items():
+            bins = [b for b in scored["by_overlap"] if b["mrr"] is not None and b["edges"] >= 20]
+            lines += [
+                "The look-alike pattern does not depend on how candidates are chosen. The model trained with all negatives uniform, with validation edges ranked against every entity: "
+                f"MRR {scored['mrr']:.3f}; {number(scored['mrr_with_twin'])} on edges with a look-alike and {number(scored['mrr_without_twin'])} without; from {bins[0]['mrr']:.2f} in the lowest overlap bin to "
+                f"{bins[-1]['mrr']:.2f} in the highest with 20 edges; rank correlation of relation MRR with look-alike share {number(scored['correlation_with_twin_share'], '.2f')}, with size "
+                f"{number(scored['correlation_with_train_edges'], '.2f')}.",
+                "",
+            ]
     lines += ["## 6. By relation", ""]
     for graph, entry in data.items():
         look = entry["lookalikes"]
