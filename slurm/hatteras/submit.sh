@@ -60,8 +60,8 @@ job node2vec-mlp node2vec cleangat.train --inputs-dir=$ROOT/inputs_node2vec --ou
 job node2vec-mlp-valid node2vec-mlp cleangat.evaluate --inputs-dir=$ROOT/inputs_node2vec --best-of=$RUNS/node2vec_mlp --split=valid --device=cpu --output=$RUNS/node2vec_mlp/valid_ranks_best.json --ranks-output=$RUNS/node2vec_mlp/valid_ranks_best.npz
 job node2vec-mlp-test node2vec-mlp cleangat.evaluate --inputs-dir=$ROOT/inputs_node2vec --best-of=$RUNS/node2vec_mlp --split=test --device=cpu --output=$RUNS/node2vec_mlp/test_ranks_best.json --ranks-output=$RUNS/node2vec_mlp/test_ranks_best.npz
 
-# RotatE and DistMult, each at two learning rates; the one with the better validation MRR is reported.
-for model in rotate distmult; do
+# RotatE, DistMult and free vectors under the GAT's scorer, each at two learning rates; the one with the better validation MRR is reported.
+for model in rotate distmult mlp; do
   for rate in 0.001 0.01; do
     run=${model}_lr${rate}
     job $run - cleangat.kge --inputs-dir=$INPUTS --output-dir=$RUNS/$run --model=$model --learning-rate=$rate --epochs=50 --device=cpu

@@ -57,7 +57,7 @@ def _evaluate_arguments(argv):
 
 
 def test_every_job_parses_and_writes_under_the_run_it_belongs_to(jobs):
-    assert len(jobs) == len({name for name, *_ in jobs}) == 25
+    assert len(jobs) == len({name for name, *_ in jobs}) == 31
     for name, _, module, argv in jobs:
         if module == "cleangat.train":
             parser = argparse.ArgumentParser()

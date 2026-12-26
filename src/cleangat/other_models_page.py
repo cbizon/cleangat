@@ -15,7 +15,7 @@ from cleangat.other_models import MEASURES, MODELS, REFERENCE
 from cleangat.relation_scores import LOW_MRR, TWIN_OVERLAP
 
 COLOURS = {"plain": "#7fb2ec", "residual_layernorm": "#257de0", "rgcn": "#00b894", "features_mlp": "#9b8bb4",
-           "node2vec_mlp": "#f4b030", "rotate": "#e0452f", "distmult": "#f47230"}
+           "node2vec_mlp": "#f4b030", "rotate": "#e0452f", "distmult": "#f47230", "mlp": "#8a5a2b"}
 DASHES = {"plain": "--", "features_mlp": ":"}
 GROUPS = {"twin": "With a twin", "no_twin": "Without a twin", "no_twin_without_lipid": "Without a twin, lipid relations set aside",
           "no_stand_in": "No other node has the edge at all"}
@@ -206,6 +206,7 @@ SETTINGS = {
     "node2vec_mlp": "node2vec: 128 dimensions, walks of 40, window 20, 10 walks a node, 5 epochs, uniform walks. Then the GAT's scorer over the frozen vectors, 20 epochs.",
     "rotate": "256 complex dimensions, margin 9, sparse Adam, batch 4,096, 50 epochs.",
     "distmult": "256 dimensions, sparse Adam, batch 4,096, 50 epochs.",
+    "mlp": "A free vector of 256 per node under the GAT's scorer. Sparse Adam for the vectors, Adam for the scorer, batch 4,096, 50 epochs.",
 }
 WATCHED = ["regulates", "correlated_with", "has_phenotype", "directly_physically_interacts_with", "genetically_interacts_with", "causes",
            "has_adverse_event", "contributes_to", "regulates:activity_or_abundance:upregulated", "regulates:activity_or_abundance:downregulated", "expressed_in"]

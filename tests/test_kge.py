@@ -14,7 +14,7 @@ def _config(inputs_dir, output_dir, **overrides):
     return KGEConfig(**(settings | overrides))
 
 
-@pytest.mark.parametrize("model", ["rotate", "distmult"])
+@pytest.mark.parametrize("model", ["rotate", "distmult", "mlp"])
 def test_training_logs_every_epoch_and_keeps_only_the_best_checkpoint(inputs_dir, tmp_path, model):
     output = tmp_path / "run"
     train_kge(_config(inputs_dir, output, model=model, epochs=3))
@@ -74,3 +74,27 @@ def test_the_evaluation_ranks_a_kge_checkpoint_on_the_same_edges_and_candidates_
     for key in ("src", "rel", "dst", "rivals"):
         assert np.array_equal(files["kge"][key], files["gat"][key]), key
     assert not np.array_equal(files["kge"]["ranks"], files["gat"]["ranks"])
+
+
+def test_free_vectors_use_the_gats_scorer_and_every_weight_is_trained(inputs_dir, tmp_path):
+    from cleangat.kge import FreeVectorScorer, optimizers
+    from cleangat.model import GATLinkPredictor, ModelConfig
+
+    model = build_kge("mlp", 30, 4, 256, 9.0)
+    assert isinstance(model, FreeVectorScorer)
+    gat = GATLinkPredictor(ModelConfig(in_dim=8, num_relations=4, layers=0))
+    assert [tuple(p.shape) for p in model.scorer.parameters()] == [tuple(p.shape) for p in gat.scorer.parameters()]
+    assert model.rel_emb.weight.shape == gat.rel_emb.weight.shape
+    both = optimizers(model, 0.01)
+    assert [type(o).__name__ for o in both] == ["SparseAdam", "Adam"]
+    assert sum(len(group["params"]) for o in both for group in o.param_groups) == len(list(model.parameters()))
+    assert [type(o).__name__ for o in optimizers(build_kge("distmult", 30, 4, 8, 9.0), 0.01)] == ["SparseAdam"]
+
+    output = tmp_path / "run"
+    before = build_kge("mlp", 60, 4, 8, 9.0)
+    torch.manual_seed(0)
+    train_kge(_config(inputs_dir, output, model="mlp", epochs=3, learning_rate=0.05))
+    saved = torch.load(next(output.glob("checkpoint_epoch_*.pt")), weights_only=False)
+    torch.manual_seed(0)
+    start = build_kge(**saved["model_config"]).state_dict()
+    assert all(not torch.equal(start[name], value) for name, value in saved["model_state"].items()), "a weight was never updated"

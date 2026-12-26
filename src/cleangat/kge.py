@@ -6,6 +6,11 @@ fixed function of its three vectors, so nothing a node's neighbours hold
 reaches a prediction except through what training put in the node's own
 vector.
 
+``mlp`` is the same idea with the GAT's scorer in place of the fixed
+function (FreeVectorScorer). It separates the two things in which the GAT
+differs from DistMult: if free vectors do well under the GAT's scorer, the
+scorer is not what holds the GAT back.
+
 Only the model differs from ``cleangat.train``:
   - the same training triples, and the same negatives (``train.sample_negatives``:
     a node drawn from the training edges of the same relation in the same
@@ -38,7 +43,25 @@ from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, Scorer, sampled_ranking
 from cleangat.graph_data import KnownTriples, RelationPools, Triples, load_inputs
 from cleangat.train import CHECKPOINT_NAME, pick_device, sample_negatives
 
-MODELS = ("rotate", "distmult")
+MODELS = ("rotate", "distmult", "mlp")
+
+
+class FreeVectorScorer(torch.nn.Module):
+    """A trainable vector per node under the GAT's scorer: an MLP over ``[h_s ; h_o ; relation vector]``.
+
+    The sizes are ``model.ModelConfig``'s defaults for the scorer, so at 256
+    dimensions this is the GAT's scorer exactly, fed vectors that are learned
+    freely where the GAT's are computed from text and neighbours.
+    """
+
+    def __init__(self, num_nodes: int, num_relations: int, dim: int, rel_dim: int = 32, hidden: int = 256):
+        super().__init__()
+        self.node_emb = torch.nn.Embedding(num_nodes, dim, sparse=True)
+        self.rel_emb = torch.nn.Embedding(num_relations, rel_dim, sparse=True)
+        self.scorer = torch.nn.Sequential(torch.nn.Linear(2 * dim + rel_dim, hidden), torch.nn.ELU(), torch.nn.Linear(hidden, 1))
+
+    def forward(self, head_index: torch.Tensor, rel_type: torch.Tensor, tail_index: torch.Tensor) -> torch.Tensor:
+        return self.scorer(torch.cat([self.node_emb(head_index), self.node_emb(tail_index), self.rel_emb(rel_type)], dim=-1)).squeeze(-1)
 
 
 @dataclass
@@ -62,12 +85,14 @@ class KGEConfig:
         return asdict(self) | {"inputs_dir": str(self.inputs_dir), "output_dir": str(self.output_dir)}
 
 
-def build_kge(model: str, num_nodes: int, num_relations: int, dim: int, margin: float) -> KGEModel:
+def build_kge(model: str, num_nodes: int, num_relations: int, dim: int, margin: float) -> KGEModel | FreeVectorScorer:
     """Sparse gradients: a batch touches a few thousand of the node vectors, and a dense step would rewrite all of them."""
     if model == "rotate":
         return RotatE(num_nodes, num_relations, dim, margin=margin, sparse=True)
     if model == "distmult":
         return DistMult(num_nodes, num_relations, dim, sparse=True)
+    if model == "mlp":
+        return FreeVectorScorer(num_nodes, num_relations, dim)
     raise ValueError(f"Unknown model {model!r}; expected one of {MODELS}")
 
 
@@ -79,7 +104,14 @@ def load_kge(saved: dict, device: torch.device) -> Scorer:
     return model
 
 
-def train_epoch(model: KGEModel, optimizer: torch.optim.Optimizer, train: Triples, pools: RelationPools, known: KnownTriples,
+def optimizers(model: torch.nn.Module, learning_rate: float) -> list[torch.optim.Optimizer]:
+    """Sparse Adam for the vectors, and Adam for whatever else the model has (the scorer's weights)."""
+    sparse = [p for module in model.modules() if isinstance(module, torch.nn.Embedding) and module.sparse for p in module.parameters()]
+    dense = [p for p in model.parameters() if not any(p is q for q in sparse)]
+    return [torch.optim.SparseAdam(sparse, lr=learning_rate)] + ([torch.optim.Adam(dense, lr=learning_rate)] if dense else [])
+
+
+def train_epoch(model: torch.nn.Module, optimizer: list[torch.optim.Optimizer], train: Triples, pools: RelationPools, known: KnownTriples,
                 config: KGEConfig, rng: np.random.Generator, device: torch.device) -> dict:
     model.train()
     order = rng.permutation(len(train))
@@ -97,9 +129,11 @@ def train_epoch(model: KGEModel, optimizer: torch.optim.Optimizer, train: Triple
         target = torch.zeros(len(src), device=device)
         target[: len(positives)] = 1.0
         loss = F.binary_cross_entropy_with_logits(model(src, rel, dst), target)
-        optimizer.zero_grad(set_to_none=True)
+        for one in optimizer:
+            one.zero_grad(set_to_none=True)
         loss.backward()
-        optimizer.step()
+        for one in optimizer:
+            one.step()
         total_loss += loss.item() * len(target)
         total_examples += len(target)
     return {"loss": total_loss / max(total_examples, 1), "scored_examples": total_examples, "negatives_dropped_as_true": dropped,
@@ -122,7 +156,7 @@ def train_kge(config: KGEConfig) -> dict:
     torch.manual_seed(config.seed)
     model_config = {"model": config.model, "num_nodes": inputs.num_nodes, "num_relations": inputs.num_relations, "dim": config.dim, "margin": config.margin}
     model = build_kge(**model_config).to(device)
-    optimizer = torch.optim.SparseAdam(model.parameters(), lr=config.learning_rate)
+    optimizer = optimizers(model, config.learning_rate)
     rng = np.random.default_rng(config.seed)
     (config.output_dir / "config.json").write_text(json.dumps(config.to_dict() | {"code_commit": code_version()}, indent=2) + "\n")
 
@@ -164,7 +198,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Train RotatE or DistMult on the GAT's triples, negatives and validation")
+    parser = argparse.ArgumentParser(description="Train RotatE, DistMult or free vectors under the GAT's scorer on the GAT's triples, negatives and validation")
     add_arguments(parser)
     train_kge(KGEConfig(**vars(parser.parse_args(argv))))
 

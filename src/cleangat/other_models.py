@@ -45,6 +45,8 @@ MODELS = {
                "runs": ["rotate_lr0.001", "rotate_lr0.01"], "ranks": "{split}_ranks_best"},
     "distmult": {"title": "DistMult", "inputs": "none (free vector)", "neighbours": "none",
                  "runs": ["distmult_lr0.001", "distmult_lr0.01"], "ranks": "{split}_ranks_best"},
+    "mlp": {"title": "Free vectors + scorer", "inputs": "none (free vector)", "neighbours": "none",
+            "runs": ["mlp_lr0.001", "mlp_lr0.01"], "ranks": "{split}_ranks_best"},
 }
 REFERENCE = "residual_layernorm"
 MEASURES = {"mrr": "MRR", "hits_at_1": "Hits@1", "hits_at_10": "Hits@10"}
