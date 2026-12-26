@@ -4,7 +4,7 @@
 # Layout on the cluster, all under /home/bizon/cleangat/other-models:
 #   repo.git        a bare repository this branch is pushed to over SSH
 #   checkout/       a worktree of it at the commit being run, with its .venv (uv sync, on the login node)
-#   inputs/         text_embeddings.npy, node_categories.npy, edges.npz, copied from the laptop
+#   inputs/         text_embeddings.npy, node_categories.npy, edges.npz, edge_types.json, copied from the laptop
 #   runs/           one directory per run; logs/ holds each job's output
 #
 # From the laptop, once:
@@ -13,7 +13,7 @@
 #   ssh hatteras 'cd ~/cleangat/other-models && git --git-dir=repo.git worktree add checkout run'
 #   ssh hatteras 'cd ~/cleangat/other-models/checkout && ~/.local/bin/uv sync --frozen --python 3.12'   # torch 2.4.1 has no wheel for 3.13
 #   scp data/runs/plain/checkpoint_epoch_0005.pt hatteras:cleangat/other-models/runs/plain/             # likewise residual_layernorm, epoch 12
-#   scp data/gat_inputs_mf1_subclass_reduced/{text_embeddings.npy,node_categories.npy,edges.npz} hatteras:cleangat/other-models/inputs/
+#   scp data/gat_inputs_mf1_subclass_reduced/{text_embeddings.npy,node_categories.npy,edges.npz,edge_types.json} hatteras:cleangat/other-models/inputs/
 # Then, on the login node:
 #   cd ~/cleangat/other-models/checkout && slurm/hatteras/submit.sh            # everything
 #   cd ~/cleangat/other-models/checkout && slurm/hatteras/submit.sh rotate     # the jobs whose name contains "rotate"
@@ -79,3 +79,14 @@ for run_epoch in plain:0005 residual_layernorm:0012; do
     job gat-$run-$split - cleangat.evaluate --inputs-dir=$INPUTS --checkpoint=$RUNS/$run/checkpoint_epoch_$epoch.pt --split=$split --device=cpu --output=$RUNS/$run/${split}_ranks_epoch_$epoch.json --ranks-output=$RUNS/$run/${split}_ranks_epoch_$epoch.npz
   done
 done
+
+# Every model's ranks read against node likeness; writes two small JSON files, which are all that is copied back.
+# It waits for the evaluations above, and it also reads the R-GCN's rank files, which come from ASHE
+# (k8s/ashe/evaluate-job-other-models-rgcn-*.yml) and have to be in $RUNS/rgcn_residual_layernorm by then.
+EVALUATIONS=""
+for word in $SUBMITTED; do
+  if [[ ${word%%=*} == *-valid || ${word%%=*} == *-test ]]; then
+    EVALUATIONS="$EVALUATIONS,${word%%=*}"
+  fi
+done
+job analysis "${EVALUATIONS:--}" cleangat.other_models compute --inputs-dir=$INPUTS --runs-dir=$RUNS --output-dir=$ROOT/results

@@ -166,6 +166,7 @@ def main(argv: list[str] | None = None) -> None:
     one.add_argument("--runs-dir", type=Path, required=True)
     one.add_argument("--splits", nargs="+", default=["test", "valid"], choices=["valid", "test"])
     one.add_argument("--output-dir", type=Path, required=True)
+    one.add_argument("--models", nargs="+", default=list(MODELS), choices=list(MODELS), help="leave a model out when its run did not finish")
     two = commands.add_parser("page", help="the page and figures, from the JSON")
     two.add_argument("--results-dir", type=Path, default=Path("data/other_models"))
     two.add_argument("--docs-dir", type=Path, default=Path("docs/pilot"))
@@ -173,7 +174,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "compute":
         args.output_dir.mkdir(parents=True, exist_ok=True)
         for split in args.splits:
-            (args.output_dir / f"{split}.json").write_text(json.dumps(compute(args.inputs_dir, args.runs_dir, split)) + "\n")
+            (args.output_dir / f"{split}.json").write_text(json.dumps(compute(args.inputs_dir, args.runs_dir, split, models={key: MODELS[key] for key in args.models})) + "\n")
             print(f"wrote {args.output_dir / f'{split}.json'}", flush=True)
     else:
         from cleangat.other_models_page import write

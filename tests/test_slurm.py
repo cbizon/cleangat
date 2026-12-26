@@ -57,7 +57,7 @@ def _evaluate_arguments(argv):
 
 
 def test_every_job_parses_and_writes_under_the_run_it_belongs_to(jobs):
-    assert len(jobs) == len({name for name, *_ in jobs}) == 23
+    assert len(jobs) == len({name for name, *_ in jobs}) == 24
     for name, _, module, argv in jobs:
         if module == "cleangat.train":
             parser = argparse.ArgumentParser()
@@ -82,6 +82,23 @@ def test_every_job_parses_and_writes_under_the_run_it_belongs_to(jobs):
             which = "best" if args.checkpoint is None else args.checkpoint.stem.removeprefix("checkpoint_")
             assert args.output.parent == run and args.ranks_output == args.output.with_suffix(".npz"), f"{name} mixes runs"
             assert args.output.name == f"{args.split}_ranks_{which}.json" and args.device == "cpu", f"{name}: the output is named for another checkpoint"
+        elif module == "cleangat.other_models":
+            from cleangat.other_models import MODELS
+
+            parser = argparse.ArgumentParser()
+            parser.add_argument("command", choices=["compute"])
+            parser.add_argument("--inputs-dir", type=Path, required=True)
+            parser.add_argument("--runs-dir", type=Path, required=True)
+            parser.add_argument("--output-dir", type=Path, required=True)
+            args = parser.parse_args(argv)
+            assert args.runs_dir == Path(ROOT, "runs") and args.output_dir.parent == Path(ROOT)
+            # what it will read is what the evaluations write, or the R-GCN's files from ASHE
+            written = {a.split("=", 1)[1] for _, _, m, other in jobs if m == "cleangat.evaluate" for a in other if a.startswith("--ranks-output=")}
+            for key, model in MODELS.items():
+                for run in model["runs"]:
+                    for split in ("valid", "test"):
+                        path = f"{args.runs_dir}/{run}/{model['ranks'].format(split=split)}.npz"
+                        assert (path in written) != (key == "rgcn"), path
         else:
             pytest.fail(f"{name} runs {module}, which this test doesn't know how to check")
 
@@ -116,13 +133,16 @@ def test_the_gats_are_ranked_at_the_epochs_their_validation_logs_put_first(jobs)
 def test_a_job_waits_for_the_job_that_writes_what_it_reads(jobs):
     writes, waits = {}, {name: after for name, after, _, _ in jobs}
     for name, _, module, argv in jobs:
-        if module != "cleangat.evaluate":
+        if module not in ("cleangat.evaluate", "cleangat.other_models"):
             writes[next(a.split("=", 1)[1] for a in argv if a.startswith("--output-dir="))] = name
 
     def upstream(name):
         return set(waits[name]).union(*(upstream(other) for other in waits[name]))
 
     for name, after, module, argv in jobs:
+        if module == "cleangat.other_models":
+            assert set(after) == {other for other, _, m, _ in jobs if m == "cleangat.evaluate"}, "the analysis waits for every evaluation"
+            continue
         reads = [a.split("=", 1)[1] for a in argv if a.startswith(("--inputs-dir=", "--best-of="))]
         assert {writes[path] for path in reads if path in writes} <= upstream(name), name
         assert set(after) <= set(writes.values()), f"{name} waits for a job that writes nothing it could read"
