@@ -49,6 +49,31 @@ large association relations (`actively_involved_in`, `expressed_in`, `located_in
 - **Which setting is compared.** The graded score and threshold with the best edge-averaged MRR on the validation split: summed squared overlap, X = 0.1. Section 6 checks it on the other split.
 - **The GAT.** The first residual + LayerNorm run at epoch 12 (`valid_ranks_epoch_0012.npz`). No per-edge ranks were saved for the plain run, so it is not compared.
 
+**The four scores on an example.** Take one query: gene G, relation `expressed_in`, which tissue? Suppose G has three look-alikes in training,
+with the overlap of each with G's neighbourhood in brackets:
+
+- A (0.8) is expressed in liver
+- B (0.3) is expressed in liver and kidney
+- C (0.1) is expressed in kidney and lung
+
+Every score starts the same way: keep the look-alikes with overlap at least X, then look at which tissues they are `expressed_in`. They differ
+only in what each candidate tissue gets. With X = 0.1 all three look-alikes are kept:
+
+- *Any look-alike* (the rule as stated): a tissue scores 1 if any kept look-alike has it. Liver 1, kidney 1, lung 1. All tied, so their order is random.
+- *Number of look-alikes*: count the kept look-alikes that have it. Liver 2 (A, B), kidney 2 (B, C), lung 1. Liver and kidney tie.
+- *Summed overlap*: add up the overlaps of the look-alikes that have it. Liver 0.8 + 0.3 = 1.1, kidney 0.3 + 0.1 = 0.4, lung 0.1. Liver wins
+  because its supporters are closer to G.
+- *Summed squared overlap*: the same with each overlap squared first. Liver 0.64 + 0.09 = 0.73, kidney 0.09 + 0.01 = 0.10, lung 0.01. Close
+  look-alikes dominate; one at 0.1 counts for almost nothing.
+
+Candidates are ranked by score, highest first. A tissue no kept look-alike has scores 0 under every score.
+
+- **What X does.** Raise it to 0.5 and only A is kept, so liver is the only tissue with any score. Lower it and more distant look-alikes vote.
+- **Why squaring helps.** At low X a node has hundreds or thousands of weak look-alikes. Counted equally, the crowd outvotes the one or two
+  near-copies. Squaring keeps the weak ones as tie-breakers without letting them swamp the close ones, which is also why it hardly needs a threshold.
+- **In nearest-neighbour terms.** *Any* is a yes or no over the neighbours, *number* is a majority vote, and the two sums are votes weighted by closeness.
+- **Which is which in the results.** Only *any look-alike* is the rule as stated. The headline comparison with the GAT, and sections 4 and 5, use a graded score.
+
 ## 2. The sweep
 
 ![MRR by threshold under four averages](figures/similarity-sweep.png)
