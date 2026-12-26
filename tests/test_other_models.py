@@ -36,10 +36,10 @@ def test_of_several_runs_the_one_with_the_best_validation_is_chosen(tmp_path):
     for run, values in (("a", [0.1, 0.4, 0.3]), ("b", [0.2, 0.35])):
         (tmp_path / run).mkdir()
         (tmp_path / run / "metrics.jsonl").write_text("".join(
-            json.dumps({"epoch": i + 1, "seconds": 10.0 * (i + 1), "valid": {"mrr": v, "relation_mean_mrr": v / 2}}) + "\n" for i, v in enumerate(values)))
+            json.dumps({"epoch": i + 1, "seconds": 10.0 * (i + 1), "valid": {"mrr": v}}) + "\n" for i, v in enumerate(values)))
     run, tried = chosen_run(tmp_path, ["a", "b"])
     assert run == "a"
-    assert tried["a"] == {"epoch": 2, "epochs": 3, "valid_mrr": 0.4, "valid_relation_mrr": 0.2, "seconds_per_epoch": 20.0}
+    assert tried["a"] == {"epoch": 2, "epochs": 3, "valid_mrr": 0.4, "seconds_per_epoch": 20.0}
     assert tried["b"]["epoch"] == 2 and tried["b"]["epochs"] == 2
     assert chosen_run(tmp_path, ["b"])[0] == "b"
 

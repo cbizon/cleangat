@@ -77,7 +77,7 @@ def training_log(run_dir: Path) -> dict:
     """What a run's log says about its length, its cost and its best epoch by validation MRR."""
     rows = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines()]
     top = max(rows, key=lambda row: row["valid"]["mrr"])
-    return {"epoch": top["epoch"], "epochs": len(rows), "valid_mrr": top["valid"]["mrr"], "valid_relation_mrr": top["valid"]["relation_mean_mrr"],
+    return {"epoch": top["epoch"], "epochs": len(rows), "valid_mrr": top["valid"]["mrr"],
             "seconds_per_epoch": float(np.median([row["seconds"] for row in rows]))}
 
 
