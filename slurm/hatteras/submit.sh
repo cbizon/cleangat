@@ -11,7 +11,8 @@
 #   ssh hatteras 'git init --bare ~/cleangat/other-models/repo.git'
 #   git push hatteras:cleangat/other-models/repo.git HEAD:refs/heads/run
 #   ssh hatteras 'cd ~/cleangat/other-models && git --git-dir=repo.git worktree add checkout run'
-#   ssh hatteras 'cd ~/cleangat/other-models/checkout && ~/.local/bin/uv sync --frozen'
+#   ssh hatteras 'cd ~/cleangat/other-models/checkout && ~/.local/bin/uv sync --frozen --python 3.12'   # torch 2.4.1 has no wheel for 3.13
+#   scp data/runs/plain/checkpoint_epoch_0005.pt hatteras:cleangat/other-models/runs/plain/             # likewise residual_layernorm, epoch 12
 #   scp data/gat_inputs_mf1_subclass_reduced/{text_embeddings.npy,node_categories.npy,edges.npz} hatteras:cleangat/other-models/inputs/
 # Then, on the login node:
 #   cd ~/cleangat/other-models/checkout && slurm/hatteras/submit.sh            # everything
@@ -66,5 +67,15 @@ for model in rotate distmult; do
     job $run - cleangat.kge --inputs-dir=$INPUTS --output-dir=$RUNS/$run --model=$model --learning-rate=$rate --epochs=50 --device=cpu
     job $run-valid $run cleangat.evaluate --inputs-dir=$INPUTS --best-of=$RUNS/$run --split=valid --device=cpu --output=$RUNS/$run/valid_ranks_best.json --ranks-output=$RUNS/$run/valid_ranks_best.npz
     job $run-test $run cleangat.evaluate --inputs-dir=$INPUTS --best-of=$RUNS/$run --split=test --device=cpu --output=$RUNS/$run/test_ranks_best.json --ranks-output=$RUNS/$run/test_ranks_best.npz
+  done
+done
+
+# The two GATs were trained on ASHE. Ranking a checkpoint needs no GPU, so it is done here, which
+# leaves the one ASHE slot to training: the best epoch of each by its validation log, copied from the laptop.
+for run_epoch in plain:0005 residual_layernorm:0012; do
+  run=${run_epoch%:*}
+  epoch=${run_epoch#*:}
+  for split in valid test; do
+    job gat-$run-$split - cleangat.evaluate --inputs-dir=$INPUTS --checkpoint=$RUNS/$run/checkpoint_epoch_$epoch.pt --split=$split --device=cpu --output=$RUNS/$run/${split}_ranks_epoch_$epoch.json --ranks-output=$RUNS/$run/${split}_ranks_epoch_$epoch.npz
   done
 done

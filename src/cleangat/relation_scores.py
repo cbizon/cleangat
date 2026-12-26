@@ -145,6 +145,16 @@ def twin_overlaps(train: Triples, held_out: Triples, num_nodes: int, rng: np.ran
     return out
 
 
+def relation_twin_shares(train: Triples, held_out: Triples, relations: np.ndarray, num_nodes: int, rng: np.random.Generator, twin_edges: int = 300) -> list[float]:
+    """For each relation, the share of up to ``twin_edges`` of its held-out edges that have a twin in training."""
+    shares = []
+    for r in relations:
+        edges = np.flatnonzero(held_out.rel == r)
+        overlaps = twin_overlaps(train, held_out.take(rng.choice(edges, size=min(twin_edges, len(edges)), replace=False)), num_nodes, rng)
+        shares.append(float((overlaps >= TWIN_OVERLAP).mean()))
+    return shares
+
+
 def rank_correlation(a: np.ndarray, b: np.ndarray) -> float:
     from scipy.stats import spearmanr
 
@@ -172,11 +182,9 @@ def compute(inputs_dir: Path, runs_dir: Path, seed: int = 0, twin_edges: int = 3
         if worst > 0.01:
             raise ValueError(f"{run}: expected counts reproduce the logged MRR only to {worst:.3f}")
 
-    rng = np.random.default_rng(seed)
+    shares = relation_twin_shares(train, valid, supported, inputs.num_nodes, np.random.default_rng(seed), twin_edges)
     relations = []
-    for r in supported:
-        edges = np.flatnonzero(valid.rel == r)
-        overlaps = twin_overlaps(train, valid.take(rng.choice(edges, size=min(twin_edges, len(edges)), replace=False)), inputs.num_nodes, rng)
+    for r, share in zip(supported, shares):
         relations.append({
             "id": int(r),
             "name": names[r],
@@ -184,7 +192,7 @@ def compute(inputs_dir: Path, runs_dir: Path, seed: int = 0, twin_edges: int = 3
             "train_edges": int(train_counts[r]),
             "valid_edges": int(valid_counts[r]),
             "expected_in_sample": float(valid_counts[r] * sample_size / valid_counts.sum()),
-            "twin_share": float((overlaps >= TWIN_OVERLAP).mean()),
+            "twin_share": share,
         })
     return {
         "sample_size": sample_size,

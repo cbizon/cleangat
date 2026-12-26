@@ -46,7 +46,9 @@ def jobs(tmp_path_factory):
 def _evaluate_arguments(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--inputs-dir", type=Path, required=True)
-    parser.add_argument("--best-of", type=Path, required=True)
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--best-of", type=Path)
+    which.add_argument("--checkpoint", type=Path)
     parser.add_argument("--split", required=True, choices=["valid", "test"])
     parser.add_argument("--device", required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -55,7 +57,7 @@ def _evaluate_arguments(argv):
 
 
 def test_every_job_parses_and_writes_under_the_run_it_belongs_to(jobs):
-    assert len(jobs) == len({name for name, *_ in jobs}) == 19
+    assert len(jobs) == len({name for name, *_ in jobs}) == 23
     for name, _, module, argv in jobs:
         if module == "cleangat.train":
             parser = argparse.ArgumentParser()
@@ -76,8 +78,10 @@ def test_every_job_parses_and_writes_under_the_run_it_belongs_to(jobs):
             assert args.inputs_dir == Path(ROOT, "inputs") and args.output_dir != args.inputs_dir
         elif module == "cleangat.evaluate":
             args = _evaluate_arguments(argv)
-            assert args.output.parent == args.best_of and args.ranks_output == args.output.with_suffix(".npz"), f"{name} mixes runs"
-            assert args.output.name == f"{args.split}_ranks_best.json" and args.device == "cpu"
+            run = args.best_of if args.checkpoint is None else args.checkpoint.parent
+            which = "best" if args.checkpoint is None else args.checkpoint.stem.removeprefix("checkpoint_")
+            assert args.output.parent == run and args.ranks_output == args.output.with_suffix(".npz"), f"{name} mixes runs"
+            assert args.output.name == f"{args.split}_ranks_{which}.json" and args.device == "cpu", f"{name}: the output is named for another checkpoint"
         else:
             pytest.fail(f"{name} runs {module}, which this test doesn't know how to check")
 
@@ -99,8 +103,14 @@ def test_every_model_is_ranked_on_both_splits_with_the_default_seed_and_candidat
         if module == "cleangat.evaluate":
             assert not any(a.startswith(("--seed", "--limit", "--num-candidates", "--candidates-exclude-nodes")) for a in argv)
             args = _evaluate_arguments(argv)
-            ranked.setdefault(str(args.best_of), set()).add(args.split)
-    assert ranked == {run: {"valid", "test"} for run in trained}
+            ranked.setdefault(str(args.best_of if args.checkpoint is None else args.checkpoint.parent), set()).add(args.split)
+    gats = {f"{ROOT}/runs/plain", f"{ROOT}/runs/residual_layernorm"}  # trained on ASHE, ranked here
+    assert ranked == {run: {"valid", "test"} for run in trained | gats}
+
+
+def test_the_gats_are_ranked_at_the_epochs_their_validation_logs_put_first(jobs):
+    checkpoints = {argv[1].split("=", 1)[1] for name, _, _, argv in jobs if name.startswith("gat-")}
+    assert checkpoints == {f"{ROOT}/runs/plain/checkpoint_epoch_0005.pt", f"{ROOT}/runs/residual_layernorm/checkpoint_epoch_0012.pt"}
 
 
 def test_a_job_waits_for_the_job_that_writes_what_it_reads(jobs):

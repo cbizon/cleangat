@@ -241,31 +241,23 @@ def test_the_rgcn_run_differs_from_the_first_run_only_in_the_encoder():
 def test_the_other_models_jobs_run_their_own_copy_of_the_code_and_no_other_job_does():
     """Three branches share the volume; a job on the shared copy would run whatever was staged there last."""
     ours = _other_models_jobs()
-    assert len(ours) == 6
+    assert len(ours) == 3
     for name, document in job_manifests():
         path = {e["name"]: e["value"] for e in document["spec"]["template"]["spec"]["containers"][0]["env"]}["PYTHONPATH"]
         assert (path == OTHER_MODELS_CODE) == (name in ours), name
     assert len({document["metadata"]["name"] for _, document in job_manifests()}) == len(list(job_manifests())), "two jobs share a name"
 
 
-def test_the_other_models_evaluations_rank_every_edge_of_both_splits_against_the_same_candidates():
-    """Default seed, candidates and no limit, as in evaluate-job-twins-baseline.yml, whose rank file stands for the residual GAT on validation."""
+def test_the_rgcn_evaluations_rank_every_edge_of_both_splits_with_the_default_seed_and_candidates():
+    """As the Hatteras evaluations of the other models do (tests/test_slurm.py), so all of them face the same candidates."""
     manifests = dict(job_manifests())
-    ranked = {}
-    for name in [*(n for n in _other_models_jobs() if n.startswith("evaluate")), "evaluate-job-twins-baseline.yml"]:
+    splits = set()
+    for name in (n for n in _other_models_jobs() if n.startswith("evaluate")):
         args = _evaluate_settings(command_parts(manifests[name])[1])
         assert args.seed is None and args.limit is None and args.num_candidates is None and args.candidates_exclude_nodes is None, name
-        assert args.ranks_output is not None and args.ranks_output.name.startswith(f"{args.split}_ranks_"), name
-        run = args.best_of if args.checkpoint is None else args.checkpoint.parent
-        ranked.setdefault(run.name, set()).add(args.split)
-    assert ranked == {run: {"valid", "test"} for run in ("plain", "residual_layernorm", "rgcn_residual_layernorm")}
-
-
-def test_the_gats_are_ranked_at_the_epochs_their_validation_logs_put_first():
-    manifests = dict(job_manifests())
-    for run, epoch in (("plain", 5), ("residual", 12)):
-        for name in (n for n in _other_models_jobs() if f"-{run}-" in n):
-            assert _evaluate_settings(command_parts(manifests[name])[1]).checkpoint.name == f"checkpoint_epoch_{epoch:04d}.pt", name
+        assert args.best_of.name == "rgcn_residual_layernorm" and args.ranks_output.name == f"{args.split}_ranks_best.npz", name
+        splits.add(args.split)
+    assert splits == {"valid", "test"}
 
 
 def _train_settings(document):
