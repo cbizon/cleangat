@@ -1,0 +1,147 @@
+import json
+
+import numpy as np
+import pytest
+
+from cleangat.features import load_node_table, load_relation_names
+from cleangat.graph_data import Triples, load_inputs
+from cleangat.graph_lookalikes import (
+    MIN_RELATION_EDGES,
+    align_ranks,
+    compute,
+    describe_members,
+    held_out_sample,
+    load_triples,
+    main,
+    node_structure,
+    scores,
+    twin_distribution,
+)
+from cleangat.lipids import neighbourhood_matrix
+
+
+def test_load_triples_matches_load_inputs(inputs_dir):
+    ours, theirs = load_triples(inputs_dir), load_inputs(inputs_dir).triples
+    for name in theirs:
+        assert np.array_equal(ours[name].src, theirs[name].src) and np.array_equal(ours[name].rel, theirs[name].rel)
+        assert np.array_equal(ours[name].dst, theirs[name].dst)
+
+
+def test_twin_distribution_bands_cover_every_node():
+    out = twin_distribution(np.array([0, 0, 3, 12, 150, 5000]))
+    shares = {band["label"]: band["share"] for band in out["bands"]}
+    assert shares == {"no twin": pytest.approx(2 / 6), "1 to 9 twins": pytest.approx(1 / 6), "10 to 99 twins": pytest.approx(1 / 6),
+                      "100 to 999 twins": pytest.approx(1 / 6), "1,000 or more twins": pytest.approx(1 / 6)}
+    assert out["max"] == 5000 and out["median"] == 7.5
+
+
+def star_graph(tmp_path):
+    """Six leaves that all point at the same two hubs (identical neighbourhoods), and two nodes with their own edges."""
+    from tests.conftest import write_inputs
+
+    directory = write_inputs(tmp_path / "star", num_nodes=12)
+    leaves, hubs = np.arange(6), np.array([6, 7])
+    src = np.concatenate([np.repeat(leaves, 2), [8, 9]])
+    dst = np.concatenate([np.tile(hubs, 6), [10, 11]])
+    rel = np.zeros(len(src), dtype=np.int32)
+    np.savez(directory / "edges.npz", src=src.astype(np.int32), dst=dst.astype(np.int32), edge_type=rel, split=np.zeros(len(src), dtype=np.uint8))
+    return directory
+
+
+def test_node_structure_finds_identical_leaves(tmp_path):
+    directory = star_graph(tmp_path)
+    nodes, names = load_node_table(directory), load_relation_names(directory)
+    out = node_structure(load_triples(directory)["train"], nodes, names)
+    assert out["nodes"] == 12 and out["nodes_with_training_edges"] == 12
+    # the six leaves are twins of each other, and so are the two hubs; the other four nodes have none
+    assert out["with_twin"] == pytest.approx(8 / 12) and out["with_exact_duplicate"] == pytest.approx(8 / 12)
+    assert out["twin_counts"]["max"] == 5
+    top = out["largest_duplicate_sets"][0]
+    assert top["size"] == 6 and top["median_neighbours"] == 2
+    assert {edge["share"] for edge in top["shared"]} == {1.0} and len(top["shared"]) == 2
+    assert all(edge["edge"].startswith(f"{names[0]} to node") for edge in top["shared"])
+    assert sum(row["nodes"] for row in out["by_type"]) == 12
+    # families need five neighbours each, so only the hubs (six leaves each) form one
+    assert out["families"]["count"] == 1 and out["families"]["largest"][0]["size"] == 2
+
+
+def test_describe_members_reports_type_mix(tmp_path):
+    directory = star_graph(tmp_path)
+    nodes, names = load_node_table(directory), load_relation_names(directory)
+    matrix, codes = neighbourhood_matrix(load_triples(directory)["train"], 12, len(names))
+    out = describe_members(np.array([6, 7]), matrix, codes, nodes, names)
+    assert out["size"] == 2 and 0.5 <= out["type_share"] <= 1 and out["median_neighbours"] == 6
+    assert out["shared"][0]["edge"].startswith(f"{names[0]} from node") and out["shared"][0]["share"] == 1.0
+
+
+def test_held_out_sample_adds_edges_per_relation():
+    rng = np.random.default_rng(0)
+    rel = np.concatenate([np.zeros(2000, dtype=np.int64), np.ones(MIN_RELATION_EDGES, dtype=np.int64), np.full(3, 2)])
+    valid = Triples(np.arange(len(rel)), rel, np.arange(len(rel)))
+    chosen, uniform = held_out_sample(valid, 3, rng, sample=100, per_relation=40)
+    assert uniform.sum() == 100 and np.array_equal(chosen, np.unique(chosen))
+    assert (valid.rel[chosen] == 1).sum() >= 40  # the small supported relation is topped up
+    assert (valid.rel[chosen] == 2).sum() == (valid.rel[chosen[uniform]] == 2).sum()  # an unsupported one is not
+
+
+def test_align_ranks_finds_rows_and_refuses_gaps():
+    ranks = {"src": np.array([3, 1, 2]), "rel": np.array([0, 1, 0]), "dst": np.array([4, 0, 2])}
+    edges = Triples(np.array([2, 3]), np.array([0, 0]), np.array([2, 4]))
+    assert align_ranks(ranks, edges, 5, 2).tolist() == [2, 0]
+    with pytest.raises(ValueError, match="not in the rank file"):
+        align_ranks(ranks, Triples(np.array([0]), np.array([0]), np.array([0])), 5, 2)
+    doubled = {key: np.concatenate([value, value[:1]]) for key, value in ranks.items()}
+    with pytest.raises(ValueError, match="twice"):
+        align_ranks(doubled, edges, 5, 2)
+
+
+def test_scores_split_edges_by_overlap():
+    valid = Triples(np.arange(6), np.array([0, 0, 0, 1, 1, 1]), np.arange(6) + 10)
+    ranks = {"src": valid.src, "rel": valid.rel, "dst": valid.dst, "ranks": np.array([[1, 1], [1, 1], [2, 2], [10, 10], [10, 10], [5, 5]], dtype=float),
+             "rivals": np.full((6, 2), 999.0)}
+    chosen, uniform = np.arange(6), np.array([True, True, True, True, True, False])
+    overlap = np.array([0.9, 0.6, 0.55, 0.1, 0.0, 0.0])
+    relations = [{"id": 0, "twin_share": 1.0, "train_edges": 10}, {"id": 1, "twin_share": 0.0, "train_edges": 500}]
+    out = scores(ranks, valid, chosen, uniform, overlap, relations, 20, 2)
+    assert out["correlation_with_twin_share"] is None  # two relations are too few to correlate
+    assert out["mrr"] == pytest.approx((1 + 1 + 0.5 + 0.1 + 0.1 + 0.2) / 6)
+    assert out["per_relation_mrr"] == {"0": pytest.approx(2.5 / 3), "1": pytest.approx(0.4 / 3)}
+    assert out["relation_mean_mrr"] == pytest.approx((2.5 / 3 + 0.4 / 3) / 2)
+    assert out["mrr_with_twin"] == pytest.approx(2.5 / 3) and out["mrr_without_twin"] == pytest.approx(0.1)
+    assert out["sample_mrr"] == pytest.approx(2.7 / 5)  # the edge outside the uniform sample is left out
+    assert [row["edges"] for row in out["by_overlap"]] == [1, 1, 0, 0, 0, 1, 1, 0, 0, 1]
+    assert out["hits_at_1"] == pytest.approx(2 / 6) and out["hits_at_10"] == 1.0
+    assert out["per_relation_rivals"]["0"] == 999.0
+
+
+def test_scores_correlate_across_three_or_more_relations():
+    valid = Triples(np.arange(3), np.arange(3), np.arange(3) + 10)
+    ranks = {"src": valid.src, "rel": valid.rel, "dst": valid.dst, "ranks": np.array([[1, 1], [2, 2], [10, 10]], dtype=float), "rivals": np.full((3, 2), 9.0)}
+    relations = [{"id": 0, "twin_share": 0.9, "train_edges": 10}, {"id": 1, "twin_share": 0.5, "train_edges": 500}, {"id": 2, "twin_share": 0.1, "train_edges": 5000}]
+    out = scores(ranks, valid, np.arange(3), np.ones(3, dtype=bool), np.array([0.9, 0.5, 0.1]), relations, 20, 3)
+    assert out["correlation_with_twin_share"] == pytest.approx(1.0) and out["correlation_with_train_edges"] == pytest.approx(-1.0)
+    assert out["correlation_per_edge"] == pytest.approx(1.0)
+
+
+def test_compute_and_cli(inputs_dir, tmp_path, capsys):
+    triples = load_triples(inputs_dir)
+    valid = triples["valid"]
+    rng = np.random.default_rng(1)
+    np.savez(tmp_path / "ranks.npz", src=valid.src, rel=valid.rel, dst=valid.dst, ranks=rng.integers(1, 50, size=(len(valid), 2)),
+             rivals=np.full((len(valid), 2), 999))
+    result = compute(inputs_dir, {"model": tmp_path / "ranks.npz"}, sample=1000)
+    assert result["edges"] == {name: len(t) for name, t in triples.items()}
+    assert result["held_out"]["sampled"] == len(valid)
+    assert sum(row["edges"] for row in result["held_out"]["by_overlap"]) == len(valid)
+    assert 0 <= result["held_out"]["with_twin"] <= 1
+    assert result["scores"]["model"]["ranked_edges"] == len(valid)
+    assert "node_structure" in result and result["node_structure"]["nodes"] == load_node_table(inputs_dir).num_nodes
+    for relation in result["relations_reported"]:
+        assert relation["valid_edges"] >= MIN_RELATION_EDGES
+
+    main(["--inputs-dir", str(inputs_dir), "--output", str(tmp_path / "out" / "lookalikes.json"), "--skip-nodes"])
+    saved = json.loads((tmp_path / "out" / "lookalikes.json").read_text())
+    assert "node_structure" not in saved and saved["scores"] == {}
+    assert "held_out" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="NAME=PATH"):
+        main(["--inputs-dir", str(inputs_dir), "--output", str(tmp_path / "x.json"), "--ranks", "nopath"])
