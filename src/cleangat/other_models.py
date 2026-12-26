@@ -73,16 +73,18 @@ def measures(ranks: np.ndarray, rel: np.ndarray, min_triples: int = MIN_RELATION
     }
 
 
+def training_log(run_dir: Path) -> dict:
+    """What a run's log says about its length, its cost and its best epoch by validation MRR."""
+    rows = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines()]
+    top = max(rows, key=lambda row: row["valid"]["mrr"])
+    return {"epoch": top["epoch"], "epochs": len(rows), "valid_mrr": top["valid"]["mrr"], "valid_relation_mrr": top["valid"]["relation_mean_mrr"],
+            "seconds_per_epoch": float(np.median([row["seconds"] for row in rows]))}
+
+
 def chosen_run(runs_dir: Path, runs: list[str]) -> tuple[str, dict]:
-    """Of several runs of one model, the one with the best logged validation MRR, and every run's best."""
-    if len(runs) == 1:
-        return runs[0], {}
-    best = {}
-    for run in runs:
-        rows = [json.loads(line) for line in (runs_dir / run / "metrics.jsonl").read_text().splitlines()]
-        top = max(rows, key=lambda row: row["valid"]["mrr"])
-        best[run] = {"epoch": top["epoch"], "epochs": len(rows), "valid_mrr": top["valid"]["mrr"]}
-    return max(best, key=lambda run: best[run]["valid_mrr"]), best
+    """Of several runs of one model, the one with the best logged validation MRR, and every run's log summary."""
+    logs = {run: training_log(runs_dir / run) for run in runs}
+    return max(logs, key=lambda run: logs[run]["valid_mrr"]), logs
 
 
 def compute(inputs_dir: Path, runs_dir: Path, split: str, models: dict = MODELS, seed: int = 0, sample: int = 60_000, twin_edges: int = 300) -> dict:
@@ -92,13 +94,11 @@ def compute(inputs_dir: Path, runs_dir: Path, split: str, models: dict = MODELS,
     lipid = np.array([names.index(name) for name in LIPID_RELATIONS])
     not_lipid = ~np.isin(held_out.rel, lipid)
 
-    out = {"split": split, "edges": len(held_out), "lipid_share": float(1 - not_lipid.mean()), "models": {}, "tuning": {}}
+    out = {"split": split, "edges": len(held_out), "train_edges": len(train), "nodes": inputs.num_nodes, "lipid_share": float(1 - not_lipid.mean()), "models": {}, "tuning": {}}
     ranks = {}
     rivals = None
     for key, model in models.items():
-        run, tried = chosen_run(runs_dir, model["runs"])
-        if tried:
-            out["tuning"][key] = tried
+        run, out["tuning"][key] = chosen_run(runs_dir, model["runs"])
         stem = runs_dir / run / model["ranks"].format(split=split)
         saved = load_ranks(stem.with_suffix(".npz"))
         for name, expected in (("src", held_out.src), ("rel", held_out.rel), ("dst", held_out.dst), ("rivals", rivals)):
@@ -106,9 +106,12 @@ def compute(inputs_dir: Path, runs_dir: Path, split: str, models: dict = MODELS,
                 raise ValueError(f"{key} was not ranked on every {split} edge against the same candidates as the others: {name} differs")
         rivals = saved["rivals"]
         ranks[key] = saved["ranks"]
+        epoch = json.loads(stem.with_suffix(".json").read_text())["epoch"]
+        if epoch != out["tuning"][key][run]["epoch"]:
+            raise ValueError(f"{key}: ranked at epoch {epoch}, but the best epoch of {run} by its validation log is {out['tuning'][key][run]['epoch']}")
         out["models"][key] = {
             "run": run,
-            "epoch": json.loads(stem.with_suffix(".json").read_text())["epoch"],
+            "epoch": epoch,
             "all": measures(ranks[key], held_out.rel),
             "without_lipid": measures(ranks[key][not_lipid], held_out.rel[not_lipid]),
         }

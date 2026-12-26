@@ -184,3 +184,15 @@ def tuning_table(results: dict) -> list[str]:
         for run, t in tried.items():
             lines.append(f"| {MODELS[key]['title']} | {run} | {t['epochs']} | {t['epoch']} | {t['valid_mrr']:.3f} | {'yes' if run == results['models'][key]['run'] else 'no'} |")
     return lines
+
+
+def write(results_dir: Path, docs_dir: Path) -> None:
+    """The page and its two figures, from ``test.json`` and ``valid.json`` in ``results_dir``."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    test, valid = (json.loads((results_dir / f"{split}.json").read_text()) for split in ("test", "valid"))
+    figure_overlap(test, docs_dir / "figures" / "other-models-overlap.png")
+    figure_relations(test, docs_dir / "figures" / "other-models-relations.png")
+    (docs_dir / "other-models.md").write_text(page(test, valid))
+    print(f"wrote {docs_dir / 'other-models.md'}", flush=True)

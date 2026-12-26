@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from cleangat.evaluate import evaluate_checkpoint
+from cleangat.evaluate import best_checkpoint, evaluate_checkpoint
 from cleangat.graph_data import load_inputs
 from cleangat.kge import KGEConfig, train_kge
 from cleangat.other_models import chosen_run, compute, measures
@@ -35,10 +35,13 @@ def test_a_relation_with_too_few_edges_stays_out_of_the_relation_average():
 def test_of_several_runs_the_one_with_the_best_validation_is_chosen(tmp_path):
     for run, values in (("a", [0.1, 0.4, 0.3]), ("b", [0.2, 0.35])):
         (tmp_path / run).mkdir()
-        (tmp_path / run / "metrics.jsonl").write_text("".join(json.dumps({"epoch": i + 1, "valid": {"mrr": v}}) + "\n" for i, v in enumerate(values)))
+        (tmp_path / run / "metrics.jsonl").write_text("".join(
+            json.dumps({"epoch": i + 1, "seconds": 10.0 * (i + 1), "valid": {"mrr": v, "relation_mean_mrr": v / 2}}) + "\n" for i, v in enumerate(values)))
     run, tried = chosen_run(tmp_path, ["a", "b"])
-    assert run == "a" and tried == {"a": {"epoch": 2, "epochs": 3, "valid_mrr": 0.4}, "b": {"epoch": 2, "epochs": 2, "valid_mrr": 0.35}}
-    assert chosen_run(tmp_path, ["b"]) == ("b", {})
+    assert run == "a"
+    assert tried["a"] == {"epoch": 2, "epochs": 3, "valid_mrr": 0.4, "valid_relation_mrr": 0.2, "seconds_per_epoch": 20.0}
+    assert tried["b"]["epoch"] == 2 and tried["b"]["epochs"] == 2
+    assert chosen_run(tmp_path, ["b"])[0] == "b"
 
 
 @pytest.fixture
@@ -51,13 +54,13 @@ def runs(tmp_path):
     names[0]["name"] = "has_participant"  # one of the lipid relations
     (inputs_dir / "edge_types.json").write_text(json.dumps(names + [{"name": "affects:abundance"}, {"name": "affects:transport:increased"}]))
     runs_dir = tmp_path / "runs"
-    train(TrainConfig(inputs_dir=inputs_dir, output_dir=runs_dir / "gat", epochs=1, batch_size=64, hidden=8, heads=2, layers=1, fanouts=[3],
-                      eval_every=0, max_block_edges=200, device="cpu"))
+    train(TrainConfig(inputs_dir=inputs_dir, output_dir=runs_dir / "gat", epochs=2, batch_size=64, hidden=8, heads=2, layers=1, fanouts=[3],
+                      eval_triples=200, eval_candidates=10, max_block_edges=200, device="cpu"))
     for run, rate in (("dm_slow", 0.001), ("dm_fast", 0.05)):
         train_kge(KGEConfig(inputs_dir=inputs_dir, output_dir=runs_dir / run, model="distmult", dim=8, epochs=2, batch_size=64, learning_rate=rate,
                             eval_triples=200, eval_candidates=10, device="cpu"))
     for run in ("gat", "dm_slow", "dm_fast"):
-        checkpoint = sorted((runs_dir / run).glob("checkpoint_epoch_*.pt"))[-1]
+        checkpoint = best_checkpoint(runs_dir / run)
         result = evaluate_checkpoint(inputs_dir, checkpoint, "test", torch.device("cpu"), num_candidates=10, seed=0, limit=None, ranks_output=runs_dir / run / "test_ranks.npz")
         (runs_dir / run / "test_ranks.json").write_text(json.dumps(result))
     models = {"residual_layernorm": {"title": "GAT", "runs": ["gat"], "ranks": "{split}_ranks"},
@@ -70,7 +73,9 @@ def test_compute_reads_every_model_the_same_way(runs):
     result = compute(inputs_dir, runs_dir, "test", models=models, sample=150, twin_edges=50)
     test = load_inputs(inputs_dir).triples["test"]
     assert result["edges"] == len(test) and result["sampled"] == 150 and set(result["models"]) == set(models)
-    assert set(result["tuning"]) == {"distmult"} and result["models"]["distmult"]["run"] in ("dm_slow", "dm_fast")
+    assert set(result["tuning"]["distmult"]) == {"dm_slow", "dm_fast"} and set(result["tuning"]["residual_layernorm"]) == {"gat"}
+    assert result["models"]["distmult"]["run"] == max(result["tuning"]["distmult"], key=lambda run: result["tuning"]["distmult"][run]["valid_mrr"])
+    assert result["train_edges"] == len(load_inputs(inputs_dir).triples["train"]) and result["nodes"] == 80
     assert 0 < result["lipid_share"] < 1
     for key in models:
         model = result["models"][key]
@@ -101,4 +106,12 @@ def test_compute_refuses_rank_files_that_are_not_on_the_same_edges_and_candidate
     for run in ("dm_slow", "dm_fast"):
         np.savez(runs_dir / run / "test_ranks.npz", **{k: v[:-1] for k, v in saved.items()})
     with pytest.raises(ValueError, match="src differs"):
+        compute(inputs_dir, runs_dir, "test", models=models, sample=50, twin_edges=20)
+
+
+def test_compute_refuses_ranks_from_an_epoch_that_is_not_the_runs_best(runs):
+    inputs_dir, runs_dir, models = runs
+    path = runs_dir / "gat" / "test_ranks.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"epoch": 99}))
+    with pytest.raises(ValueError, match="ranked at epoch 99"):
         compute(inputs_dir, runs_dir, "test", models=models, sample=50, twin_edges=20)
