@@ -28,7 +28,9 @@ def results_dir(tmp_path):
     (fb / "metrics_residual_layernorm.jsonl").write_text(
         "\n".join(json.dumps({"epoch": e, "seconds": 10.0 * e, **({"valid": {"mrr": m}} if m else {})}) for e, m in ((1, 0.1), (2, None), (3, 0.3), (4, 0.2))) + "\n"
     )
-    (fb / "full_ranking_test_residual_layernorm.json").write_text(json.dumps({"epoch": 3, "mrr": 0.25, "hits_at_1": 0.2, "hits_at_3": 0.3, "hits_at_10": 0.4}))
+    (fb / "full_ranking_test_residual_layernorm_all.json").write_text(json.dumps({"epoch": 3, "mrr": 0.05, "hits_at_10": 0.4}))
+    (fb / "full_ranking_test_residual_layernorm_relation.json").write_text(json.dumps({"epoch": 3, "mrr": 0.25, "hits_at_10": 0.5}))
+    (fb / "full_ranking_test_residual_layernorm_uniform100_all.json").write_text(json.dumps({"epoch": 7, "mrr": 0.22, "hits_at_10": 0.41}))
     sweep = {"variants": ["any", "sum_squared"], "thresholds": [
         {"threshold": 0.0, "any": {"mrr": {"edge": 0.1}}, "sum_squared": {"mrr": {"edge": 0.2}}},
         {"threshold": 0.1, "any": {"mrr": {"edge": 0.15}}, "sum_squared": {"mrr": {"edge": 0.31}}},
@@ -40,7 +42,8 @@ def results_dir(tmp_path):
 def test_load_finds_graphs_with_results_only(results_dir):
     data = load(results_dir)
     assert list(data) == ["robokop", "fb15k237"]  # in the page's order; Hetionet and PrimeKG have nothing
-    assert list(data["fb15k237"]["logs"]) == ["residual_layernorm"] and list(data["fb15k237"]["full_ranking"]) == ["residual_layernorm"]
+    assert list(data["fb15k237"]["logs"]) == ["residual_layernorm"] and data["fb15k237"]["full_ranking"]["residual_layernorm"]["relation"]["mrr"] == 0.25
+    assert set(data["fb15k237"]["full_ranking"]) == {"residual_layernorm", "residual_layernorm_uniform100"}
     assert data["robokop"]["logs"] == {} and "provenance" not in data["robokop"]
 
 
@@ -71,7 +74,8 @@ def test_page_has_a_row_per_graph_and_reports_missing_ones(results_dir, monkeypa
     assert "not run" in headline  # the graph with no model
     assert "not finished: the download was refused" in text and "not finished: no results" in text
     assert "as published" in text and "fixed random vectors |" in text  # one node type: no type flags claimed
-    assert "## 5. FB15k-237 against published numbers" in text and "| 0.250 | 0.200 | 0.300 | 0.400 |" in text
+    assert "## 5. FB15k-237 against published numbers" in text and "| GAT, residual + LayerNorm | 3 | 0.050 | 0.400 | 0.250 | 0.300 |" in text
+    assert "| GAT, residual + LayerNorm, all negatives uniform | 7 | 0.220 | 0.410 | not run | not run |" in text
     assert "0.310 (sum squared, overlap at least 0.1)" in text
     assert "| FB15k-237 | GAT, residual + LayerNorm | 4 | 2 | 3 | 0.300 | 0.200 |" in text
     assert "figures/other-graphs-overlap.png" in text

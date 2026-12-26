@@ -8,7 +8,8 @@ with its figures. One directory per graph under ``--results-dir``:
   - ``provenance.json``: from ``external_graphs`` (ROBOKOP's own for ROBOKOP).
   - ``metrics_<run>.jsonl``: training logs of the GAT runs.
   - ``similarity_summary.json``: the similarity baseline's sweep.
-  - ``full_ranking_test_<run>.json``: ranking against every entity (FB15k-237 only).
+  - ``full_ranking_test_<run>_<all|relation>.json``: test triples ranked against every entity, and against the
+    relation's own nodes only (FB15k-237 only).
 
 A graph with no ``lookalikes.json`` is reported as not finished, with the
 reason given in ``NOT_FINISHED``. The findings in prose are in ``FINDINGS``,
@@ -27,6 +28,12 @@ from cleangat.external_graphs import SOURCES
 GRAPHS = {"robokop": "ROBOKOP", "hetionet": "Hetionet", "primekg": "PrimeKG", "fb15k237": "FB15k-237"}
 COLOURS = {"robokop": "#191919", "hetionet": "#257de0", "primekg": "#00b894", "fb15k237": "#f47230"}
 MODELS = {"gat_residual": "GAT, residual + LayerNorm", "gat_plain": "GAT, plain", "similarity": "Similarity baseline"}
+RUNS = {
+    "residual_layernorm": "GAT, residual + LayerNorm",
+    "plain": "GAT, plain",
+    "residual_layernorm_uniform050": "GAT, residual + LayerNorm, half the negatives uniform",
+    "residual_layernorm_uniform100": "GAT, residual + LayerNorm, all negatives uniform",
+}
 MAIN_MODEL = "gat_residual"
 CHANCE = 0.0075  # mean reciprocal rank of a random order among 1,000
 NOT_FINISHED: dict[str, str] = {}
@@ -52,7 +59,8 @@ def load(results_dir: Path) -> dict[str, dict]:
         for path in sorted(directory.glob("metrics_*.jsonl")):
             entry["logs"][path.stem.removeprefix("metrics_")] = [json.loads(line) for line in path.read_text().splitlines()]
         for path in sorted(directory.glob("full_ranking_test_*.json")):
-            entry["full_ranking"][path.stem.removeprefix("full_ranking_test_")] = json.loads(path.read_text())
+            run, _, candidates = path.stem.removeprefix("full_ranking_test_").rpartition("_")
+            entry["full_ranking"].setdefault(run, {})[candidates] = json.loads(path.read_text())
         out[graph] = entry
     return out
 
@@ -244,23 +252,29 @@ def model_table(data: dict[str, dict], rows: list[dict]) -> list[str]:
 def training_table(data: dict[str, dict]) -> list[str]:
     lines = ["| Graph | Model | Epochs run | Batches per epoch | Best epoch | Validation MRR at the best epoch | At the last epoch | Seconds per epoch |", "|---|---|---|---|---|---|---|---|"]
     for graph, entry in data.items():
-        for run, log in entry["logs"].items():
+        for run in [r for r in RUNS if r in entry["logs"]]:
+            log = entry["logs"][run]
             top = best_epoch(log)
             if top is None:
                 continue
             last = [row for row in log if "valid" in row][-1]
             batches = int(np.ceil(entry["lookalikes"]["edges"]["train"] / 4096))
-            lines.append(f"| {GRAPHS[graph]} | {MODELS.get('gat_' + run.split('_')[0], run)} | {log[-1]['epoch']} | {batches:,} | {top['epoch']} | {top['valid']['mrr']:.3f} | "
+            lines.append(f"| {GRAPHS[graph]} | {RUNS[run]} | {log[-1]['epoch']} | {batches:,} | {top['epoch']} | {top['valid']['mrr']:.3f} | "
                          f"{last['valid']['mrr']:.3f} | {np.median([row['seconds'] for row in log]):,.0f} |")
     return lines
 
 
 def published_table(entry: dict) -> list[str]:
-    lines = ["| Model | Test MRR | Hits@1 | Hits@3 | Hits@10 |", "|---|---|---|---|---|"]
-    for run, result in entry["full_ranking"].items():
-        lines.append(f"| This project's {MODELS.get('gat_' + run.split('_')[0], run)}, epoch {result['epoch']} | {result['mrr']:.3f} | {result['hits_at_1']:.3f} | {result['hits_at_3']:.3f} | {result['hits_at_10']:.3f} |")
+    """This project's FB15k-237 runs under three ways of choosing candidates, with published all-entity results below."""
+    lines = ["| Model | Epoch | Test MRR, every entity | Test Hits@10, every entity | Test MRR, the relation's own nodes | Validation MRR, 999 sampled candidates |", "|---|---|---|---|---|---|"]
+    for run in [r for r in RUNS if r in entry["full_ranking"]]:
+        result = entry["full_ranking"][run]
+        everyone, own = result.get("all"), result.get("relation")
+        epoch = (everyone or own)["epoch"]
+        sampled = next((row["valid"]["mrr"] for row in entry["logs"].get(run, []) if row["epoch"] == epoch and "valid" in row), None)
+        lines.append(f"| {RUNS[run]} | {epoch} | {number(everyone and everyone['mrr'])} | {number(everyone and everyone['hits_at_10'])} | {number(own and own['mrr'])} | {number(sampled)} |")
     for name, mrr, hits in PUBLISHED_FB15K237:
-        lines.append(f"| {name}, as published | {mrr:.3f} | | | {hits:.3f} |")
+        lines.append(f"| {name}, as published | | {mrr:.3f} | {hits:.3f} | | |")
     return lines
 
 
@@ -318,7 +332,8 @@ def page(data: dict[str, dict]) -> str:
         lines += [
             "## 5. FB15k-237 against published numbers",
             "",
-            "Test triples ranked against all 14,541 entities with every other known true triple removed (`cleangat.full_ranking`), ties broken at random.",
+            "Test triples ranked against all 14,541 entities with every other known true triple removed (`cleangat.full_ranking`), ties broken at random;",
+            "then against only the nodes seen in the same role of the relation in training; then the validation number this project logs.",
             "",
             *published_table(data["fb15k237"]),
             "",
