@@ -15,6 +15,7 @@ from cleangat.graph_lookalikes import (
     main,
     node_structure,
     scores,
+    similarity_ranks,
     twin_distribution,
 )
 from cleangat.lipids import neighbourhood_matrix
@@ -145,3 +146,19 @@ def test_compute_and_cli(inputs_dir, tmp_path, capsys):
     assert "held_out" in capsys.readouterr().out
     with pytest.raises(ValueError, match="NAME=PATH"):
         main(["--inputs-dir", str(inputs_dir), "--output", str(tmp_path / "x.json"), "--ranks", "nopath"])
+
+
+def test_similarity_ranks_reads_one_variant_and_threshold(inputs_dir, tmp_path):
+    from cleangat.similarity import GRID, VARIANTS
+
+    valid = load_triples(inputs_dir)["valid"]
+    rank = np.zeros((len(valid), 2, len(VARIANTS), len(GRID)), dtype=np.int64)
+    rank[:, :, VARIANTS.index("sum_squared"), 0] = 7
+    rank[:, :, VARIANTS.index("count"), GRID.index(0.5)] = 3
+    np.savez(tmp_path / "sim.npz", src=valid.src, rel=valid.rel, dst=valid.dst, rank=rank, rivals=np.full((len(valid), 2), 999))
+    assert (similarity_ranks(tmp_path / "sim.npz")["ranks"] == 7).all()
+    assert (similarity_ranks(tmp_path / "sim.npz", "count", 0.5)["ranks"] == 3).all()
+    result = compute(inputs_dir, {}, sample=1000, with_nodes=False, similarity={"similarity": tmp_path / "sim.npz"})
+    assert result["scores"]["similarity"]["mrr"] == pytest.approx(1 / 7)
+    main(["--inputs-dir", str(inputs_dir), "--output", str(tmp_path / "o.json"), "--skip-nodes", "--similarity", f"sim={tmp_path / 'sim.npz'}"])
+    assert json.loads((tmp_path / "o.json").read_text())["scores"]["sim"]["hits_at_10"] == 1.0

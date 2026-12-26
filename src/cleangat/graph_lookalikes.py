@@ -42,6 +42,10 @@ from cleangat.relation_scores import rank_correlation
 from cleangat.twins import twin_families
 
 MIN_RELATION_EDGES = 50
+# The similarity baseline's score used here: the sum of squared overlaps over every look-alike that has the edge,
+# with no threshold on the overlap, so nothing about it is tuned to a graph.
+SIMILARITY_VARIANT = "sum_squared"
+SIMILARITY_THRESHOLD = 0.0
 FAMILY_ROWS = 2  # MinHash rows per band for families at 50% overlap, as in the ROBOKOP run thinned at 50%
 
 
@@ -51,6 +55,15 @@ def load_triples(inputs_dir: Path) -> dict[str, Triples]:
         src, dst = edges["src"].astype(np.int64), edges["dst"].astype(np.int64)
         rel, split = edges["edge_type"].astype(np.int64), edges["split"]
     return {name: Triples(src[split == i], rel[split == i], dst[split == i]) for name, i in SPLIT_IDS.items()}
+
+
+def similarity_ranks(path: Path, variant: str = SIMILARITY_VARIANT, threshold: float = SIMILARITY_THRESHOLD) -> dict:
+    """One score variant and threshold of a ``cleangat.similarity`` rank file, in the layout ``no_twins.load_ranks`` returns."""
+    from cleangat.similarity import GRID, VARIANTS
+
+    with np.load(path) as saved:
+        rank = saved["rank"][:, :, VARIANTS.index(variant), GRID.index(threshold)]
+        return {"src": saved["src"], "rel": saved["rel"], "dst": saved["dst"], "ranks": rank.astype(np.float64), "rivals": saved["rivals"]}
 
 
 def twin_distribution(count: np.ndarray) -> dict:
@@ -182,7 +195,9 @@ def scores(ranks: dict, valid: Triples, chosen: np.ndarray, uniform: np.ndarray,
     }
 
 
-def compute(inputs_dir: Path, ranks: dict[str, Path], seed: int = 0, sample: int = 30_000, per_relation: int = 300, with_nodes: bool = True) -> dict:
+def compute(inputs_dir: Path, ranks: dict[str, Path], seed: int = 0, sample: int = 30_000, per_relation: int = 300, with_nodes: bool = True,
+            similarity: dict[str, Path] | None = None) -> dict:
+    """Everything for one graph. ``ranks`` are GAT rank files by name; ``similarity`` are similarity-baseline rank files by name."""
     triples = load_triples(inputs_dir)
     nodes = load_node_table(inputs_dir)
     relation_names = load_relation_names(inputs_dir)
@@ -220,8 +235,9 @@ def compute(inputs_dir: Path, ranks: dict[str, Path], seed: int = 0, sample: int
             "median_twins_per_edge": float(np.median(found["count"][uniform])),
             "by_overlap": [{k: row[k] for k in ("low", "high", "edges")} for row in by_overlap(overlap[uniform], np.zeros(int(uniform.sum())))],
         },
-        "scores": {name: scores(load_ranks(path), valid, chosen, uniform, overlap, relations, n, num_relations) for name, path in ranks.items()},
     }
+    loaded = {name: load_ranks(path) for name, path in ranks.items()} | {name: similarity_ranks(path) for name, path in (similarity or {}).items()}
+    out["scores"] = {name: scores(saved, valid, chosen, uniform, overlap, relations, n, num_relations) for name, saved in loaded.items()}
     if with_nodes:
         out["node_structure"] = node_structure(train, nodes, relation_names)
     return out
@@ -231,19 +247,22 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Look-alike structure of a graph in the GAT input format, and how saved ranks follow it")
     parser.add_argument("--inputs-dir", type=Path, required=True)
     parser.add_argument("--ranks", nargs="*", default=[], metavar="NAME=PATH", help="per-edge validation ranks, as cleangat.evaluate --ranks-output writes them")
+    parser.add_argument("--similarity", nargs="*", default=[], metavar="NAME=PATH",
+                        help=f"rank files from cleangat.similarity merge; the {SIMILARITY_VARIANT} score at threshold {SIMILARITY_THRESHOLD} is read")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sample", type=int, default=30_000, help="validation edges in the uniform sample")
     parser.add_argument("--per-relation", type=int, default=300, help="further validation edges compared per relation")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--skip-nodes", action="store_true", help="leave out the node-level structure, which compares every node with every other")
     args = parser.parse_args(argv)
-    ranks = {}
-    for item in args.ranks:
-        name, _, path = item.partition("=")
-        if not name or not path:
-            raise ValueError(f"--ranks takes NAME=PATH, got {item!r}")
-        ranks[name] = Path(path)
-    result = compute(args.inputs_dir, ranks, args.seed, args.sample, args.per_relation, with_nodes=not args.skip_nodes)
+    named = {"ranks": {}, "similarity": {}}
+    for kind in named:
+        for item in getattr(args, kind):
+            name, _, path = item.partition("=")
+            if not name or not path:
+                raise ValueError(f"--{kind} takes NAME=PATH, got {item!r}")
+            named[kind][name] = Path(path)
+    result = compute(args.inputs_dir, named["ranks"], args.seed, args.sample, args.per_relation, with_nodes=not args.skip_nodes, similarity=named["similarity"])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result) + "\n")
     print(json.dumps({k: v for k, v in result.items() if k in ("nodes", "relations", "edges", "held_out")}, indent=1), flush=True)
