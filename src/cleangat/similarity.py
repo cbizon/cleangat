@@ -464,7 +464,7 @@ def main(argv: list[str] | None = None) -> None:
         "grid": list(GRID), "variants": list(VARIANTS), "seed": args.seed, "num_candidates": args.num_candidates,
         "excluded_relations": args.exclude_relations, "relation_names": names,
     }
-    np.savez(args.output, src=ranked.src, rel=ranked.rel, dst=ranked.dst, grid=np.array(GRID), **merged)
+    np.savez_compressed(args.output, src=ranked.src, rel=ranked.rel, dst=ranked.dst, grid=np.array(GRID), **merged)
     args.summary.write_text(json.dumps(summary) + "\n")
     best = max(((row[v]["mrr"]["edge"], v, row["threshold"]) for row in summary["thresholds"] for v in VARIANTS))
     print(f"{len(ranked):,} triples; best edge-averaged MRR {best[0]:.3f} ({best[1]} at {best[2]}); wrote {args.output} and {args.summary}", flush=True)
