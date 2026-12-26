@@ -3,7 +3,7 @@ import json
 import numpy as np
 import torch
 
-from cleangat.full_ranking import full_ranks, main, rank_checkpoint, summarise
+from cleangat.full_ranking import full_ranks, main, rank_checkpoint, role_members, summarise
 from cleangat.graph_data import KnownTriples, Triples
 from cleangat.model import GATLinkPredictor, ModelConfig
 
@@ -34,12 +34,25 @@ def test_full_ranks_against_every_node_with_filtering():
     rng = np.random.default_rng(0)
 
     unfiltered = KnownTriples.from_triples([triples], n, 1)
-    assert full_ranks(model, embeddings, triples, unfiltered, rng).tolist() == [[3, 3]]
+    ranks, rivals = full_ranks(model, embeddings, triples, unfiltered, rng)
+    assert ranks.tolist() == [[3, 3]] and rivals.tolist() == [[4, 4]]
 
     # (0, r, 3) and (4, r, 1) are true too, so they no longer count against the target
     others = Triples(np.array([0, 4]), np.array([0, 0]), np.array([3, 1]))
     filtered = KnownTriples.from_triples([triples, others], n, 1)
-    assert full_ranks(model, embeddings, triples, filtered, rng).tolist() == [[2, 2]]
+    ranks, rivals = full_ranks(model, embeddings, triples, filtered, rng)
+    assert ranks.tolist() == [[2, 2]] and rivals.tolist() == [[3, 3]]
+
+    # only nodes 1 and 2 are ever objects of the relation, and only 0 and 3 subjects: the rest are not rivals
+    train = Triples(np.array([0, 3]), np.array([0, 0]), np.array([1, 2]))
+    ranks, rivals = full_ranks(model, embeddings, triples, unfiltered, rng, allowed=role_members(train, n, 1))
+    assert ranks.tolist() == [[2, 2]] and rivals.tolist() == [[1, 1]]
+
+
+def test_role_members():
+    subjects, objects = role_members(Triples(np.array([0, 3, 0]), np.array([0, 0, 1]), np.array([1, 2, 4])), 5, 2)
+    assert subjects.tolist() == [[True, False, False, True, False], [True, False, False, False, False]]
+    assert objects.tolist() == [[False, True, True, False, False], [False, False, False, False, True]]
 
 
 def test_full_ranks_break_ties_at_random_and_batch_consistently():
@@ -47,7 +60,8 @@ def test_full_ranks_break_ties_at_random_and_batch_consistently():
     model = TableScorer(torch.zeros(n, n))  # every pair ties
     triples = Triples(np.zeros(400, dtype=np.int64), np.zeros(400, dtype=np.int64), np.ones(400, dtype=np.int64))
     known = KnownTriples.from_triples([triples], n, 1)
-    ranks = full_ranks(model, torch.eye(n), triples, known, np.random.default_rng(0), batch_size=7)
+    ranks, rivals = full_ranks(model, torch.eye(n), triples, known, np.random.default_rng(0), batch_size=7)
+    assert (rivals == n - 1).all()
     assert ranks.shape == (400, 2) and ranks.min() == 1 and ranks.max() == n
     assert abs(ranks.mean() - (n + 1) / 2) < 0.3
 
@@ -65,6 +79,10 @@ def test_rank_checkpoint_and_cli(inputs_dir, checkpoint, tmp_path, capsys):
     with np.load(tmp_path / "ranks.npz") as saved:
         assert saved["ranks"].shape == (result["num_triples"], 2)
         assert saved["ranks"].min() >= 1 and saved["ranks"].max() <= result["num_nodes"]
-    main(["--inputs-dir", str(inputs_dir), "--checkpoint", str(checkpoint), "--split", "valid", "--output", str(tmp_path / "out.json"), "--device", "cpu"])
-    assert json.loads((tmp_path / "out.json").read_text())["split"] == "valid"
+        assert saved["rivals"].shape == saved["ranks"].shape and saved["rivals"].max() <= result["num_nodes"] - 1
+    main(["--inputs-dir", str(inputs_dir), "--checkpoint", str(checkpoint), "--split", "valid", "--output", str(tmp_path / "out.json"), "--device", "cpu",
+          "--candidates", "relation"])
+    constrained = json.loads((tmp_path / "out.json").read_text())
+    assert constrained["split"] == "valid" and constrained["candidates"].startswith("nodes seen in the same role")
+    assert constrained["mean_rivals"] < result["mean_rivals"]
     assert "mrr" in capsys.readouterr().out
