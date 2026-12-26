@@ -41,22 +41,13 @@ def test_job_arguments_parse(name, document):
         assert len(args.fanouts) == args.layers, f"{name}: {args.layers} layers but fanouts {args.fanouts}"
         assert args.inputs_dir.is_absolute() and args.output_dir.is_absolute()
     elif module == "cleangat.evaluate":
-        parser = argparse.ArgumentParser()
-        parser.add_argument("--inputs-dir", type=Path, required=True)
-        parser.add_argument("--checkpoint", type=Path, required=True)
-        parser.add_argument("--split", default="test", choices=["valid", "test"])
-        parser.add_argument("--num-candidates", type=int)
-        parser.add_argument("--limit", type=int)
-        parser.add_argument("--output", type=Path)
-        parser.add_argument("--seed", type=int)
-        parser.add_argument("--device")
-        parser.add_argument("--candidates-exclude-nodes", type=Path)
-        parser.add_argument("--ranks-output", type=Path)
-        args = parser.parse_args(argv)
-        assert args.checkpoint.name.startswith("checkpoint_epoch_")
+        args = _evaluate_settings(argv)
+        assert (args.checkpoint is None) != (args.best_of is None), f"{name}: one of --checkpoint and --best-of"
+        run = args.best_of if args.checkpoint is None else args.checkpoint.parent
+        assert args.checkpoint is None or args.checkpoint.name.startswith("checkpoint_epoch_")
         if args.ranks_output is not None:
             # the two files of one evaluation sit together, in the run they describe
-            assert args.ranks_output.with_suffix(".json") == args.output and args.output.parent == args.checkpoint.parent, f"{name} mixes runs"
+            assert args.ranks_output.with_suffix(".json") == args.output and args.output.parent == run, f"{name} mixes runs"
     elif module == "cleangat.extract":
         parser = argparse.ArgumentParser()
         parser.add_argument("--inputs-dir", type=Path, required=True)
@@ -215,6 +206,66 @@ def test_the_twin_evaluations_rank_the_same_edges_against_the_same_candidates(tr
         own = Path(args["checkpoint"]).parent.name == trained["output_dir"].name
         assert args["candidates_exclude_nodes"] == (None if own else str(trained["exclude_nodes"])), name
         assert Path(args["checkpoint"]).name == "checkpoint_epoch_0012.pt", name
+
+
+def _evaluate_settings(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--inputs-dir", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--best-of", type=Path)
+    parser.add_argument("--split", default="test", choices=["valid", "test"])
+    parser.add_argument("--num-candidates", type=int)
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--device")
+    parser.add_argument("--candidates-exclude-nodes", type=Path)
+    parser.add_argument("--ranks-output", type=Path)
+    return parser.parse_args(argv)
+
+
+OTHER_MODELS_CODE = "/workspace/data/code/other-models/src"
+
+
+def _other_models_jobs():
+    return {name: document for name, document in job_manifests() if name == "train-job-rgcn.yml" or name.startswith("evaluate-job-other-models-")}
+
+
+def test_the_rgcn_run_differs_from_the_first_run_only_in_the_encoder():
+    manifests = dict(job_manifests())
+    a, b = vars(_train_settings(manifests["train-job.yml"])), vars(_train_settings(manifests["train-job-rgcn.yml"]))
+    assert {k for k in a if a[k] != b[k]} == {"encoder", "output_dir"}
+    assert (a["encoder"], b["encoder"]) == ("gat", "rgcn") and b["output_dir"].name == "rgcn_residual_layernorm"
+
+
+def test_the_other_models_jobs_run_their_own_copy_of_the_code_and_no_other_job_does():
+    """Three branches share the volume; a job on the shared copy would run whatever was staged there last."""
+    ours = _other_models_jobs()
+    assert len(ours) == 6
+    for name, document in job_manifests():
+        path = {e["name"]: e["value"] for e in document["spec"]["template"]["spec"]["containers"][0]["env"]}["PYTHONPATH"]
+        assert (path == OTHER_MODELS_CODE) == (name in ours), name
+    assert len({document["metadata"]["name"] for _, document in job_manifests()}) == len(list(job_manifests())), "two jobs share a name"
+
+
+def test_the_other_models_evaluations_rank_every_edge_of_both_splits_against_the_same_candidates():
+    """Default seed, candidates and no limit, as in evaluate-job-twins-baseline.yml, whose rank file stands for the residual GAT on validation."""
+    manifests = dict(job_manifests())
+    ranked = {}
+    for name in [*(n for n in _other_models_jobs() if n.startswith("evaluate")), "evaluate-job-twins-baseline.yml"]:
+        args = _evaluate_settings(command_parts(manifests[name])[1])
+        assert args.seed is None and args.limit is None and args.num_candidates is None and args.candidates_exclude_nodes is None, name
+        assert args.ranks_output is not None and args.ranks_output.name.startswith(f"{args.split}_ranks_"), name
+        run = args.best_of if args.checkpoint is None else args.checkpoint.parent
+        ranked.setdefault(run.name, set()).add(args.split)
+    assert ranked == {run: {"valid", "test"} for run in ("plain", "residual_layernorm", "rgcn_residual_layernorm")}
+
+
+def test_the_gats_are_ranked_at_the_epochs_their_validation_logs_put_first():
+    manifests = dict(job_manifests())
+    for run, epoch in (("plain", 5), ("residual", 12)):
+        for name in (n for n in _other_models_jobs() if f"-{run}-" in n):
+            assert _evaluate_settings(command_parts(manifests[name])[1]).checkpoint.name == f"checkpoint_epoch_{epoch:04d}.pt", name
 
 
 def _train_settings(document):

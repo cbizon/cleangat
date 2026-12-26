@@ -37,10 +37,10 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, RankingMetrics, ranking_metrics, supported_relations
+from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, RankingMetrics, embedding_scorer, sampled_ranking
 from cleangat.graph_data import GraphInputs, KnownTriples, MessageGraph, RelationPools, Triples, build_message_graph, load_inputs, without_nodes
 from cleangat.inference import DEFAULT_MAX_BLOCK_EDGES, full_forward
-from cleangat.model import GATLinkPredictor, ModelConfig, node_features
+from cleangat.model import ENCODERS, GATLinkPredictor, ModelConfig, node_features
 from cleangat.sampler import sample_subgraph
 
 CHECKPOINT_NAME = "checkpoint_epoch_{epoch:04d}.pt"
@@ -59,6 +59,8 @@ class TrainConfig:
     layers: int = 3
     residual: bool = True
     layernorm: bool = True
+    encoder: str = "gat"
+    num_bases: int = 8
     learning_rate: float = 1e-3
     weight_decay: float = 0.0
     checkpoint_every: int = 1
@@ -86,6 +88,8 @@ class TrainConfig:
             layers=self.layers,
             residual=self.residual,
             layernorm=self.layernorm,
+            encoder=self.encoder,
+            num_bases=self.num_bases,
         )
 
 
@@ -235,18 +239,11 @@ def evaluate_split(
     device: torch.device,
     limit: int | None = None,
 ) -> RankingMetrics:
-    """Full-neighborhood embeddings, then sampled filtered ranking.
-
-    The relation-averaged MRR is over the relations expected to have enough
-    triples in a sample of ``limit``, fixed before the sample is drawn so
-    every epoch averages over the same relations.
-    """
+    """Full-neighborhood embeddings, then sampled filtered ranking (``evaluate.sampled_ranking``)."""
     text, categories = tensors
     embeddings = full_forward(model, text, categories, graph, device, max_block_edges=config.max_block_edges)
-    relations = supported_relations(np.bincount(triples.rel, minlength=graph.num_relations), limit)
-    if limit is not None and limit < len(triples):
-        triples = triples.take(rng.choice(len(triples), size=limit, replace=False))
-    return ranking_metrics(model, embeddings, triples, pools, known, rng, num_candidates=config.eval_candidates, relations=relations)
+    score = embedding_scorer(model, embeddings)
+    return sampled_ranking(score, triples, pools, known, rng, graph.num_relations, limit, config.eval_candidates, device)[1]
 
 
 def save_checkpoint(path: Path, model: GATLinkPredictor, optimizer: torch.optim.Optimizer, epoch: int, config: TrainConfig, rng: np.random.Generator) -> None:
@@ -270,14 +267,17 @@ def latest_checkpoint(output_dir: Path) -> Path | None:
 
 
 IGNORED_ON_RESUME = {"epochs", "checkpoint_every", "eval_every", "device", "output_dir", "max_block_edges"}
+# Options added after the first runs, with what a run from before them did.
+BEFORE_THE_OPTION = {"exclude_nodes": None, "encoder": "gat", "num_bases": 8}
 
 
 def check_resumable(saved: dict, current: TrainConfig) -> None:
     """Stop if the saved run differs from this one in anything that changes the model or data."""
+    before = BEFORE_THE_OPTION | saved["train_config"]
     differences = {
-        key: (value, saved["train_config"].get(key))
+        key: (value, before.get(key))
         for key, value in current.to_dict().items()
-        if key not in IGNORED_ON_RESUME and saved["train_config"].get(key) != value
+        if key not in IGNORED_ON_RESUME and before.get(key) != value
     }
     if differences:
         raise ValueError(f"Checkpoint config does not match this run (current, saved): {differences}")
@@ -342,12 +342,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--epochs", type=int, default=defaults.epochs)
     parser.add_argument("--batch-size", type=int, default=defaults.batch_size)
     parser.add_argument("--num-negatives", type=int, default=defaults.num_negatives)
-    parser.add_argument("--fanouts", type=int, nargs="+", default=defaults.fanouts)
+    parser.add_argument("--fanouts", type=int, nargs="*", default=defaults.fanouts, help="one per layer; none with --layers=0")
     parser.add_argument("--hidden", type=int, default=defaults.hidden)
     parser.add_argument("--heads", type=int, default=defaults.heads)
     parser.add_argument("--layers", type=int, default=defaults.layers)
     parser.add_argument("--no-residual", dest="residual", action="store_false")
     parser.add_argument("--no-layernorm", dest="layernorm", action="store_false")
+    parser.add_argument("--encoder", choices=ENCODERS, default=defaults.encoder)
+    parser.add_argument("--num-bases", type=int, default=defaults.num_bases, help="shared matrices per layer of the rgcn encoder")
     parser.add_argument("--learning-rate", type=float, default=defaults.learning_rate)
     parser.add_argument("--weight-decay", type=float, default=defaults.weight_decay)
     parser.add_argument("--checkpoint-every", type=int, default=defaults.checkpoint_every)

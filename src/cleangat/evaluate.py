@@ -1,4 +1,11 @@
-"""Filtered ranking metrics from precomputed node embeddings.
+"""Filtered ranking metrics for any model that scores a triple.
+
+What is ranked is a ``Scorer``: a function from (subject nodes, relations,
+object nodes), as index tensors, to one logit each. A GNN scores from
+precomputed node embeddings (``embedding_scorer``); a knowledge-graph
+embedding model scores from the indices directly. Everything else here is the
+same for every model, so with the same seed two models are ranked on the same
+edges against the same candidates.
 
 For each held-out triple ``(s, r, o)`` the true object is ranked against
 ``num_candidates - 1`` other objects drawn from the training objects of ``r``
@@ -30,6 +37,7 @@ relations that have enough triples for their own MRR to mean something
 per-relation number rests on.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,6 +46,14 @@ import torch
 
 from cleangat.graph_data import KnownTriples, RelationPools, Triples
 from cleangat.model import GATLinkPredictor
+
+Scorer = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
+
+
+def embedding_scorer(model: GATLinkPredictor, embeddings: torch.Tensor) -> Scorer:
+    """Score triples with ``model``'s decoder over one embedding per node."""
+    model.eval()
+    return lambda src, rel, dst: model.score(embeddings[src], embeddings[dst], rel)
 
 DEFAULT_NUM_CANDIDATES = 1000
 # A relation's MRR from fewer triples than this (two ranks each) is mostly noise.
@@ -116,8 +132,7 @@ def _ranks_from_scores(scores: torch.Tensor, rng: np.random.Generator) -> np.nda
 
 @torch.no_grad()
 def ranking_metrics(
-    model: GATLinkPredictor,
-    embeddings: torch.Tensor,
+    score: Scorer,
     triples: Triples,
     pools: RelationPools,
     known: KnownTriples,
@@ -125,14 +140,15 @@ def ranking_metrics(
     num_candidates: int = DEFAULT_NUM_CANDIDATES,
     batch_size: int = 256,
     relations: np.ndarray | None = None,
+    device: torch.device | str = "cpu",
 ) -> RankingMetrics:
     """Filtered MRR, Hits@1/10 and AUROC over both subject and object ranking.
 
     ``relations`` are the ones ``relation_mean_mrr`` averages over; by default
-    every relation among ``triples``.
+    every relation among ``triples``. ``device`` is where ``score`` wants its
+    index tensors. The random draws do not depend on the scores, so the
+    candidates are the same for every scorer given the same ``rng`` state.
     """
-    model.eval()
-    device = embeddings.device
     all_ranks, all_rels, all_rivals = [], [], []
     for start in range(0, len(triples), batch_size):
         stop = min(start + batch_size, len(triples))
@@ -149,9 +165,11 @@ def ranking_metrics(
             cand_src, cand_dst = (fixed, nodes) if corrupt_object else (nodes, fixed)
             rel_full = rel[:, None].repeat(num_candidates, axis=1)
 
-            h_src = embeddings[torch.as_tensor(cand_src.ravel(), device=device)]
-            h_dst = embeddings[torch.as_tensor(cand_dst.ravel(), device=device)]
-            scores = model.score(h_src, h_dst, torch.as_tensor(rel_full.ravel(), device=device)).view(width, num_candidates)
+            scores = score(
+                torch.as_tensor(cand_src.ravel(), device=device),
+                torch.as_tensor(rel_full.ravel(), device=device),
+                torch.as_tensor(cand_dst.ravel(), device=device),
+            ).view(width, num_candidates)
 
             # Filter: a candidate that is itself a known true triple must not outrank the target.
             is_true = known.contains(cand_src.ravel(), rel_full.ravel(), cand_dst.ravel()).reshape(width, num_candidates)
@@ -197,6 +215,45 @@ def ranking_metrics(
     )
 
 
+def sampled_ranking(
+    score: Scorer,
+    triples: Triples,
+    pools: RelationPools,
+    known: KnownTriples,
+    rng: np.random.Generator,
+    num_relations: int,
+    limit: int | None = None,
+    num_candidates: int = DEFAULT_NUM_CANDIDATES,
+    device: torch.device | str = "cpu",
+) -> tuple[Triples, RankingMetrics]:
+    """Rank ``triples``, or a uniform sample of ``limit`` of them; returns the triples ranked and their metrics.
+
+    The relation-averaged MRR is over the relations expected to have enough
+    triples in a sample of ``limit``, fixed before the sample is drawn so
+    every epoch and every model averages over the same relations.
+    """
+    relations = supported_relations(np.bincount(triples.rel, minlength=num_relations), limit)
+    if limit is not None and limit < len(triples):
+        triples = triples.take(rng.choice(len(triples), size=limit, replace=False))
+    return triples, ranking_metrics(score, triples, pools, known, rng, num_candidates=num_candidates, relations=relations, device=device)
+
+
+def best_checkpoint(run_dir: Path) -> Path:
+    """The checkpoint of the epoch with the highest validation MRR in a run's log, the earliest of equals."""
+    import json
+
+    from cleangat.train import CHECKPOINT_NAME
+
+    rows = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines()]
+    validated = [row for row in rows if "valid" in row]
+    if not validated:
+        raise ValueError(f"{run_dir} logged no validation, so it has no best epoch")
+    path = run_dir / CHECKPOINT_NAME.format(epoch=max(validated, key=lambda row: row["valid"]["mrr"])["epoch"])
+    if not path.exists():
+        raise FileNotFoundError(f"{path}: the best epoch by validation has no checkpoint")
+    return path
+
+
 def evaluate_checkpoint(
     inputs_dir: "Path",
     checkpoint_path: "Path",
@@ -208,14 +265,16 @@ def evaluate_checkpoint(
     candidates_exclude_nodes: "Path | None" = None,
     ranks_output: "Path | None" = None,
 ) -> dict:
-    """Full-neighborhood embeddings from a checkpoint, then ranking metrics on one split.
+    """Ranking metrics on one split for a checkpoint of any kind this package trains.
 
-    The model reads the graph it was trained on: if its run left nodes out,
-    they are left out here too. ``candidates_exclude_nodes`` leaves further
-    nodes out of what is ranked and of the candidates, without touching the
-    message graph. That is how a model trained on everything and one trained
-    without some nodes are ranked on the same edges against the same
-    candidates. ``ranks_output`` saves each triple with its two ranks.
+    A GNN checkpoint gets full-neighborhood embeddings first, and reads the
+    graph it was trained on: if its run left nodes out, they are left out
+    here too. A knowledge-graph embedding checkpoint (``cleangat.kge``)
+    scores from node indices and reads no graph. ``candidates_exclude_nodes``
+    leaves further nodes out of what is ranked and of the candidates, without
+    touching the message graph. That is how a model trained on everything and
+    one trained without some nodes are ranked on the same edges against the
+    same candidates. ``ranks_output`` saves each triple with its two ranks.
     """
     from cleangat.extract import excluded_nodes, load_model
     from cleangat.graph_data import build_message_graph, load_inputs, without_nodes
@@ -223,20 +282,22 @@ def evaluate_checkpoint(
 
     inputs = load_inputs(inputs_dir)
     known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
-    model, saved = load_model(checkpoint_path, device)
+    saved = torch.load(checkpoint_path, map_location=device, weights_only=False)
     seen = without_nodes(inputs, excluded_nodes(saved))
-    graph = build_message_graph(seen.triples["train"], inputs.num_nodes, inputs.num_relations)
+    if saved.get("kind") == "kge":
+        from cleangat.kge import load_kge
+
+        score = load_kge(saved, device)
+    else:
+        model, saved = load_model(checkpoint_path, device)
+        graph = build_message_graph(seen.triples["train"], inputs.num_nodes, inputs.num_relations)
+        text = torch.from_numpy(inputs.text).to(device)
+        categories = torch.from_numpy(inputs.categories).to(device)
+        score = embedding_scorer(model, full_forward(model, text, categories, graph, device))
     ranked = without_nodes(seen, candidates_exclude_nodes)
     pools = RelationPools.from_train(ranked.triples["train"], inputs.num_relations)
-    text = torch.from_numpy(inputs.text).to(device)
-    categories = torch.from_numpy(inputs.categories).to(device)
-    embeddings = full_forward(model, text, categories, graph, device)
     rng = np.random.default_rng(seed)
-    triples = ranked.triples[split]
-    relations = supported_relations(np.bincount(triples.rel, minlength=inputs.num_relations), limit)
-    if limit is not None and limit < len(triples):
-        triples = triples.take(rng.choice(len(triples), size=limit, replace=False))
-    metrics = ranking_metrics(model, embeddings, triples, pools, known, rng, num_candidates=num_candidates, relations=relations)
+    triples, metrics = sampled_ranking(score, ranked.triples[split], pools, known, rng, inputs.num_relations, limit, num_candidates, device)
     if ranks_output is not None:
         np.savez(ranks_output, src=triples.src, rel=triples.rel, dst=triples.dst, ranks=metrics.ranks, rivals=metrics.rivals)
     return {"checkpoint": str(checkpoint_path), "epoch": saved.get("epoch"), "split": split, **metrics.to_dict()}
@@ -251,7 +312,9 @@ def main(argv: list[str] | None = None) -> None:
 
     parser = argparse.ArgumentParser(description="Rank a checkpoint on a held-out split")
     parser.add_argument("--inputs-dir", type=Path, required=True)
-    parser.add_argument("--checkpoint", type=Path, required=True)
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--checkpoint", type=Path)
+    which.add_argument("--best-of", type=Path, help="a run directory: rank the checkpoint of its best epoch by logged validation MRR")
     parser.add_argument("--split", default="test", choices=["valid", "test"])
     parser.add_argument("--num-candidates", type=int, default=DEFAULT_NUM_CANDIDATES)
     parser.add_argument("--limit", type=int, default=None, help="evaluate a random sample of this many triples")
@@ -262,8 +325,9 @@ def main(argv: list[str] | None = None) -> None:
                         help="a .npy of node indices to leave out of the ranked edges and the candidates")
     parser.add_argument("--ranks-output", type=Path, default=None, help="save every triple with its two ranks (.npz)")
     args = parser.parse_args(argv)
+    checkpoint = args.checkpoint if args.best_of is None else best_checkpoint(args.best_of)
     result = evaluate_checkpoint(
-        args.inputs_dir, args.checkpoint, args.split, pick_device(args.device), args.num_candidates, args.seed, args.limit,
+        args.inputs_dir, checkpoint, args.split, pick_device(args.device), args.num_candidates, args.seed, args.limit,
         candidates_exclude_nodes=args.candidates_exclude_nodes, ranks_output=args.ranks_output,
     )
     if args.output:

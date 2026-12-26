@@ -137,3 +137,77 @@ def test_node_features_concatenate_text_and_categories():
 def test_node_features_honour_the_requested_dtype():
     features = node_features(torch.zeros(1, 2, dtype=torch.float16), torch.ones(1, 1, dtype=torch.uint8), dtype=torch.float64)
     assert features.dtype == torch.float64
+
+
+# --------------------------------------------------------------------------- the relational GCN encoder
+
+
+def _rgcn(dim=4, types=3, bases=2):
+    from cleangat.model import TypedRGCNConv
+
+    torch.manual_seed(0)
+    return TypedRGCNConv(dim, types, bases)
+
+
+def test_rgcn_applies_each_type_its_own_mix_of_the_bases():
+    conv = _rgcn()
+    x = torch.randn(3, 4)
+    # node 0 hears from node 1 by type 0 and from node 2 by type 1
+    out = conv(x, x, torch.tensor([1, 2]), torch.tensor([0, 0]), torch.tensor([0, 1]))
+    weight = torch.einsum("tb,bij->tij", conv.coefficients, conv.bases)
+    assert torch.allclose(out[0], x[1] @ weight[0] + x[2] @ weight[1] + conv.bias, atol=1e-6)
+    assert torch.allclose(out[1:], conv.bias.expand(2, 4)), "a node with no incoming edge gets the bias alone"
+
+
+def test_rgcn_averages_within_a_type_and_sums_across_types():
+    conv = _rgcn()
+    x = torch.randn(5, 4)
+    src, dst, edge_type = torch.tensor([1, 2, 3, 4]), torch.tensor([0, 0, 0, 0]), torch.tensor([0, 0, 0, 2])
+    weight = torch.einsum("tb,bij->tij", conv.coefficients, conv.bases)
+    expected = x[1:4].mean(0) @ weight[0] + x[4] @ weight[2] + conv.bias
+    assert torch.allclose(conv(x, x, src, dst, edge_type)[0], expected, atol=1e-6)
+
+
+def test_rgcn_gives_a_block_of_destinations_what_the_whole_graph_gives():
+    """Full-graph inference hands the layer one block of destinations at a time, with local destination ids."""
+    conv = _rgcn()
+    x = torch.randn(6, 4)
+    src, dst, edge_type = torch.tensor([0, 1, 2, 3, 4, 5, 0]), torch.tensor([2, 2, 3, 3, 3, 4, 5]), torch.tensor([0, 1, 1, 1, 2, 0, 2])
+    whole = conv(x, x, src, dst, edge_type)
+    in_block = (dst >= 2) & (dst < 4)
+    block = conv(x, x[2:4], src[in_block], dst[in_block] - 2, edge_type[in_block], src_projected=conv.project_src(x))
+    assert torch.allclose(block, whole[2:4], atol=1e-6)
+
+
+def test_the_encoder_flag_changes_the_layers_and_nothing_else():
+    from cleangat.model import TypedRGCNConv
+
+    gat = GATLinkPredictor(ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2, layers=2))
+    rgcn = GATLinkPredictor(ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2, layers=2, encoder="rgcn", num_bases=3))
+    assert all(isinstance(conv, TypedRGCNConv) for conv in rgcn.convs) and len(rgcn.convs) == 2
+    assert rgcn.convs[0].coefficients.shape == (7, 3), "one row per message type: both directions and the self-loop"
+    shapes = lambda model: {name: tuple(p.shape) for name, p in model.named_parameters() if not name.startswith("convs.")}
+    assert shapes(gat) == shapes(rgcn)
+    x = torch.randn(5, 6)
+    src, dst, edge_type = torch.tensor([0, 1, 2, 0, 1, 2, 3, 4]), torch.tensor([1, 2, 0, 0, 1, 2, 3, 4]), torch.tensor([0, 4, 2, 6, 6, 6, 6, 6])
+    h = rgcn.encode(x, src, dst, edge_type)
+    assert h.shape == (5, 8) and torch.isfinite(h).all()
+    assert rgcn.score(h[:2], h[2:4], torch.tensor([0, 1])).shape == (2,)
+
+
+def test_an_unknown_encoder_is_an_error():
+    with pytest.raises(ValueError, match="Unknown encoder"):
+        ModelConfig(in_dim=6, num_relations=3, encoder="sage")
+
+
+def test_rgcn_needs_no_heads_to_divide_the_width():
+    ModelConfig(in_dim=6, num_relations=3, hidden=10, heads=4, encoder="rgcn")
+    with pytest.raises(ValueError, match="divisible"):
+        ModelConfig(in_dim=6, num_relations=3, hidden=10, heads=4)
+
+
+def test_a_model_with_no_layers_is_the_scorer_over_projected_inputs():
+    model = GATLinkPredictor(ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2, layers=0))
+    x = torch.randn(4, 6)
+    loops = torch.arange(4)
+    assert torch.equal(model.encode(x, loops, loops, torch.full((4,), 6)), model.input_proj(x))

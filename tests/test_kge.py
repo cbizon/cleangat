@@ -1,0 +1,76 @@
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from cleangat.evaluate import evaluate_checkpoint, ranking_metrics
+from cleangat.graph_data import KnownTriples, RelationPools, load_inputs
+from cleangat.kge import KGEConfig, build_kge, load_kge, main, train_kge
+
+
+def _config(inputs_dir, output_dir, **overrides):
+    settings = dict(inputs_dir=inputs_dir, output_dir=output_dir, dim=8, epochs=2, batch_size=64, eval_triples=20, eval_candidates=10, device="cpu")
+    return KGEConfig(**(settings | overrides))
+
+
+@pytest.mark.parametrize("model", ["rotate", "distmult"])
+def test_training_logs_every_epoch_and_keeps_only_the_best_checkpoint(inputs_dir, tmp_path, model):
+    output = tmp_path / "run"
+    train_kge(_config(inputs_dir, output, model=model, epochs=3))
+    rows = [json.loads(line) for line in (output / "metrics.jsonl").read_text().splitlines()]
+    assert [row["epoch"] for row in rows] == [1, 2, 3]
+    assert all(0 < row["valid"]["mrr"] <= 1 and row["scored_examples"] > 0 for row in rows)
+    best = max(rows, key=lambda row: row["valid"]["mrr"])["epoch"]
+    assert [p.name for p in output.glob("checkpoint_epoch_*.pt")] == [f"checkpoint_epoch_{best:04d}.pt"]
+    saved = torch.load(output / f"checkpoint_epoch_{best:04d}.pt", weights_only=False)
+    assert saved["kind"] == "kge" and saved["epoch"] == best and saved["model_config"]["model"] == model
+    assert json.loads((output / "config.json").read_text())["num_negatives"] == 4
+
+
+def test_training_lowers_the_loss(inputs_dir, tmp_path):
+    train_kge(_config(inputs_dir, tmp_path / "run", epochs=30, learning_rate=0.05))
+    rows = [json.loads(line) for line in (tmp_path / "run" / "metrics.jsonl").read_text().splitlines()]
+    assert rows[-1]["loss"] < 0.8 * rows[0]["loss"]
+
+
+def test_a_trained_model_ranks_its_training_edges_above_chance(inputs_dir, tmp_path):
+    """Free vectors can memorise what they were trained on; if they cannot, the loop is not training the scorer that is ranked."""
+    output = tmp_path / "run"
+    train_kge(_config(inputs_dir, output, epochs=60, learning_rate=0.05))
+    inputs = load_inputs(inputs_dir)
+    saved = torch.load(next(output.glob("checkpoint_epoch_*.pt")), weights_only=False)
+    train = inputs.triples["train"]
+    pools = RelationPools.from_train(train, inputs.num_relations)
+    # only the ranked edges are known, so every other candidate is a rival
+    known = KnownTriples.from_triples([train], inputs.num_nodes, inputs.num_relations)
+    trained = ranking_metrics(load_kge(saved, torch.device("cpu")), train, pools, known, np.random.default_rng(0), num_candidates=20)
+    torch.manual_seed(0)
+    untrained = ranking_metrics(build_kge(**saved["model_config"]), train, pools, known, np.random.default_rng(0), num_candidates=20)
+    assert trained.mrr > untrained.mrr + 0.1
+
+
+def test_a_run_does_not_write_into_a_directory_that_holds_another(inputs_dir, tmp_path):
+    train_kge(_config(inputs_dir, tmp_path / "run", epochs=1))
+    with pytest.raises(FileExistsError, match="does not resume"):
+        train_kge(_config(inputs_dir, tmp_path / "run", epochs=1))
+
+
+def test_an_unknown_model_is_an_error():
+    with pytest.raises(ValueError, match="Unknown model"):
+        build_kge("transe", 10, 2, 4, 1.0)
+
+
+def test_the_evaluation_ranks_a_kge_checkpoint_on_the_same_edges_and_candidates_as_a_gat(inputs_dir, checkpoint, tmp_path):
+    """The candidates come from the seed, not from the scores, so two models' rank files line up edge for edge."""
+    main(["--inputs-dir", str(inputs_dir), "--output-dir", str(tmp_path / "kge"), "--model", "distmult", "--dim", "8", "--epochs", "1",
+          "--batch-size", "64", "--eval-triples", "20", "--eval-candidates", "10", "--device", "cpu"])
+    kge_checkpoint = next((tmp_path / "kge").glob("checkpoint_epoch_*.pt"))
+    files = {}
+    for name, path in (("kge", kge_checkpoint), ("gat", checkpoint)):
+        result = evaluate_checkpoint(inputs_dir, path, "test", torch.device("cpu"), num_candidates=10, seed=0, limit=None, ranks_output=tmp_path / f"{name}.npz")
+        assert 0 < result["mrr"] <= 1
+        files[name] = np.load(tmp_path / f"{name}.npz")
+    for key in ("src", "rel", "dst", "rivals"):
+        assert np.array_equal(files["kge"][key], files["gat"][key]), key
+    assert not np.array_equal(files["kge"]["ranks"], files["gat"]["ranks"])

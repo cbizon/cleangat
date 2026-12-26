@@ -21,6 +21,18 @@ channel's negative pole means something to the model.
 
 Scorer: an MLP over ``[h_s ; h_o ; relation embedding]``; asymmetric, and it
 scores the forward edge types only.
+
+``encoder="rgcn"`` swaps the layer for a relational GCN (TypedRGCNConv) and
+changes nothing else: same inputs, same residual and LayerNorm flags, same
+scorer. It is there to ask whether a result is the GAT's or any such
+encoder's. Against the GAT layer it has no attention, so every neighbour of
+one type counts equally, and a type transforms a message with its own matrix
+instead of shifting it by a vector.
+
+``layers=0`` leaves no encoder at all: the scorer over a linear projection
+of each node's own inputs. With the usual inputs that is a model of text and
+category alone; with node2vec vectors as the inputs (``cleangat.node2vec``)
+it is node2vec with this scorer.
 """
 
 from dataclasses import asdict, dataclass
@@ -29,6 +41,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch_geometric.utils import softmax
+
+
+ENCODERS = ("gat", "rgcn")
 
 
 @dataclass(frozen=True)
@@ -42,9 +57,13 @@ class ModelConfig:
     layernorm: bool = True
     rel_dim: int = 32
     scorer_hidden: int = 256
+    encoder: str = "gat"  # or "rgcn"
+    num_bases: int = 8  # rgcn only
 
     def __post_init__(self):
-        if self.hidden % self.heads:
+        if self.encoder not in ENCODERS:
+            raise ValueError(f"Unknown encoder {self.encoder!r}; expected one of {ENCODERS}")
+        if self.encoder == "gat" and self.hidden % self.heads:
             raise ValueError(f"hidden ({self.hidden}) must be divisible by heads ({self.heads})")
 
     @property
@@ -107,14 +126,74 @@ class TypedGATv2Conv(nn.Module):
         return (out, alpha) if return_attention else out
 
 
+class TypedRGCNConv(nn.Module):
+    """Relational GCN layer (Schlichtkrull et al. 2018) with basis decomposition.
+
+    For a message edge j -> i of type t: the message is ``W_t x_j`` with
+    ``W_t = sum_b coefficients[t, b] * bases[b]``, and i's output is the sum
+    over types of the mean message of each type, plus a bias. The self-loop
+    is one more type, so it plays the part of the paper's ``W_0``.
+
+    A full matrix per type would be 415 x 256 x 256 weights a layer; the
+    bases share them. Messages are averaged per (destination, type) before
+    any matrix is applied, so the cost of a basis grows with the number of
+    such pairs and of destinations, not with the number of edges.
+
+    Takes the same arguments as TypedGATv2Conv so the encoder and full-graph
+    inference can use either.
+    """
+
+    def __init__(self, dim: int, num_edge_types: int, num_bases: int):
+        super().__init__()
+        self.num_edge_types = num_edge_types
+        self.bases = nn.Parameter(torch.empty(num_bases, dim, dim))
+        self.coefficients = nn.Parameter(torch.empty(num_edge_types, num_bases))
+        self.bias = nn.Parameter(torch.zeros(dim))
+        for basis in self.bases:
+            nn.init.xavier_uniform_(basis)
+        nn.init.xavier_uniform_(self.coefficients)
+
+    def project_src(self, x_src: torch.Tensor) -> torch.Tensor:
+        """Nothing to precompute per source: the matrices are applied after aggregation."""
+        return x_src
+
+    def forward(
+        self,
+        x_src: torch.Tensor,
+        x_dst: torch.Tensor,
+        src: torch.Tensor,
+        dst: torch.Tensor,
+        edge_type: torch.Tensor,
+        src_projected: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Aggregate messages into the ``len(x_dst)`` destination nodes; ``x_dst`` gives only their number."""
+        num_dst, dim = x_dst.shape[0], x_src.shape[1]
+        pairs, pair_of_edge, size = torch.unique(dst * self.num_edge_types + edge_type, return_inverse=True, return_counts=True)
+        mean = torch.zeros(len(pairs), dim, dtype=x_src.dtype, device=x_src.device)
+        mean.index_add_(0, pair_of_edge, x_src[src])
+        mean = mean / size.unsqueeze(-1)
+        pair_dst = torch.div(pairs, self.num_edge_types, rounding_mode="floor")
+        weights = self.coefficients[pairs % self.num_edge_types]
+        out = self.bias.expand(num_dst, dim)
+        for b, basis in enumerate(self.bases):
+            mixed = torch.zeros(num_dst, dim, dtype=x_src.dtype, device=x_src.device)
+            mixed.index_add_(0, pair_dst, mean * weights[:, b : b + 1])
+            out = out + mixed @ basis
+        return out
+
+
 class GATLinkPredictor(nn.Module):
+    """Encoder and scorer. The name is from when the GAT was the only encoder; see ``ModelConfig.encoder``."""
+
     def __init__(self, config: ModelConfig):
         super().__init__()
         self.config = config
         self.input_proj = nn.Linear(config.in_dim, config.hidden)
-        self.convs = nn.ModuleList(
-            TypedGATv2Conv(config.hidden, config.heads, config.num_message_types) for _ in range(config.layers)
-        )
+        if config.encoder == "gat":
+            layers = (TypedGATv2Conv(config.hidden, config.heads, config.num_message_types) for _ in range(config.layers))
+        else:
+            layers = (TypedRGCNConv(config.hidden, config.num_message_types, config.num_bases) for _ in range(config.layers))
+        self.convs = nn.ModuleList(layers)
         self.norms = nn.ModuleList(nn.LayerNorm(config.hidden) for _ in range(config.layers)) if config.layernorm else None
         self.rel_emb = nn.Embedding(config.num_relations, config.rel_dim)
         self.scorer = nn.Sequential(
