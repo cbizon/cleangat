@@ -666,9 +666,9 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
 
 The look-alike analysis was repeated on two graphs built by other people, each
 converted to this project's input format with random node vectors and trained
-with the same GAT: Hetionet (biomedical) and FB15k-237 (Freebase). PrimeKG was
-planned and is not done: its only source, Harvard Dataverse, refused every
-download for the whole day.
+with the same GAT: Hetionet (biomedical) and FB15k-237 (Freebase). PrimeKG and
+its successor OptimusKG were planned and are not done: both are published only
+on Harvard Dataverse, which refused every download for the whole day.
 
 - **Every graph shows the mechanism.** A held-out edge is predicted better the
   closer its best look-alike in training, and a relation's MRR follows its

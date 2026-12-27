@@ -28,6 +28,7 @@ Other things that showed up:
 
 Limits:
 
+- **OptimusKG is not done:** it could not be downloaded either. OptimusKG is PrimeKG's successor and was taken in its place; its client (`pip install optimuskg`) fetches from the same Harvard Dataverse server, which answered it with the same 403. Its loader and tests are in place, and a job on Hatteras fetches it when Dataverse answers again.
 - **PrimeKG is not done:** it could not be downloaded. Its only published source is one file on Harvard Dataverse, which the PrimeKG README, Therapeutics Data Commons and PyKEEN all point to. On 26 December 2026 every Dataverse address tried (the file by number, the file by DOI, the dataset's file list) redirected to a status page that answers 403, from the cluster and from the laptop, over about ten hours. No unofficial copy was used. The loader and its tests are in place.
 - One training run and one seed per graph and model. ROBOKOP's seeds differ by about 0.01 in MRR.
 - The other graphs have random vectors where ROBOKOP's main model had text embeddings. The ROBOKOP model trained on random vectors is the second ROBOKOP row of the table.
@@ -63,6 +64,7 @@ One row per graph. Every MRR is this project's residual + LayerNorm GAT on the g
 |---|---|---|---|---|---|---|---|---|
 | ROBOKOP | ROBOKOP baseline 1.0.5, filtered as in [results.md](../results.md) | see ROBOKOP | 316,952 | 7,392,256 | 207 | biolink categories | by node pair, 5% / 5% | SapBERT text embeddings and category flags |
 | Hetionet | v1.0; Himmelstein et al., eLife 2017, doi:10.7554/eLife.26726 | CC0 1.0 for the integrated graph; some of its 29 source databases carry their own terms (see the repository's licence table) | 47,031 | 2,250,197 | 24 | 11 | by node pair, 5% / 5% | fixed random vectors and type flags |
+| OptimusKG | Harvard Dataverse doi:10.7910/DVN/IYNGEV, gold layer, full graph (nodes.parquet and edges.parquet), fetched with the optimuskg client 1.0.1 | no single licence: each of its 65 primary sources keeps its own terms, some academic or non-commercial (client is MIT) | | | | | | not finished: it could not be downloaded either |
 | PrimeKG | Harvard Dataverse doi:10.7910/DVN/IXA7BM, version 2.1, file kg.csv | CC0 1.0 (Harvard Dataverse record) | | | | | | not finished: it could not be downloaded |
 | FB15k-237 | FB15K-237.2 (Microsoft Research release); Toutanova and Chen, CVSC 2015 | Microsoft Research Data License Agreement for the release; the underlying Freebase data is CC BY 2.5 | 14,541 | 310,116 | 237 | none | as published | fixed random vectors |
 

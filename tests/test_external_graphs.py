@@ -14,6 +14,7 @@ from cleangat.external_graphs import (
     random_vectors,
     read_fb15k237,
     read_hetionet,
+    read_optimuskg,
     read_primekg,
     unique_edges,
     write_inputs,
@@ -95,6 +96,59 @@ def test_read_primekg_folds_the_two_directions(primekg_dir):
     edges = {(graph.node_names[s], graph.relation_names[r], graph.node_names[o]) for s, r, o in zip(src, rel, dst)}
     # one edge per pair of rows; "disease" sorts before "drug" and before "gene/protein", so those relations point from the disease
     assert edges == {("PHYHIP", "protein_protein", "KIF15"), ("pain", "indication", "aspirin, plain"), ("pain", "disease_protein", "KIF15")}
+
+
+@pytest.fixture
+def optimuskg_dir(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    directory = tmp_path / "optimuskg"
+    directory.mkdir()
+    pq.write_table(pa.table({
+        "id": ["NCBI:1", "NCBI:2", "MONDO:5", "CHEMBL:9"],
+        "label": ["gene", "gene", "disease", "drug"],
+        "properties": [json.dumps({"name": "A1BG", "x": 1}), json.dumps({"name": "A2M"}), json.dumps({"name": "pain"}), None],
+    }), directory / "nodes.parquet")
+    pq.write_table(pa.table({
+        # an undirected pair listed both ways, an undirected edge listed once against the type order, and two directed edges
+        "from": ["NCBI:1", "NCBI:2", "NCBI:2", "CHEMBL:9", "NCBI:1"],
+        "to": ["NCBI:2", "NCBI:1", "MONDO:5", "MONDO:5", "MONDO:5"],
+        "label": ["gene_gene", "gene_gene", "disease_gene", "drug_disease", "gene_disease"],
+        "relation": ["interacts_with", "interacts_with", "associated_with", "treats", "causes"],
+        "undirected": [True, True, True, False, False],
+        "properties": ["{}"] * 5,
+    }), directory / "edges.parquet")
+    return directory
+
+
+def test_read_optimuskg_folds_undirected_edges_and_keeps_directed_ones(optimuskg_dir):
+    graph = read_optimuskg(optimuskg_dir)
+    assert graph.node_ids == ["NCBI:1", "NCBI:2", "MONDO:5", "CHEMBL:9"] and graph.node_names == ["A1BG", "A2M", "pain", ""]
+    assert graph.node_types == ["gene", "gene", "disease", "drug"]
+    assert graph.notes["edge_rows"] == 5 and graph.notes["undirected_rows"] == 3 and graph.notes["edge_labels"] == 4
+    src, rel, dst, _ = unique_edges(graph)
+    edges = {(graph.node_ids[s], graph.relation_names[r], graph.node_ids[o]) for s, r, o in zip(src, rel, dst)}
+    assert edges == {
+        ("NCBI:1", "interacts_with", "NCBI:2"),  # one edge for the pair listed both ways
+        ("MONDO:5", "associated_with", "NCBI:2"),  # undirected: turned to point from the disease, which sorts first
+        ("CHEMBL:9", "treats", "MONDO:5"),  # directed: left as it is, although the disease sorts first
+        ("NCBI:1", "causes", "MONDO:5"),
+    }
+
+
+def test_read_optimuskg_rejects_unknown_endpoints_and_duplicate_nodes(optimuskg_dir):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    edges = pq.read_table(optimuskg_dir / "edges.parquet").to_pydict()
+    edges["to"][0] = "NCBI:404"
+    pq.write_table(pa.table(edges), optimuskg_dir / "edges.parquet")
+    with pytest.raises(ValueError, match="not in the node table"):
+        read_optimuskg(optimuskg_dir)
+    pq.write_table(pa.table({"id": ["a", "a"], "label": ["gene", "gene"], "properties": [None, None]}), optimuskg_dir / "nodes.parquet")
+    with pytest.raises(ValueError, match="Duplicate"):
+        read_optimuskg(optimuskg_dir)
 
 
 def test_read_fb15k237(fb_dir):

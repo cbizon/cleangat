@@ -76,7 +76,7 @@ def test_findings_quote_the_results(results_dir):
     text = "\n".join(findings(data, rows))
     assert text.startswith("## The answer")
     assert f"FB15k-237 {rows[1]['correlation_with_twin_share']:.2f}" in text and "ROBOKOP not run" in text
-    assert "PrimeKG is not done" in text and "has no per-edge ranks yet" in text
+    assert "PrimeKG is not done" in text and "OptimusKG is not done" in text and "has no per-edge ranks yet" in text
 
 
 def test_best_epoch_and_number():

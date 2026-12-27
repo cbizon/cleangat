@@ -1,8 +1,8 @@
 """Graphs built by other people, converted to this project's GAT input format.
 
-Three graphs, to ask whether what the ROBOKOP models show is a property of
-ROBOKOP: Hetionet and PrimeKG (biomedical) and FB15k-237 (Freebase, not
-biomedical). ``SOURCES`` records where each comes from, its version and its
+Graphs to ask whether what the ROBOKOP models show is a property of ROBOKOP:
+Hetionet, PrimeKG and its successor OptimusKG (biomedical) and FB15k-237
+(Freebase, not biomedical). ``SOURCES`` records where each comes from, its version and its
 licence. Each reader takes a directory holding the files as downloaded and
 returns a ``RawGraph``; ``write_inputs`` turns that into the directory
 ``graph_data.load_inputs`` reads.
@@ -20,7 +20,10 @@ Choices that apply to all three:
   - **Splits.** Hetionet and PrimeKG are split as ROBOKOP was: by unordered
     node pair, 5% validation and 5% test (``gat_inputs.split_by_pair``).
     FB15k-237 keeps its published train/valid/test files.
-  - **One edge per (subject, relation, object).** PrimeKG's file lists every
+  - **One edge per (subject, relation, object).** OptimusKG marks some edges
+    as undirected; those are pointed the same way as PrimeKG's, described
+    next, so that a pair listed in both directions is still one edge.
+    PrimeKG's file lists every
     edge in both directions. Each pair of rows becomes one edge, pointed from
     the node whose (type, index) sorts first, so a relation between two node
     types always points the same way. The model adds the reverse message
@@ -62,6 +65,13 @@ SOURCES = {
         "licence": "CC0 1.0 (Harvard Dataverse record)",
         "citation": "Chandak, Huang and Zitnik, Scientific Data 2023, doi:10.1038/s41597-023-01960-3",
         "files": {"kg.csv": "https://dataverse.harvard.edu/api/access/datafile/6180620"},
+    },
+    "optimuskg": {
+        "title": "OptimusKG",
+        "version": "Harvard Dataverse doi:10.7910/DVN/IYNGEV, gold layer, full graph (nodes.parquet and edges.parquet), fetched with the optimuskg client 1.0.1",
+        "licence": "no single licence: each of its 65 primary sources keeps its own terms, some academic or non-commercial (client is MIT)",
+        "citation": "Vittor et al., Scientific Data 2026, doi:10.1038/s41597-026-08302-z",
+        "files": {"nodes.parquet": "optimuskg.get_file('nodes.parquet')", "edges.parquet": "optimuskg.get_file('edges.parquet')"},
     },
     "fb15k237": {
         "title": "FB15k-237",
@@ -140,6 +150,39 @@ def read_primekg(source_dir: Path) -> RawGraph:
                     notes={"edge_rows": len(src), "orientation": "from the node whose (type, index) sorts first"})
 
 
+def read_optimuskg(source_dir: Path) -> RawGraph:
+    """OptimusKG from its gold ``nodes.parquet`` and ``edges.parquet``.
+
+    A node's type is its ``label`` and its name the ``name`` in its JSON
+    properties. An edge's type is its ``relation``. Edge properties are not read.
+    """
+    import orjson
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    nodes = pq.read_table(source_dir / "nodes.parquet", columns=["id", "label", "properties"])
+    ids, types = nodes["id"].to_pylist(), nodes["label"].to_pylist()
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate node ids in the OptimusKG node table")
+    names = [str(orjson.loads(properties).get("name") or "") if properties else "" for properties in nodes["properties"].to_pylist()]
+    edges = pq.read_table(source_dir / "edges.parquet", columns=["from", "to", "label", "relation", "undirected"])
+    id_set = nodes["id"].combine_chunks()
+    src, dst = (pc.index_in(edges[column], value_set=id_set).combine_chunks() for column in ("from", "to"))
+    if src.null_count or dst.null_count:
+        raise ValueError(f"{src.null_count + dst.null_count} edge endpoints are not in the node table")
+    src, dst = src.to_numpy().astype(np.int64), dst.to_numpy().astype(np.int64)
+    relation = edges["relation"].combine_chunks().dictionary_encode()
+    undirected = edges["undirected"].combine_chunks().to_numpy(zero_copy_only=False).astype(bool)
+    # An undirected edge points from the node whose (type, position) sorts first, as for PrimeKG.
+    rank = np.empty(len(ids), dtype=np.int64)
+    rank[sorted(range(len(ids)), key=lambda i: (types[i], i))] = np.arange(len(ids))
+    swap = undirected & (rank[src] > rank[dst])
+    src, dst = np.where(swap, dst, src), np.where(swap, src, dst)
+    return RawGraph(ids, names, types, src, relation.indices.to_numpy().astype(np.int64), dst, relation.dictionary.to_pylist(),
+                    notes={"edge_rows": len(src), "undirected_rows": int(undirected.sum()), "edge_labels": len(pc.unique(edges["label"])),
+                           "orientation": "an undirected edge points from the node whose (type, position) sorts first"})
+
+
 def read_fb15k237(source_dir: Path) -> RawGraph:
     """FB15k-237 from its three split files; names from ``entity2text.txt`` where it has them."""
     rows = []
@@ -165,7 +208,7 @@ def read_fb15k237(source_dir: Path) -> RawGraph:
     )
 
 
-READERS = {"hetionet": read_hetionet, "primekg": read_primekg, "fb15k237": read_fb15k237}
+READERS = {"hetionet": read_hetionet, "primekg": read_primekg, "optimuskg": read_optimuskg, "fb15k237": read_fb15k237}
 
 
 def random_vectors(num_nodes: int, seed: int, dim: int = FEATURE_DIM, length: float = ROW_LENGTH, chunk: int = 32768) -> np.ndarray:
@@ -265,7 +308,7 @@ def file_digests(source_dir: Path, names: list[str]) -> dict[str, str]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Convert Hetionet, PrimeKG or FB15k-237 to GAT inputs with random node vectors")
+    parser = argparse.ArgumentParser(description="Convert Hetionet, PrimeKG, OptimusKG or FB15k-237 to GAT inputs with random node vectors")
     parser.add_argument("graph", choices=sorted(READERS))
     parser.add_argument("--source-dir", type=Path, required=True, help="directory holding the files listed in SOURCES for this graph")
     parser.add_argument("--output-dir", type=Path, required=True)

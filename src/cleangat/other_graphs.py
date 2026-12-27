@@ -24,8 +24,8 @@ import numpy as np
 
 from cleangat.external_graphs import SOURCES
 
-GRAPHS = {"robokop": "ROBOKOP", "hetionet": "Hetionet", "primekg": "PrimeKG", "fb15k237": "FB15k-237"}
-COLOURS = {"robokop": "#191919", "hetionet": "#257de0", "primekg": "#00b894", "fb15k237": "#f47230"}
+GRAPHS = {"robokop": "ROBOKOP", "hetionet": "Hetionet", "optimuskg": "OptimusKG", "primekg": "PrimeKG", "fb15k237": "FB15k-237"}
+COLOURS = {"robokop": "#191919", "hetionet": "#257de0", "optimuskg": "#00b894", "primekg": "#9b59b6", "fb15k237": "#f47230"}
 MODELS = {"gat_residual": "GAT, residual + LayerNorm", "gat_plain": "GAT, plain", "similarity": "Similarity baseline"}
 RUNS = {
     "residual_layernorm": "GAT, residual + LayerNorm",
@@ -36,6 +36,9 @@ RUNS = {
 MAIN_MODEL = "gat_residual"
 CHANCE = 0.0075  # mean reciprocal rank of a random order among 1,000
 NOT_FINISHED: dict[str, str] = {
+    "optimuskg": "it could not be downloaded either. OptimusKG is PrimeKG's successor and was taken in its place; its client (`pip install optimuskg`) fetches "
+                 "from the same Harvard Dataverse server, which answered it with the same 403. Its loader and tests are in place, and a job on Hatteras "
+                 "fetches it when Dataverse answers again",
     "primekg": "it could not be downloaded. Its only published source is one file on Harvard Dataverse, which the PrimeKG README, Therapeutics Data Commons "
                "and PyKEEN all point to. On 26 December 2026 every Dataverse address tried (the file by number, the file by DOI, the dataset's file list) "
                "redirected to a status page that answers 403, from the cluster and from the laptop, over about ten hours. No unofficial copy was used. "
@@ -381,7 +384,7 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
         "",
         "Limits:",
         "",
-        f"- **PrimeKG is not done:** {NOT_FINISHED['primekg']}." if "primekg" not in data else "- PrimeKG is included.",
+        *[f"- **{GRAPHS[graph]} is not done:** {reason}." for graph, reason in NOT_FINISHED.items() if graph not in data],
         "- One training run and one seed per graph and model. ROBOKOP's seeds differ by about 0.01 in MRR.",
         "- The other graphs have random vectors where ROBOKOP's main model had text embeddings"
         + (". The ROBOKOP model trained on random vectors is the second ROBOKOP row of the table." if any(r["features"] == "random vectors" and r["graph"] == "robokop" for r in rows)
