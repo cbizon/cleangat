@@ -70,6 +70,7 @@ class TrainConfig:
     device: str = "auto"
     max_batches_per_epoch: int | None = None
     exclude_nodes: Path | None = None
+    uniform_negatives: float = 0.0
 
     def to_dict(self) -> dict:
         out = asdict(self)
@@ -109,6 +110,7 @@ def sample_negatives(
     num_negatives: int,
     rng: np.random.Generator,
     max_rounds: int = DEFAULT_MAX_ROUNDS,
+    uniform_share: float = 0.0,
 ) -> tuple[Triples, np.ndarray]:
     """Corrupt each positive ``num_negatives`` times; returns the negatives and which are still true.
 
@@ -118,14 +120,22 @@ def sample_negatives(
     rare or absent there: 83% of draws for ``affects:transport:increased``
     land on a real edge. The caller drops the ones still true from the loss
     rather than training on a wrong label, and the count is reported.
+
+    ``uniform_share`` of the negatives are corrupted with a node drawn
+    uniformly from all nodes instead. That is what benchmark protocols that
+    rank against every entity assume; with the default of 0 nothing changes,
+    including the random stream.
     """
     src = np.repeat(positives.src, num_negatives)
     rel = np.repeat(positives.rel, num_negatives)
     dst = np.repeat(positives.dst, num_negatives)
     side = (rng.random(len(src)) < 0.5).astype(np.int64)  # 0 corrupts the subject, 1 the object
     todo = np.arange(len(src))
+    uniform = rng.random(len(src)) < uniform_share if uniform_share > 0 else None
     for _ in range(max_rounds):
         drawn = pools.draw(rel[todo], side[todo], rng)
+        if uniform is not None:
+            drawn = np.where(uniform[todo], rng.integers(0, known.num_nodes, size=len(todo)), drawn)
         corrupt_subject = side[todo] == 0
         src[todo] = np.where(corrupt_subject, drawn, src[todo])
         dst[todo] = np.where(corrupt_subject, dst[todo], drawn)
@@ -190,7 +200,7 @@ def train_epoch(
     total_loss, total_examples, dropped, started = 0.0, 0, 0, time.time()
     for start in batches:
         positives = train.take(order[start : start + config.batch_size])
-        negatives, unusable = sample_negatives(positives, pools, known, config.num_negatives, rng)
+        negatives, unusable = sample_negatives(positives, pools, known, config.num_negatives, rng, uniform_share=config.uniform_negatives)
         dropped += int(unusable.sum())
         scored = Triples(
             np.concatenate([positives.src, negatives.src]),
@@ -274,11 +284,10 @@ IGNORED_ON_RESUME = {"epochs", "checkpoint_every", "eval_every", "device", "outp
 
 def check_resumable(saved: dict, current: TrainConfig) -> None:
     """Stop if the saved run differs from this one in anything that changes the model or data."""
-    differences = {
-        key: (value, saved["train_config"].get(key))
-        for key, value in current.to_dict().items()
-        if key not in IGNORED_ON_RESUME and saved["train_config"].get(key) != value
-    }
+    # A setting the saved run predates was at its default then.
+    defaults = TrainConfig(inputs_dir=Path("."), output_dir=Path(".")).to_dict()
+    then = {key: saved["train_config"].get(key, defaults[key]) for key in defaults}
+    differences = {key: (value, then[key]) for key, value in current.to_dict().items() if key not in IGNORED_ON_RESUME and then[key] != value}
     if differences:
         raise ValueError(f"Checkpoint config does not match this run (current, saved): {differences}")
 
@@ -359,6 +368,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--device", default=defaults.device)
     parser.add_argument("--max-batches-per-epoch", type=int, default=None)
     parser.add_argument("--exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out of training and validation")
+    parser.add_argument("--uniform-negatives", type=float, default=defaults.uniform_negatives,
+                        help="share of negatives corrupted with a node drawn uniformly from all nodes instead of from the relation's own")
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -210,7 +210,7 @@ def test_negatives_that_are_really_edges_never_reach_the_loss(inputs_dir, tmp_pa
     monkeypatch.setattr(
         train_module,
         "sample_negatives",
-        lambda positives, pools, known, num_negatives, rng: (
+        lambda positives, pools, known, num_negatives, rng, **_: (
             Triples(
                 np.repeat(positives.src, num_negatives),
                 np.repeat(positives.rel, num_negatives),
@@ -280,3 +280,38 @@ def test_a_run_without_exclusions_records_none_and_resumes_old_checkpoints(input
     assert saved["train_config"]["exclude_nodes"] is None
     del saved["train_config"]["exclude_nodes"]  # a checkpoint written before the option existed
     train_module.check_resumable(saved, config)
+
+
+def test_uniform_negatives_come_from_all_nodes_and_the_default_stream_is_unchanged():
+    num_nodes, num_relations = 200, 1
+    # the relation only ever links nodes 0..9, so its own pool cannot produce a node above 9
+    train = Triples(np.arange(5), np.zeros(5, dtype=np.int64), np.arange(5, 10))
+    pools = RelationPools.from_train(train, num_relations)
+    known = KnownTriples.from_triples([train], num_nodes, num_relations)
+    positives = train.take(np.tile(np.arange(5), 40))
+
+    own, _ = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0))
+    assert max(own.src.max(), own.dst.max()) <= 9
+    again, _ = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0), uniform_share=0.0)
+    assert np.array_equal(own.src, again.src) and np.array_equal(own.dst, again.dst)
+
+    mixed, unusable = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0), uniform_share=0.5)
+    outside = (mixed.src > 9) | (mixed.dst > 9)
+    assert 0.35 < outside.mean() < 0.6  # about half are uniform, and nearly all of those land outside 0..9
+    assert not known.contains(mixed.src[~unusable], mixed.rel[~unusable], mixed.dst[~unusable]).any()
+    everywhere, _ = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0), uniform_share=1.0)
+    assert ((everywhere.src > 9) | (everywhere.dst > 9)).mean() > 0.9
+
+
+def test_uniform_negatives_are_a_recorded_setting_that_old_checkpoints_lack(inputs_dir, tmp_path):
+    base = dict(inputs_dir=inputs_dir, epochs=1, batch_size=64, hidden=8, heads=2, layers=2, fanouts=[3, 2], eval_every=0, max_block_edges=50, device="cpu")
+    train(TrainConfig(output_dir=tmp_path / "run", uniform_negatives=0.5, **base))
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    assert saved["train_config"]["uniform_negatives"] == 0.5
+    with pytest.raises(ValueError, match="uniform_negatives"):
+        check_resumable(saved, TrainConfig(output_dir=tmp_path / "run", **base))
+    # a checkpoint written before the setting existed was trained without it
+    del saved["train_config"]["uniform_negatives"]
+    check_resumable(saved, TrainConfig(output_dir=tmp_path / "run", **base))
+    with pytest.raises(ValueError, match="uniform_negatives"):
+        check_resumable(saved, TrainConfig(output_dir=tmp_path / "run", uniform_negatives=0.5, **base))

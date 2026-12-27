@@ -711,6 +711,48 @@ part slightly better than the GAT does. The GAT's own contribution is a few
 percent of queries on ontology-like relations. What it uses there is not
 tested; node text is the obvious candidate. Limits: one GAT run and seed,
 sampled candidates, one definition of likeness.
+### 9.8 Is it a ROBOKOP problem? The mechanism is general; the size of it is not.
+
+The look-alike analysis was repeated on three graphs built by other people,
+each converted to this project's input format with random node vectors and
+trained with the same GAT: Hetionet and ogbl-biokg (biomedical) and FB15k-237
+(Freebase). PrimeKG and its successor OptimusKG were planned and are waiting:
+both are published only on Harvard Dataverse, which was down (it expects to be
+back by 4 January 2027).
+
+- **Every graph shows the mechanism.** A held-out edge is predicted better the
+  closer its best look-alike in training, and a relation's MRR follows its
+  share of held-out edges with a look-alike (rank correlation 0.81 ROBOKOP,
+  0.79 Hetionet, 0.66 ogbl-biokg, 0.53 FB15k-237), not its size (0.34, 0.18
+  and -0.12; in ogbl-biokg size and look-alike share cannot be told apart).
+- **How much of the score it accounts for depends on the graph.** Held-out
+  edges with a look-alike: 45% in ROBOKOP, 41% in Hetionet, 59% in ogbl-biokg,
+  7% in FB15k-237. MRR on the edges without one is 48%, 60%, 40% and 93% of
+  the headline.
+- **ROBOKOP has the most extreme redundancy, but it is not alone.** 16% of its
+  nodes have 1,000 or more look-alikes, against almost none elsewhere, and a
+  fifth of its held-out edges have a look-alike that is 80% the same, where
+  MRR is above 0.8. ogbl-biokg comes close in another way: its largest family
+  is 21,941 Gene Ontology terms (ROBOKOP 28,810, Hetionet 295, FB15k-237 673).
+  The three biomedical graphs are much alike; FB15k-237 is the one that
+  differs.
+- **Hetionet looks like ROBOKOP without the lipid block.** There the plain
+  similarity baseline beats the GAT, 0.28 against 0.20.
+- **Without text, ROBOKOP looks like Hetionet.** The ROBOKOP model trained on
+  random vectors scores 0.30 against 0.39, and 0.11 against 0.19 on edges
+  without a look-alike (Hetionet: 0.12). Proportionally, text helps most where there
+  is no look-alike to copy. Without it the similarity baseline (0.37) is ahead of
+  the GAT on ROBOKOP too.
+- **FB15k-237 is the other end**: built so that held-out edges cannot be read
+  off a near-copy, and the GAT is well ahead of the similarity baseline, 0.39
+  against 0.26.
+- **This project's MRRs are not comparable with published ones.** Trained as
+  for ROBOKOP, the model scores 0.03 on FB15k-237 against every entity and
+  0.38 against the relation's own nodes, because training only uses negatives
+  of the relation's own kind. With negatives from all entities it scores 0.26,
+  beside R-GCN's published 0.25, so the encoder itself is sound.
+
+Detail: [pilot/other-graphs.md](pilot/other-graphs.md).
 
 ## 10. Where this leaves the project, and what needs deciding
 
@@ -828,6 +870,7 @@ sampled candidates, one definition of likeness.
   [what the validation MRR averages over](pilot/relation-scores.md),
   [training without twins](pilot/no-twins.md),
   [whether likeness alone does as well as the GAT](pilot/similarity-baseline.md),
+  [the same analysis on other graphs](pilot/other-graphs.md),
   [labelling principal directions](pilot/principal-directions-labelled.md),
   [every rule and what it uses](pilot/rule-kinds.md) and
   [how the blinding held](pilot/blinding.md).
