@@ -470,6 +470,14 @@ Left: the GAT's MRR on held-out edges with a look-alike (filled) and without
 look-alike" means the edge has a twin: a stand-in sharing at least half its
 neighbourhood with the node it replaces.
 
+![The GAT and the similarity lookup against best stand-in overlap, one panel per graph](figures/learned-graph-lookup.png)
+
+The same curve for the GAT (coloured) and for the similarity lookup (dashed
+black), one graph per panel. The lookup uses summed squared overlap with no
+threshold, the one untuned setting, and is the same in both ROBOKOP panels
+because it reads no node features. Bins with fewer than 50 edges are left
+off.
+
 ![How many look-alikes nodes have, by graph and by family](figures/learned-redundancy.png)
 
 Left: nodes of each graph by how many look-alikes they have (other nodes
@@ -486,10 +494,17 @@ number for each family of node.
   in ROBOKOP.
 - **Without text, ROBOKOP behaves like Hetionet**: 0.11 and 0.12 on edges
   without a look-alike. Text helps most where there is nothing to copy.
-- **The lookup against the GAT varies by graph.** It beats the GAT on
+- **The lookup rises with overlap in every graph too**, and tracks the GAT
+  closely: the two curves have the same shape in each panel.
+- **Which is ahead varies by graph.** Overall the lookup beats the GAT on
   Hetionet (0.28 against 0.20) and on ROBOKOP without text (0.37 against
   0.30), and loses on ogbl-biokg (0.20 against 0.24) and FB15k-237 (0.26
   against 0.39).
+- **Where they differ, they differ across the whole curve.** In FB15k-237
+  the GAT is ahead at every overlap; in Hetionet the lookup is ahead from
+  about 0.3 up, and the GAT falls away at high overlap where the lookup
+  keeps rising. In ROBOKOP the GAT is ahead only at the two ends: where
+  there is almost nothing to copy, and where there is a near-copy.
 - **ROBOKOP alone has a large mass of nodes with a thousand or more
   look-alikes**: 16% of its nodes, under 1% elsewhere.
 - **Those are the lipid families.** A typical lipid chemical has 13,906

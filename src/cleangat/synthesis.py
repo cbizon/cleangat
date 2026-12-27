@@ -197,6 +197,26 @@ def figure_graphs(graphs: dict[str, dict], out: Path) -> None:
     _save(fig, out)
 
 
+def figure_graph_lookup(graphs: dict[str, dict], out: Path, min_edges: int = 50) -> None:
+    """One panel per graph: the GAT and the similarity lookup against best stand-in overlap. Thin bins are left off."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(GRAPHS), figsize=(3.3 * len(GRAPHS), 3.9), sharey=True)
+    for ax, (file, row, name, colour) in zip(axes, GRAPHS.values()):
+        scores = graphs[file]["scores"]
+        for curve, label, line_colour, dash in ((scores[row]["by_overlap"], "GAT", colour, "-"), (scores["similarity"]["by_overlap"], "Similarity lookup", INK, "--")):
+            kept = [b for b in curve if b["edges"] >= min_edges]
+            ax.plot(midpoints(kept), [b["mrr"] for b in kept], color=line_colour, linestyle=dash, linewidth=2, marker="o", markersize=3.5, label=label)
+        ax.set_xticks(np.arange(0, 1.01, 0.2))
+        ax.set_xlim(0, 1)
+        ax.set_xlabel("Best stand-in overlap", fontsize=9, color=MUTED)
+        _title(ax, name)
+        _style(ax)
+    axes[0].set_ylabel("MRR, validation edges", fontsize=9, color=MUTED)
+    axes[0].legend(frameon=False, fontsize=9, loc="upper left")
+    _save(fig, out)
+
+
 def figure_redundancy(graphs: dict[str, dict], lipids: dict, out: Path) -> None:
     """How many look-alikes nodes have: by graph, and by family of node within ROBOKOP."""
     import matplotlib.pyplot as plt
@@ -273,9 +293,10 @@ def main(argv: list[str] | None = None) -> None:
     figure_model_bars(models, args.figures_dir / "learned-model-bars.png")
     figure_relations(models, args.figures_dir / "learned-relations.png")
     figure_graphs(graphs, args.figures_dir / "learned-graphs.png")
+    figure_graph_lookup(graphs, args.figures_dir / "learned-graph-lookup.png")
     figure_redundancy(graphs, read("lipids.json"), args.figures_dir / "learned-redundancy.png")
     figure_thinning(read("no_twins_thinnings.json"), args.figures_dir / "learned-thinning.png")
-    print(f"wrote 7 figures to {args.figures_dir}", flush=True)
+    print(f"wrote 8 figures to {args.figures_dir}", flush=True)
 
 
 if __name__ == "__main__":

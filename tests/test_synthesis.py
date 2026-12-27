@@ -30,7 +30,7 @@ def _comparison():
 def _graph(share):
     bands = [{"label": label, "share": 0.2} for label in ("no twin", "1 to 9 twins", "10 to 99 twins", "100 to 999 twins", "1,000 or more twins")]
     score = {"mrr_with_twin": 0.6, "mrr_without_twin": 0.2, "by_overlap": _curve(np.linspace(0.1, 0.9, 10))}
-    return {"held_out": {"with_twin": share}, "scores": {"gat_residual": score, "gat_residual_random": score}, "node_structure": {"twin_counts": {"bands": bands}}}
+    return {"held_out": {"with_twin": share}, "scores": {"gat_residual": score, "gat_residual_random": score, "similarity": score}, "node_structure": {"twin_counts": {"bands": bands}}}
 
 
 def test_midpoints_are_the_centres_of_the_bins():
@@ -50,6 +50,6 @@ def test_every_figure_is_written_from_the_command_line(tmp_path):
         (data / name).write_text(json.dumps(content))
     synthesis.main(["--data-dir", str(data), "--figures-dir", str(tmp_path / "figures")])
     written = sorted(p.name for p in (tmp_path / "figures").iterdir())
-    assert written == ["learned-graphs.png", "learned-model-bars.png", "learned-model-curves.png", "learned-redundancy.png",
+    assert written == ["learned-graph-lookup.png", "learned-graphs.png", "learned-model-bars.png", "learned-model-curves.png", "learned-redundancy.png",
                        "learned-relations.png", "learned-similarity.png", "learned-thinning.png"]
     assert all((tmp_path / "figures" / name).stat().st_size > 10_000 for name in written)
