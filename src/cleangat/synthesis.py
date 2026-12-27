@@ -5,7 +5,8 @@ that were reported on different pages onto shared axes. The files, all under
 ``data/``:
 
   - ``similarity/robokop-valid/comparison.json``  the similarity baseline against the GAT
-  - ``other_models/test.json``                    eight models on the same edges and candidates
+  - ``other_models/test.json``, ``valid.json``    eight models on the same edges and candidates
+  - ``other_models/lookup_valid.json``            the similarity lookup on the models' validation sample
   - ``other_graphs/<graph>/lookalikes.json``      the look-alike analysis of each graph
   - ``no_twins_thinnings.json``                   the GAT retrained with look-alikes thinned out
   - ``lipids.json``                               how many look-alikes each family of ROBOKOP nodes has
@@ -100,19 +101,21 @@ def figure_similarity(comparison: dict, out: Path) -> None:
     _save(fig, out)
 
 
-def figure_model_curves(models: dict, out: Path) -> None:
-    """Every model's MRR against the overlap of the edge's closest look-alike, on shared axes."""
+def figure_model_curves(models: dict, lookup: dict, out: Path) -> None:
+    """Every model's MRR, and the similarity lookup's, against best stand-in overlap, on the same sampled edges."""
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(10.5, 5.2))
+    fig, ax = plt.subplots(figsize=(10.5, 5.4))
     for key, (name, colour, dash) in MODELS.items():
         curve = models["models"][key]["curve"]
         ax.plot(midpoints(curve), [b["mrr"] for b in curve], color=colour, linestyle=dash, linewidth=2, label=name)
-    ax.set_xlabel("Overlap of the edge's closest look-alike", fontsize=9, color=MUTED)
-    ax.set_ylabel("MRR, test edges", fontsize=9, color=MUTED)
+    curve = lookup["curve"]
+    ax.plot(midpoints(curve), [b["mrr"] for b in curve], color=INK, linestyle="-", linewidth=2.6, label="Similarity lookup (no model)")
+    ax.set_xlabel("Best stand-in overlap of the edge", fontsize=9, color=MUTED)
+    ax.set_ylabel(f"MRR, {'validation' if models['split'] == 'valid' else models['split']} edges", fontsize=9, color=MUTED)
     ax.set_xticks(np.arange(0, 1.01, 0.1))
     ax.legend(frameon=False, fontsize=9, loc="upper left")
-    _title(ax, "Every kind of model follows the same curve. Free vectors (orange) sit above message passing (blue) in the middle.")
+    _title(ax, "Eight models and the similarity lookup all score better the closer the stand-in")
     _style(ax)
     _save(fig, out)
 
@@ -289,7 +292,7 @@ def main(argv: list[str] | None = None) -> None:
     graphs = {file: read("other_graphs", file, "lookalikes.json") for file in {row[0] for row in GRAPHS.values()}}
     args.figures_dir.mkdir(parents=True, exist_ok=True)
     figure_similarity(comparison, args.figures_dir / "learned-similarity.png")
-    figure_model_curves(models, args.figures_dir / "learned-model-curves.png")
+    figure_model_curves(read("other_models", "valid.json"), read("other_models", "lookup_valid.json"), args.figures_dir / "learned-model-curves.png")
     figure_model_bars(models, args.figures_dir / "learned-model-bars.png")
     figure_relations(models, args.figures_dir / "learned-relations.png")
     figure_graphs(graphs, args.figures_dir / "learned-graphs.png")

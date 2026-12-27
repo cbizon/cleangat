@@ -246,7 +246,7 @@ edges with no stand-in.
   other 95.5% of queries.
 - **That left-hand point is not a small-sample effect.** It is 7,166 edges,
   and the relations behind it are large: a third of the no-support queries
-  are `subclass_of`, then `related_to`, `has_part` and `precedes`. Section 4
+  are `subclass_of`, then `related_to`, `has_part` and `precedes`. Section 5
   shows what the GAT is using there.
 - **The drop to the next point is mostly a change of relations, not of
   overlap.** Edges with no stand-in are 60% ontology relations
@@ -316,11 +316,14 @@ One limit: even thinned at 50%, 3% of the tested edges still have a twin,
 because of the 5-neighbour floor and because families were formed in one
 pass.
 
-## 4. Every kind of model depends on look-alikes, and the GAT uses them worse than free vectors do
+## 4. Every model scores better the closer the stand-in
+
+This section makes one point: the dependence on look-alikes is the same
+whatever the model. Which model is better is section 5.
 
 **What was done.** Six more models were trained on the same training edges
-and ranked on the same test edges and candidates as the two GATs. All use
-the same loss and the same 4 negatives per true edge, and each keeps its
+as the two GATs and ranked on the same held-out edges and candidates. All
+use the same loss and the same 4 negatives per true edge, and each keeps its
 best epoch by validation. One seed each.
 
 Every one turns a node into a vector and scores a candidate edge from the
@@ -371,25 +374,63 @@ not a fixed input. The last three share one scorer design and
 differ only in what it is given as a node's vector. The detail page calls
 "text and categories + scorer" "scorer alone".
 
-For the curve below, 60,000 test edges were sampled and grouped by their
-best stand-in overlap.
+Then, on the validation split:
 
-![MRR against the overlap of the closest look-alike, eight models](figures/learned-model-curves.png)
+- 60,000 edges were sampled and each one's best stand-in overlap found.
+- For each model, the edges were grouped into tenths of overlap and the MRR
+  of each group taken.
+- The similarity lookup of section 2 (summed squared overlap, X = 0.1) was
+  scored on exactly the same 60,000 edges and groups, so it can sit on the
+  same axes. It has no parameters and was not trained.
+- Separately, each model's per-relation MRR was correlated with the
+  relation's twin share and with its size, as in section 1.
 
-![MRR of eight models on all edges and on edges without a twin](figures/learned-model-bars.png)
-
-In the second figure, filled dots are MRR over every test edge and hollow
-dots are the sampled edges with no twin in training (63% of the sample).
+![MRR against best stand-in overlap: eight models and the similarity lookup](figures/learned-model-curves.png)
 
 **What came out.**
 
-- **All eight rise with look-alike overlap.** Whatever the model reads, it
-  does better the closer the look-alike. Where a near-copy exists, almost
-  every model is near perfect; with almost none, all score 0.09 to 0.19.
-- **Free vectors win.** DistMult (0.54), free vectors under the scorer
+- **All nine lines rise.** A model that reads text and neighbours, one that
+  reads only text, one built from random walks, three that learn a free
+  vector, and a lookup with no model at all: each scores better the closer
+  the stand-in.
+- **They meet at both ends.** With a near-copy (overlap above 0.9) every
+  line but the R-GCN's is between 0.92 and 1.00. With almost nothing to copy
+  (below 0.1) every line is between 0.07 and 0.19.
+- **The same holds per relation.** For every model, a relation's MRR follows
+  its twin share (rank correlation 0.82 to 0.89) and not its size (0.11 to
+  0.34). These correlations are on the test split.
+- **`regulates` is near chance for every model** (0.02 to 0.06).
+
+So the curve is a property of the task on this graph, not of any one way of
+building a model.
+
+## 5. Which models do better, and why
+
+Section 4 said every model follows the curve. This section is about the
+gaps between the lines.
+
+**What was done.** The same eight models and rank files. Here they are
+compared on the test split: over every test edge, over the sampled edges
+with no twin in training (63% of the sample), and over the sampled edges
+with no stand-in at all (1,288 of 60,000).
+
+![MRR of eight models on all edges and on edges without a twin](figures/learned-model-bars.png)
+
+Filled dots are MRR over every test edge; hollow dots are the edges with no
+twin.
+
+**What came out.**
+
+- **Free vectors are ahead.** DistMult (0.54), free vectors under the scorer
   (0.48) and RotatE (0.45) beat both GATs (0.38 and 0.33), on all edges and
-  on the edges without a twin. Their lead is on edges with a partial
-  look-alike, 20 to 70% overlap.
+  on the edges without a twin.
+- **Their lead is in the middle of the curve.** In section 4's figure the
+  orange lines pull away between about 0.2 and 0.7 overlap: edges with a
+  partial look-alike. At the two ends there is little between any of them.
+- **The similarity lookup sits between the two groups.** It is above both
+  GATs and the R-GCN from 0.2 to 0.8 overlap, and below the free-vector
+  models. So through the middle, counting look-alikes does better than
+  message passing and worse than a learned vector.
 - **Attention is not the reason the GAT trails.** The R-GCN, which has none,
   scores 0.37 against the GAT's 0.38.
 - **Nor is the scorer.** Free vectors under the same scorer design beat the
@@ -403,10 +444,8 @@ dots are the sampled edges with no twin in training (63% of the sample).
   large association relations (`expressed_in` 0.84 against 0.23,
   `has_adverse_event` 0.51 against 0.08). The GAT is ahead only on the
   hierarchy-like ones (`subclass_of` 0.64 against 0.43).
-- **`regulates` is near chance for every model** (0.02 to 0.06).
-- **Where there is nothing to copy, text is what works.** On the test edges
-  with no stand-in at all (1,288 of the 60,000 sampled), models split by
-  whether they read the node's text:
+- **Where there is no stand-in at all, the order reverses**, and models
+  split by whether they read the node's text:
 
   | Model | Reads text | MRR, edges with no stand-in | MRR, all edges |
   |---|---|---|---|
@@ -419,11 +458,13 @@ dots are the sampled edges with no twin in training (63% of the sample).
   | DistMult | no | 0.18 | 0.54 |
   | Free vectors + scorer | no | 0.07 | 0.48 |
 
-  The ordering reverses. Text and categories alone reach 0.54 with no graph;
-  reading neighbours adds about 0.07 more; the free-vector models, best
-  overall, are worst here. These edges are mostly ontology relations, where
-  the two ends tend to have similar names. That last point is an inference
-  from which models succeed, not something we measured.
+
+  Text and categories alone reach 0.54 with no graph; reading neighbours
+  adds about 0.07 more; the free-vector models, best overall, are worst
+  here. The lookup scores 0.03 on these edges, since it has nothing to
+  count. They are mostly ontology relations, where the two ends tend to
+  have similar names. That last point is an inference from which models
+  succeed, not something we measured.
 
 Caveats: one seed per model; two GAT seeds differ by about 0.01, so gaps of
 that size mean nothing. The embedding models got the GAT's 4 negatives per
@@ -432,7 +473,7 @@ anything low. The R-GCN's best epoch was its last, so it had not levelled
 off. No test node is unseen in training, so the one thing free vectors
 cannot do is not tested.
 
-## 5. Other graphs show the same dependence, and ROBOKOP is the extreme case
+## 6. Other graphs show the same dependence, and ROBOKOP is the extreme case
 
 **What was done.** The same analysis on three graphs built by other people.
 
@@ -529,7 +570,7 @@ published ones: the two protocols measure different things.
 **Not done.** PrimeKG: its only official source, Harvard Dataverse, refused
 the download for a day. The loader is written.
 
-## 6. Why the lipids
+## 7. Why the lipids
 
 **What was done.**
 
@@ -604,11 +645,12 @@ the node it replaces, where everything we trained is poor.
 
 ## Notes on the numbers
 
-- Sections 1 and 4 use the test split; sections 2, 3 and 5 use validation.
+- Sections 1 and 5 use the test split; sections 2, 3, 4 and 6 use
+  validation.
   The residual GAT scores 0.385 and 0.386 on the two.
-- The share of held-out edges with a look-alike is 45% in section 5 and
-  about 37% in sections 1 and 4. Section 5 compares each edge against every
-  stand-in; the others against a sample of 20 per side.
+- The share of held-out edges with a look-alike is 45% in section 6 and
+  about 37% in sections 1, 4 and 5. Section 6 compares each edge against
+  every stand-in; the others against a sample of 20 per side.
 - Section 3's scores are lower (about 0.20) because they are on the subset
   of edges that remain after thinning, against candidates that remain.
 - Scores of the first two GATs differ slightly between pages (0.338 or 0.331

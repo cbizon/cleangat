@@ -17,7 +17,7 @@ def _models():
     relations = [{"name": name, "lipid": name == "affects:abundance", "twin_share": share, "train_edges": 10_000 * (i + 1),
                   "mrr": {key: share for key in synthesis.MODELS}}
                  for i, (name, share) in enumerate([("regulates", 0.01), ("subclass_of", 0.1), ("affects:abundance", 0.99), ("expressed_in", 0.6)])]
-    return {"models": {key: model(1 + i / 10) for i, key in enumerate(synthesis.MODELS)}, "relations": relations}
+    return {"split": "test", "models": {key: model(1 + i / 10) for i, key in enumerate(synthesis.MODELS)}, "relations": relations}
 
 
 def _comparison():
@@ -39,7 +39,8 @@ def test_midpoints_are_the_centres_of_the_bins():
 
 def test_every_figure_is_written_from_the_command_line(tmp_path):
     data = tmp_path / "data"
-    files = {"similarity/robokop-valid/comparison.json": _comparison(), "other_models/test.json": _models(),
+    files = {"similarity/robokop-valid/comparison.json": _comparison(), "other_models/test.json": _models(), "other_models/valid.json": _models() | {"split": "valid"},
+             "other_models/lookup_valid.json": {"curve": _curve(np.linspace(0.05, 0.95, 10))},
              "no_twins_thinnings.json": {"all": {k: 0.2 for k in ("first", "no_twins", "no_twins_050")},
                                          "by_full_overlap": {k: _curve(np.linspace(0.1, 0.6, 10)) for k in ("first", "no_twins", "no_twins_050")}},
              "lipids.json": {"redundancy": [{"family": "Lipid chemicals", "median_twins": 13906.0}, {"family": "Gene, NCBIGene", "median_twins": 0.0},
