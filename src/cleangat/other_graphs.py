@@ -36,8 +36,10 @@ RUNS = {
 MAIN_MODEL = "gat_residual"
 CHANCE = 0.0075  # mean reciprocal rank of a random order among 1,000
 NOT_FINISHED: dict[str, str] = {
-    "primekg": "Harvard Dataverse refused every download of kg.csv on 26 December 2026, from the cluster and from the laptop "
-               "(the file address redirects to a status page that answers 403). The loader and its tests are in place",
+    "primekg": "it could not be downloaded. Its only published source is one file on Harvard Dataverse, which the PrimeKG README, Therapeutics Data Commons "
+               "and PyKEEN all point to. On 26 December 2026 every Dataverse address tried (the file by number, the file by DOI, the dataset's file list) "
+               "redirected to a status page that answers 403, from the cluster and from the laptop, over about ten hours. No unofficial copy was used. "
+               "The loader and its tests are in place",
 }
 # Scores of the main model by the node features it was trained on. Only ROBOKOP has a run with text.
 FEATURE_RUNS = {"gat_residual": None, "gat_residual_random": "random vectors"}
@@ -143,7 +145,12 @@ def figure_overlap(data: dict[str, dict], out: Path, model: str = MAIN_MODEL) ->
     for graph in shown:
         bins = [b for b in data[graph]["lookalikes"]["scores"][model]["by_overlap"] if b["mrr"] is not None and b["edges"] >= 20]
         middle = [(b["low"] + b["high"]) / 2 for b in bins]
-        top.plot(middle, [b["mrr"] for b in bins], "o-", color=COLOURS[graph], linewidth=2, label=GRAPHS[graph])
+        label = GRAPHS[graph] + (", model with text" if graph == "robokop" else "")
+        top.plot(middle, [b["mrr"] for b in bins], "o-", color=COLOURS[graph], linewidth=2, label=label)
+        extra = data[graph]["lookalikes"]["scores"].get("gat_residual_random") if model == MAIN_MODEL else None
+        if extra:
+            bins = [b for b in extra["by_overlap"] if b["mrr"] is not None and b["edges"] >= 20]
+            top.plot([(b["low"] + b["high"]) / 2 for b in bins], [b["mrr"] for b in bins], "o--", color=COLOURS[graph], linewidth=1.5, markersize=4, label=GRAPHS[graph] + ", model with random vectors")
     for graph in data:
         bins = data[graph]["lookalikes"]["held_out"]["by_overlap"]
         total = sum(b["edges"] for b in bins)
@@ -206,7 +213,7 @@ def source_table(data: dict[str, dict]) -> list[str]:
             continue
         source = SOURCES[graph]
         if graph not in data:
-            lines.append(f"| {title} | {source['version']} | {source['licence']} | | | | | | not finished: {NOT_FINISHED.get(graph, 'no results')} |")
+            lines.append(f"| {title} | {source['version']} | {source['licence']} | | | | | | not finished: {NOT_FINISHED.get(graph, 'no results').split('. ')[0]} |")
             continue
         look, provenance = data[graph]["lookalikes"], data[graph].get("provenance", {})
         split = "as published" if provenance.get("split", {}).get("unit") == "as published" else "by node pair, 5% / 5%"
@@ -354,6 +361,13 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
     if hetionet:
         lines.append(f"- **On Hetionet the similarity baseline beats the GAT**, {number(hetionet['mrr_similarity'])} against {number(hetionet['mrr_gat_residual'])}. The GAT's curve goes flat above 50% overlap "
                      "where the baseline's keeps rising (section 4). On FB15k-237 the GAT is well ahead of the baseline" + (f", {number(fb['mrr_gat_residual'])} against {number(fb['mrr_similarity'])}." if fb else "."))
+    random_row = next((r for r in rows if r["graph"] == "robokop" and r["features"] == "random vectors"), None)
+    if random_row:
+        text_row = by_graph["robokop"]
+        lines.append(f"- **Without text, ROBOKOP looks like Hetionet.** The ROBOKOP model trained on random vectors scores {number(random_row['mrr'])} against {number(text_row['mrr'])} with text, and on edges without a "
+                     f"look-alike {number(random_row['mrr_without_twin'])} against {number(text_row['mrr_without_twin'])}, close to Hetionet's {number(hetionet['mrr_without_twin']) if hetionet else 'not run'}. "
+                     f"Proportionally, text helps most where there is no look-alike to copy from (the score there falls by two fifths without it, against a sixth on edges with one), and the per-relation pattern is, if anything, stronger without it ({number(random_row['correlation_with_twin_share'], '.2f')}). "
+                     f"Without text the similarity baseline is ahead of the GAT on ROBOKOP too, {number(text_row['mrr_similarity'])} against {number(random_row['mrr'])}.")
     if fb and data["fb15k237"]["full_ranking"]:
         full = data["fb15k237"]["full_ranking"]
         default, uniform = full.get("residual_layernorm", {}), full.get("residual_layernorm_uniform100", {})
@@ -367,7 +381,7 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
         "",
         "Limits:",
         "",
-        f"- PrimeKG is not done. {NOT_FINISHED['primekg']}." if "primekg" not in data else "- PrimeKG is included.",
+        f"- **PrimeKG is not done:** {NOT_FINISHED['primekg']}." if "primekg" not in data else "- PrimeKG is included.",
         "- One training run and one seed per graph and model. ROBOKOP's seeds differ by about 0.01 in MRR.",
         "- The other graphs have random vectors where ROBOKOP's main model had text embeddings"
         + (". The ROBOKOP model trained on random vectors is the second ROBOKOP row of the table." if any(r["features"] == "random vectors" and r["graph"] == "robokop" for r in rows)
@@ -385,7 +399,8 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
 HOW_IT_WAS_RUN = [
     "## 7. How it was run",
     "",
-    "Everything ran on Hatteras (Slurm, CPUs only) except the ROBOKOP models, which were trained earlier on ASHE.",
+    "Everything ran on Hatteras (Slurm, CPUs only) except the ROBOKOP models, which were trained earlier on ASHE. The ROBOKOP model trained on random vectors",
+    "was ranked on Hatteras from its ASHE checkpoint, because the ASHE queue was taken for the whole day.",
     "",
     "- Sources were downloaded on the login node with `curl` into `~/cleangat/other-graphs/sources/<graph>/` (file list in `cleangat.external_graphs.SOURCES`).",
     "- The branch was pushed over SSH to a bare repository on the cluster, cloned into a run folder, and its environment built on the login node with `uv sync --python 3.12`.",

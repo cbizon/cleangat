@@ -22,14 +22,15 @@ What differs:
 Other things that showed up:
 
 - **On Hetionet the similarity baseline beats the GAT**, 0.282 against 0.200. The GAT's curve goes flat above 50% overlap where the baseline's keeps rising (section 4). On FB15k-237 the GAT is well ahead of the baseline, 0.388 against 0.263.
+- **Without text, ROBOKOP looks like Hetionet.** The ROBOKOP model trained on random vectors scores 0.298 against 0.386 with text, and on edges without a look-alike 0.111 against 0.187, close to Hetionet's 0.121. Proportionally, text helps most where there is no look-alike to copy from (the score there falls by two fifths without it, against a sixth on edges with one), and the per-relation pattern is, if anything, stronger without it (0.85). Without text the similarity baseline is ahead of the GAT on ROBOKOP too, 0.374 against 0.298.
 - **The FB15k-237 check against published numbers passes, with a catch.** Trained as for ROBOKOP, the model scores 0.030 against every entity, far below published results, and 0.384 against the relation's own nodes. Training here only ever uses negatives from the relation's own nodes, so nothing teaches the model to rank a film below a person as someone's spouse. With negatives drawn from all entities it scores 0.259 (Hits@10 0.435), beside R-GCN's published 0.248 (0.417). The encoder is sound; this project's MRRs are not comparable with all-entity ones (section 5).
 - **The residual + LayerNorm model is ahead of the plain one on every graph.** The plain model peaks early and declines on Hetionet, as on ROBOKOP; on FB15k-237 it does not (section 4).
 
 Limits:
 
-- PrimeKG is not done. Harvard Dataverse refused every download of kg.csv on 26 December 2026, from the cluster and from the laptop (the file address redirects to a status page that answers 403). The loader and its tests are in place.
+- **PrimeKG is not done:** it could not be downloaded. Its only published source is one file on Harvard Dataverse, which the PrimeKG README, Therapeutics Data Commons and PyKEEN all point to. On 26 December 2026 every Dataverse address tried (the file by number, the file by DOI, the dataset's file list) redirected to a status page that answers 403, from the cluster and from the laptop, over about ten hours. No unofficial copy was used. The loader and its tests are in place.
 - One training run and one seed per graph and model. ROBOKOP's seeds differ by about 0.01 in MRR.
-- The other graphs have random vectors where ROBOKOP's main model had text embeddings; the ROBOKOP model trained on random vectors scored 0.297 at its best epoch against 0.389, and has no per-edge ranks yet.
+- The other graphs have random vectors where ROBOKOP's main model had text embeddings. The ROBOKOP model trained on random vectors is the second ROBOKOP row of the table.
 - Scores are on validation edges at the epoch with the best validation MRR, as for ROBOKOP, so they are slightly flattering in the same way for every graph.
 - 50% overlap is a cut on a continuum. FB15k-237 scores about 0.4 to 0.6 on edges whose best look-alike overlaps by 20 to 50%; ROBOKOP and Hetionet score under 0.3 there. Why a weak look-alike is worth more in FB15k-237 is not answered here.
 - The look-alike numbers for ROBOKOP differ a little from the earlier pages (45% of held-out edges against 37%, 0.63 and 0.19 against 0.70 and 0.20, rank correlation 0.81 over 66 relations against 0.86 over 40) because every stand-in is compared here, not 20 sampled ones, and relations are taken from all validation edges.
@@ -48,6 +49,7 @@ One row per graph. Every MRR is this project's residual + LayerNorm GAT on the g
 | Graph | Node features | Nodes with a look-alike | Held-out edges with a look-alike | MRR, all edges | MRR, edges with a look-alike | MRR, edges without | Share of the score left without | Per relation: MRR against look-alike share | Per relation: MRR against size | Per relation: MRR against rivals left | Per edge: reciprocal rank against overlap |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | ROBOKOP | text embeddings | 55% | 45% | 0.386 | 0.627 | 0.187 | 48% | 0.81 | 0.34 | 0.02 | 0.59 |
+| ROBOKOP | random vectors | 55% | 45% | 0.298 | 0.528 | 0.111 | 37% | 0.85 | 0.42 | -0.09 | 0.61 |
 | Hetionet | random vectors | 37% | 41% | 0.200 | 0.315 | 0.121 | 60% | 0.79 | 0.18 | -0.01 | 0.47 |
 | FB15k-237 | random vectors | 16% | 7% | 0.388 | 0.782 | 0.361 | 93% | 0.53 | -0.12 | -0.75 | 0.40 |
 
@@ -61,7 +63,7 @@ One row per graph. Every MRR is this project's residual + LayerNorm GAT on the g
 |---|---|---|---|---|---|---|---|---|
 | ROBOKOP | ROBOKOP baseline 1.0.5, filtered as in [results.md](../results.md) | see ROBOKOP | 316,952 | 7,392,256 | 207 | biolink categories | by node pair, 5% / 5% | SapBERT text embeddings and category flags |
 | Hetionet | v1.0; Himmelstein et al., eLife 2017, doi:10.7554/eLife.26726 | CC0 1.0 for the integrated graph; some of its 29 source databases carry their own terms (see the repository's licence table) | 47,031 | 2,250,197 | 24 | 11 | by node pair, 5% / 5% | fixed random vectors and type flags |
-| PrimeKG | Harvard Dataverse doi:10.7910/DVN/IXA7BM, version 2.1, file kg.csv | CC0 1.0 (Harvard Dataverse record) | | | | | | not finished: Harvard Dataverse refused every download of kg.csv on 26 December 2026, from the cluster and from the laptop (the file address redirects to a status page that answers 403). The loader and its tests are in place |
+| PrimeKG | Harvard Dataverse doi:10.7910/DVN/IXA7BM, version 2.1, file kg.csv | CC0 1.0 (Harvard Dataverse record) | | | | | | not finished: it could not be downloaded |
 | FB15k-237 | FB15K-237.2 (Microsoft Research release); Toutanova and Chen, CVSC 2015 | Microsoft Research Data License Agreement for the release; the underlying Freebase data is CC BY 2.5 | 14,541 | 310,116 | 237 | none | as published | fixed random vectors |
 
 ## 3. Look-alike structure
@@ -230,7 +232,8 @@ The look-alike pattern does not depend on how candidates are chosen. The model t
 
 ## 7. How it was run
 
-Everything ran on Hatteras (Slurm, CPUs only) except the ROBOKOP models, which were trained earlier on ASHE.
+Everything ran on Hatteras (Slurm, CPUs only) except the ROBOKOP models, which were trained earlier on ASHE. The ROBOKOP model trained on random vectors
+was ranked on Hatteras from its ASHE checkpoint, because the ASHE queue was taken for the whole day.
 
 - Sources were downloaded on the login node with `curl` into `~/cleangat/other-graphs/sources/<graph>/` (file list in `cleangat.external_graphs.SOURCES`).
 - The branch was pushed over SSH to a bare repository on the cluster, cloned into a run folder, and its environment built on the login node with `uv sync --python 3.12`.

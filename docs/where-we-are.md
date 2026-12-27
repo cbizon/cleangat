@@ -667,7 +667,8 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
 The look-alike analysis was repeated on two graphs built by other people, each
 converted to this project's input format with random node vectors and trained
 with the same GAT: Hetionet (biomedical) and FB15k-237 (Freebase). PrimeKG was
-planned and is not done, because its download was refused.
+planned and is not done: its only source, Harvard Dataverse, refused every
+download for the whole day.
 
 - **Every graph shows the mechanism.** A held-out edge is predicted better the
   closer its best look-alike in training, and a relation's MRR follows its
@@ -682,6 +683,11 @@ planned and is not done, because its download was refused.
   that is 80% the same, where MRR is above 0.8.
 - **Hetionet looks like ROBOKOP without the lipid block.** There the plain
   similarity baseline beats the GAT, 0.28 against 0.20.
+- **Without text, ROBOKOP looks like Hetionet.** The ROBOKOP model trained on
+  random vectors scores 0.30 against 0.39, and 0.11 against 0.19 on edges
+  without a look-alike (Hetionet: 0.12). Proportionally, text helps most where there
+  is no look-alike to copy. Without it the similarity baseline (0.37) is ahead of
+  the GAT on ROBOKOP too.
 - **FB15k-237 is the other end**: built so that held-out edges cannot be read
   off a near-copy, and the GAT is well ahead of the similarity baseline, 0.39
   against 0.26.
