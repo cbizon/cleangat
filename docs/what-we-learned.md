@@ -9,9 +9,10 @@ files the separate analyses wrote.*
 ## The short version
 
 - **Link prediction on ROBOKOP is mostly copying from look-alikes.** A
-  held-out edge is predicted well when some other node, with much the same
-  neighbours, already has that edge in training. How alike the closest such
-  node is predicts the score better than anything else we measured.
+  held-out edge between S and O is predicted well when training already
+  holds the same edge with a near-copy of S, or of O, in its place. How
+  close that nearest copy is predicts the score better than anything else we
+  measured.
 - **A lookup that does only that matches the GAT.** No model, no training:
   MRR 0.39 against the GAT's 0.39.
 - **It is not a property of the GAT.** Every kind of model we trained follows
@@ -76,23 +77,52 @@ Every model in this document is ranked on the same edges against the same
 999 candidates, and the rank of every edge is saved, so any two can be
 compared edge by edge.
 
-**What a look-alike is.** No model is involved in this.
+**What a look-alike is.** Everything in this part is read off the training
+edges. No model is involved, and the held-out edges are never used.
 
-- A node's **neighbourhood** is the set of its training edges, each written
-  as (relation, direction, the node at the other end).
-- The **overlap** of two nodes is the share of entries their neighbourhoods
-  have in common: the size of the intersection over the size of the union.
-  1 means identical edges, 0 means nothing shared.
-- For a held-out edge "S relation O", a **stand-in** is another node that
-  already has that edge in training: some S′ with "S′ relation O", or some
-  O′ with "S relation O′".
-- The edge's **closest look-alike** is the stand-in whose neighbourhood
-  overlaps most with the node it stands in for. That overlap is the number
-  on the horizontal axis of most figures below.
-- The edge **has a twin** if that overlap is at least 50%.
+*Two nodes can be compared.*
 
-The held-out edge is never in a training neighbourhood, so nothing here
-looks at the answer.
+- A node's **neighbourhood** is the list of its training edges, each written
+  from the node's point of view as (relation, direction, other node). For a
+  gene G that might be: (expressed_in, out, liver), (expressed_in, out,
+  kidney), (interacts_with, in, gene H).
+- The **overlap** of two nodes is how much of that list they share: the
+  number of entries both have, divided by the number either has. It runs
+  from 0 (nothing in common) to 1 (exactly the same edges).
+- Two nodes are **look-alikes** to the degree their overlap is high. A
+  node's "look-alikes at X" are the other nodes whose overlap with it is at
+  least X.
+
+*A held-out edge can then be asked: is there something to copy it from?*
+
+Take a held-out edge from subject S to object O with relation r, for example
+"gene G expressed_in spleen". A model could get it right by copying, in one
+of two ways:
+
+- **Copying from a node like S.** Some other node S′ has the edge "S′ r O" in
+  training: another gene that is expressed_in spleen. If S′ is a look-alike
+  of S, a model can reason "G is like S′, and S′ is expressed in spleen".
+- **Copying from a node like O.** Some other node O′ has the edge "S r O′" in
+  training: another tissue that G is expressed_in. If O′ is a look-alike of
+  O, a model can reason "spleen is like O′, and G is expressed in O′".
+
+Such an S′ or O′ is a **stand-in**: a node that is not part of the held-out
+edge, and that has in training the edge you get by putting it in place of S
+or of O. A held-out edge may have many stand-ins on each side, or none.
+
+Each stand-in is scored by its overlap with the node it replaces: S′ with S,
+or O′ with O.
+
+- The edge's **best stand-in overlap** is the highest of those scores, over
+  every stand-in on either side. It is one number per held-out edge, from 0
+  to 1, and it says how close the nearest thing to copy from is. The figures
+  label it "overlap of the edge's closest look-alike".
+- The edge **has a twin** when that number is at least 0.5.
+- An edge with **no stand-in** has nothing to copy from at all.
+
+So "look-alike" is always a relation between two nodes. When this document
+speaks of an edge having a look-alike or a twin, it means the edge has a
+stand-in that is a look-alike of the node it replaces.
 
 ## How we got here
 
@@ -173,8 +203,8 @@ jobs on Hatteras.
 ![The similarity baseline swept over its threshold, and against the GAT by look-alike overlap](figures/learned-similarity.png)
 
 Left: the lookup's MRR at each X, for the four scores. Right: the lookup and
-the GAT on the same edges, grouped by the overlap of the edge's closest
-look-alike.
+the GAT on the same edges, grouped by best stand-in overlap. "None" is the
+edges with no stand-in.
 
 **What came out.**
 
@@ -226,8 +256,8 @@ relations better. Two experiments tested it.
 
 ![The GAT trained on everything and with look-alikes thinned out](figures/learned-thinning.png)
 
-Each point is the MRR of the edges whose closest look-alike, in the full
-graph, had that overlap. The same edges for all three lines, from a sample
+Each point is the MRR of the edges with that best stand-in overlap,
+measured in the full graph. The same edges for all three lines, from a sample
 of 30,000. Bins with fewer than 200 edges are left off.
 
 **What came out.**
@@ -304,8 +334,8 @@ node it did not see in training. The last three share one scorer design and
 differ only in what it is given as a node's vector. The detail page calls
 "text and categories + scorer" "scorer alone".
 
-For the curve below, 60,000 test edges were sampled and grouped by the
-overlap of their closest look-alike.
+For the curve below, 60,000 test edges were sampled and grouped by their
+best stand-in overlap.
 
 ![MRR against the overlap of the closest look-alike, eight models](figures/learned-model-curves.png)
 
@@ -378,7 +408,9 @@ cannot do is not tested.
 ![With and without a look-alike, and the overlap curve, in four graphs](figures/learned-graphs.png)
 
 Left: the GAT's MRR on held-out edges with a look-alike (filled) and without
-(hollow). Right: its MRR by the overlap of the closest look-alike.
+(hollow). Right: its MRR by the edges' best stand-in overlap. Here "with a
+look-alike" means the edge has a twin: a stand-in sharing at least half its
+neighbourhood with the node it replaces.
 
 ![How many look-alikes nodes have, by graph and by family](figures/learned-redundancy.png)
 
