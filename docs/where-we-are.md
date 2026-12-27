@@ -662,6 +662,56 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
   nearly the same value, so "the strongest 1%" is an arbitrary 1,589 of them
   and no rule can score well. Precision is the wrong measure there.
 
+### 9.7 Is the dependence on look-alikes the GAT's? No, but the GAT uses them poorly.
+
+Background, from [what the validation MRR averages over](pilot/relation-scores.md)
+and [training without twins](pilot/no-twins.md): how well the GAT predicts a
+held-out edge follows whether some other node already has that edge in
+training and has a similar training neighbourhood (a **twin** when the two
+neighbourhoods overlap by half or more). A relation's score follows its share
+of such edges and not its size.
+
+To see whether that is the GAT's doing, six other models were trained on the
+same edges with the same negatives and ranked on the same test edges against
+the same candidates. Test MRR, one seed each:
+
+| Model | What it reads | All edges | Edges without a twin | Rank correlation of relation MRR with twin share |
+|---|---|---|---|---|
+| GAT, plain | text, categories, neighbours | 0.331 | 0.155 | 0.82 |
+| GAT, residual + LayerNorm | text, categories, neighbours | 0.385 | 0.199 | 0.82 |
+| R-GCN in place of the GAT layers | text, categories, neighbours | 0.371 | 0.211 | 0.83 |
+| The GAT's scorer alone | text and categories, no graph | 0.328 | 0.152 | 0.82 |
+| node2vec, then the GAT's scorer | a frozen vector from random walks | 0.258 | 0.099 | 0.89 |
+| RotatE | a free vector per node | 0.454 | 0.252 | 0.87 |
+| DistMult | a free vector per node | 0.543 | 0.329 | 0.87 |
+| Free vectors under the GAT's scorer | a free vector per node | 0.483 | 0.248 | 0.89 |
+
+- **Every model depends on likeness the same way.** Relation MRR follows twin
+  share (0.82 to 0.89) and not relation size (0.11 to 0.34), and per-edge MRR
+  rises with the overlap of the closest look-alike for all of them.
+- **A model that reads no graph shows it too.** The scorer on text and
+  categories alone matches the plain GAT. Nodes with look-alike neighbourhoods
+  have look-alike text.
+- **Plain embedding models beat both GATs**, overall and on edges without a
+  twin. Their lead is on edges with a partial look-alike (20 to 50% overlap).
+  Where an edge has next to none, every model is at 0.09 to 0.19.
+- **The shortfall is in where the GAT's node vectors come from, not in its
+  layer or its scorer.** An R-GCN layer in place of the GAT layer gives about
+  the same score. Free vectors under the GAT's own scorer beat the GAT by 0.10.
+- **Some large relations the GAT cannot do, DistMult can**: `has_adverse_event`
+  0.51 against 0.08, `causes` 0.49 against 0.10, `expressed_in` 0.84 against
+  0.23. The GAT is ahead on hierarchy-like relations such as `subclass_of`
+  (0.64 against 0.43), which text helps with.
+- **`regulates` is near chance for every model** (0.02 to 0.06, with 244,000
+  training edges). That is not the GAT's fault.
+- Limits: one seed each; the embedding models got the GAT's 4 negatives per
+  positive and 50 epochs, less than they are usually given; ranks are against
+  999 sampled candidates. Free vectors cannot predict for a node not seen in
+  training, which is what an encoder over text is for; no test node here is
+  unseen.
+
+Detail: [pilot/other-models.md](pilot/other-models.md).
+
 ## 10. Where this leaves the project, and what needs deciding
 
 **What now looks settled:**
@@ -777,6 +827,7 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
   [whether the loss cares which way channels point](pilot/rotation.md),
   [what the validation MRR averages over](pilot/relation-scores.md),
   [training without twins](pilot/no-twins.md),
+  [other kinds of model on the same edges](pilot/other-models.md),
   [labelling principal directions](pilot/principal-directions-labelled.md),
   [every rule and what it uses](pilot/rule-kinds.md) and
   [how the blinding held](pilot/blinding.md).

@@ -312,10 +312,12 @@ def page(test: dict, valid: dict) -> str:
         "  margin ranking loss; cross-entropy is used here, as for everything else.",
         "- **The scorer alone.** Not asked for, and free: the GAT with no layers is its scorer over each node's own text and categories.",
         "  It says what the inputs give before any graph is read.",
+        "- **Free vectors under the GAT's scorer.** Added once DistMult was seen to beat the GAT. DistMult differs from the GAT in two ways: its vectors are",
+        "  free, and its score is a product. This changes only the first.",
         "",
         "**What was tuned**",
         "",
-        "- The learning rate of RotatE and DistMult, over two values: 0.001 (PyG's example) and 0.01 (because 50 epochs is short for 0.001).",
+        "- The learning rate of RotatE, DistMult and the free vectors under the scorer, over two values: 0.001 (PyG's example) and 0.01 (because 50 epochs is short for 0.001).",
         "  The better by validation is used.",
         "",
         *tuned_table(test),
@@ -468,19 +470,26 @@ def answer(test: dict, valid: dict) -> list[str]:
         say(abs(models["rgcn"]["correlation"]["twins"] - models[REFERENCE]["correlation"]["twins"]) <= 0.1, "the R-GCN follows twin share as the GAT does", lambda: [
             f"- **Swapping the GAT layer for an R-GCN layer changes little.** With everything else the same it scores {edge('rgcn'):.3f}, {_compared(edge('rgcn'), edge(REFERENCE))} the GAT's {edge(REFERENCE):.3f},",
             f"  and {group('rgcn', 'no_twin'):.3f} on edges without a twin, {_compared(group('rgcn', 'no_twin'), group(REFERENCE, 'no_twin'))} the GAT's {group(REFERENCE, 'no_twin'):.3f}. It follows twin share at {models['rgcn']['correlation']['twins']:.2f}.",
-            "  So attention is not what limits the GAT. What the two share is an encoder over text followed by a scorer that sees each node's vector separately."])
+            "  So attention is not what limits the GAT. What the two share is an encoder over text followed by a scorer that sees each node's vector separately."
+            + (" Its best epoch was its last, so a longer run might add a little." if test["tuning"]["rgcn"][models["rgcn"]["run"]]["epoch"] == test["tuning"]["rgcn"][models["rgcn"]["run"]]["epochs"] else "")])
+    if "mlp" in models and "distmult" in models:
+        say(edge("mlp") > edge(REFERENCE) + 0.03 and group("mlp", "no_twin") > group(REFERENCE, "no_twin") + 0.02 and edge("mlp") < edge("distmult"),
+            "free vectors under the GAT's scorer beat the GAT", lambda: [
+            f"- **The GAT's scorer is not what holds it back.** A free vector per node under the GAT's own scorer scores {edge('mlp'):.3f}, and {group('mlp', 'no_twin'):.3f} on edges without a twin:",
+            f"  above the GAT ({edge(REFERENCE):.3f} and {group(REFERENCE, 'no_twin'):.3f}) with the same scorer, and below DistMult ({edge('distmult'):.3f} and {group('distmult', 'no_twin'):.3f}). So most of the gap between the GAT and DistMult",
+            "  is in where the node vectors come from. A vector the model is free to place does better than one computed from the node's text and neighbours,",
+            "  on a split where every test node was seen in training. DistMult's product adds something on top."])
     if "node2vec_mlp" in models and "features_mlp" in models:
         say(edge("node2vec_mlp") < edge("features_mlp"), "node2vec with the scorer is below the scorer on text", lambda: [
-            f"- **Structure alone is not what makes the embedding models good.** node2vec vectors with the GAT's scorer score {edge('node2vec_mlp'):.3f}, below the scorer on text ({edge('features_mlp'):.3f}), and follow twin share",
-            f"  most closely of all ({models['node2vec_mlp']['correlation']['twins']:.2f}). DistMult and RotatE differ from it in two ways at once: their vectors are trained on the task, and their score multiplies the two",
-            "  vectors instead of adding them inside one hidden layer. These runs do not say which matters."])
+            f"- **Free vectors have to be trained on the task.** node2vec vectors, frozen, under the same scorer score {edge('node2vec_mlp'):.3f}, below the scorer on text ({edge('features_mlp'):.3f}),",
+            f"  and follow twin share most closely of all ({models['node2vec_mlp']['correlation']['twins']:.2f})."])
     bullets += [
         "",
         "**So:** the dependence of prediction on likeness belongs to link prediction on this graph, and a model needs no graph to show it. What is specific to the",
         "GAT" + (", and to the R-GCN built the same way," if "rgcn" in models else "") + " is that it turns likeness into predictions poorly: it needs a near-copy where DistMult makes do with a partial one.",
         "The relations nobody can predict are not the GAT's fault either.",
         "",
-        "Not tested here, and the natural next step: whether the GAT's shortfall is its scorer or its encoder. A GAT with a DistMult-style score, or with a free",
-        "vector per node beside the text, would say.",
+        "Not tested here, and the natural next step: a GAT whose input is a free vector per node beside the text. If the shortfall is in where the vectors",
+        "come from, that should close most of it. It would also give up predicting for nodes not seen in training, which is what an encoder over text is for.",
     ]
     return bullets
