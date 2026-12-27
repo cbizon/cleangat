@@ -32,7 +32,7 @@ def _gat(inputs_dir, out, split):
     torch.manual_seed(0)
     model = GATLinkPredictor(ModelConfig(in_dim=inputs.feature_dim, num_relations=inputs.num_relations, hidden=8, heads=2, layers=1))
     triples = inputs.triples[split]
-    metrics = evaluate.ranking_metrics(model, torch.randn(inputs.num_nodes, 8), triples, pools, known, np.random.default_rng(0), num_candidates=CANDIDATES)
+    metrics = evaluate.ranking_metrics(evaluate.embedding_scorer(model, torch.randn(inputs.num_nodes, 8)), triples, pools, known, np.random.default_rng(0), num_candidates=CANDIDATES)
     np.savez(out / f"gat_{split}.npz", src=triples.src, rel=triples.rel, dst=triples.dst, ranks=metrics.ranks, rivals=metrics.rivals)
     (out / f"gat_{split}.json").write_text(json.dumps({"split": split, **metrics.to_dict()}))
     return out / f"gat_{split}.npz", out / f"gat_{split}.json"

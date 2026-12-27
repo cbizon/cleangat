@@ -246,15 +246,14 @@ where everything we trained is poor.
 
 ## Where the detail is
 
-Each investigation has its own page and branch; none is merged into this
-branch yet, so these links work once they are.
-
-| Question | Page | Branch |
-|---|---|---|
-| Does similarity alone match the GAT? | `docs/pilot/similarity-baseline.md` | `claude/similarity-baseline-daca18` |
-| Is it a ROBOKOP problem? | `docs/pilot/other-graphs.md` | `claude/other-graphs-ec9999` |
-| Is it a GAT problem? | `docs/pilot/other-models.md` | `claude/other-models-8b58fd` |
-| Per-relation scores, twins, thinning | `docs/pilot/relation-scores.md`, `docs/pilot/no-twins.md` | `claude/training-balance-ee5e3a` |
-| What "clean" can mean; merged graph | `docs/pilot/clean.md`, `docs/pilot/stable.md`, `docs/pilot/relations.md` | `claude/clean-units-c26ea9` |
-| Why the lipids stand out | [pilot/lipids.md](pilot/lipids.md) | this branch |
-| Rotation, removal, seeds, no text | [pilot/rotation.md](pilot/rotation.md), [pilot/runs.md](pilot/runs.md) | this branch |
+| Question | Page |
+|---|---|
+| Does similarity alone match the GAT? | [pilot/similarity-baseline.md](pilot/similarity-baseline.md) |
+| Is it a ROBOKOP problem? | [pilot/other-graphs.md](pilot/other-graphs.md) |
+| Is it a GAT problem? | [pilot/other-models.md](pilot/other-models.md) |
+| Per-relation scores and twins | [pilot/relation-scores.md](pilot/relation-scores.md) |
+| Training with look-alikes thinned out | [pilot/no-twins.md](pilot/no-twins.md) |
+| What "clean" can mean | [pilot/clean.md](pilot/clean.md), [pilot/stable.md](pilot/stable.md), [pilot/relations.md](pilot/relations.md) |
+| Why the lipids stand out | [pilot/lipids.md](pilot/lipids.md) |
+| Rotation and removal | [pilot/rotation.md](pilot/rotation.md) |
+| A second seed, and no text | [pilot/runs.md](pilot/runs.md) |

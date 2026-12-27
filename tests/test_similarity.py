@@ -167,7 +167,7 @@ def test_the_replay_draws_the_candidates_and_ties_of_the_gat_evaluation(inputs_d
 
     model = Constant(ModelConfig(in_dim=inputs.feature_dim, num_relations=inputs.num_relations, hidden=8, heads=2, layers=1))
     batch = 16  # several batches, so the order of draws across batches is tested
-    gat = evaluate.ranking_metrics(model, torch.zeros(inputs.num_nodes, 8), valid, pools, known, np.random.default_rng(3),
+    gat = evaluate.ranking_metrics(evaluate.embedding_scorer(model, torch.zeros(inputs.num_nodes, 8)), valid, pools, known, np.random.default_rng(3),
                                    num_candidates=CANDIDATES, batch_size=batch)
     seen = 0
     for start, stop, corrupt_object, candidates, tie in replay_candidates(valid, pools, np.random.default_rng(3), CANDIDATES, batch):
