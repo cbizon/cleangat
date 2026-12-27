@@ -470,6 +470,8 @@ def answer(test: dict, valid: dict) -> list[str]:
         say(abs(models["rgcn"]["correlation"]["twins"] - models[REFERENCE]["correlation"]["twins"]) <= 0.1, "the R-GCN follows twin share as the GAT does", lambda: [
             f"- **Swapping the GAT layer for an R-GCN layer changes little.** With everything else the same it scores {edge('rgcn'):.3f}, {_compared(edge('rgcn'), edge(REFERENCE))} the GAT's {edge(REFERENCE):.3f},",
             f"  and {group('rgcn', 'no_twin'):.3f} on edges without a twin, {_compared(group('rgcn', 'no_twin'), group(REFERENCE, 'no_twin'))} the GAT's {group(REFERENCE, 'no_twin'):.3f}. It follows twin share at {models['rgcn']['correlation']['twins']:.2f}.",
+            f"  The one clear difference is on near-copies: at 80 to 90% overlap it scores {models['rgcn']['curve'][8]['mrr']:.2f} against the GAT's {models[REFERENCE]['curve'][8]['mrr']:.2f}, and the three lipid relations are where it loses",
+            f"  ground; with those set aside it is level ({models['rgcn']['without_lipid']['edge']['mrr']:.3f} against {models[REFERENCE]['without_lipid']['edge']['mrr']:.3f}).",
             "  So attention is not what limits the GAT. What the two share is an encoder over text followed by a scorer that sees each node's vector separately."
             + (" Its best epoch was its last, so a longer run might add a little." if test["tuning"]["rgcn"][models["rgcn"]["run"]]["epoch"] == test["tuning"]["rgcn"][models["rgcn"]["run"]]["epochs"] else "")])
     if "mlp" in models and "distmult" in models:

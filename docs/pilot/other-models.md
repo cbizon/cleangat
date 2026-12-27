@@ -31,6 +31,8 @@ This page trains other kinds of model on the same edges and reads them the same 
   task, not the GAT.
 - **Swapping the GAT layer for an R-GCN layer changes little.** With everything else the same it scores 0.371, about the same as the GAT's 0.385,
   and 0.211 on edges without a twin, about the same as the GAT's 0.199. It follows twin share at 0.83.
+  The one clear difference is on near-copies: at 80 to 90% overlap it scores 0.82 against the GAT's 0.96, and the three lipid relations are where it loses
+  ground; with those set aside it is level (0.296 against 0.291).
   So attention is not what limits the GAT. What the two share is an encoder over text followed by a scorer that sees each node's vector separately. Its best epoch was its last, so a longer run might add a little.
 - **The GAT's scorer is not what holds it back.** A free vector per node under the GAT's own scorer scores 0.483, and 0.248 on edges without a twin:
   above the GAT (0.385 and 0.199) with the same scorer, and below DistMult (0.543 and 0.329). So most of the gap between the GAT and DistMult
