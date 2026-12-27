@@ -15,10 +15,10 @@ files the separate analyses wrote.*
   measured.
 - **A lookup that does only that matches the GAT.** No model, no training:
   MRR 0.39 against the GAT's 0.39.
-- **It is not a property of the GAT.** Every kind of model we trained follows
-  the same curve. The GAT is among the worse ones at using it: models that
+- **Depending on look-alikes is not special to the GAT.** Every kind of model
+  we trained follows the same curve. The GAT is among the worse ones at using it: models that
   learn a free vector per node beat it clearly.
-- **It is not a property of ROBOKOP, but ROBOKOP is the extreme case.** The
+- **Nor is it special to ROBOKOP, though ROBOKOP is the extreme case.** The
   same curve appears in Hetionet, ogbl-biokg and FB15k-237. What differs is
   how many held-out edges have a look-alike: 45% in ROBOKOP, 7% in
   FB15k-237.
@@ -214,7 +214,7 @@ edges with no stand-in.
 - **Weighting look-alikes by how close they are fixes that.** Summed squared
   overlap reaches 0.394 at X = 0.1, against the GAT's 0.386, and hardly
   needs a threshold: with no threshold at all it scores 0.374.
-- **It holds on the test split:** 0.393 against 0.385.
+- **The lookup matches the GAT on the test split too:** 0.393 against 0.385.
 - **By relation they are not the same.** The lookup is ahead by more than
   0.02 in 38 of 76 relations and the GAT in 20, though they agree on which
   relations are easy (rank correlation 0.80).
@@ -297,7 +297,7 @@ One limit: even thinned at 50%, 3% of the tested edges still have a twin,
 because of the 5-neighbour floor and because families were formed in one
 pass.
 
-## 4. It is not the GAT, and the GAT is not good at it
+## 4. Every kind of model depends on look-alikes, and the GAT uses them worse than free vectors do
 
 **What was done.** Six more models were trained on the same training edges
 and ranked on the same test edges and candidates as the two GATs. All use
@@ -372,9 +372,10 @@ dots are the sampled edges with no twin in training (63% of the sample).
   (0.48) and RotatE (0.45) beat both GATs (0.38 and 0.33), on all edges and
   on the edges without a twin. Their lead is on edges with a partial
   look-alike, 20 to 70% overlap.
-- **It is not attention.** The R-GCN scores 0.37 against the GAT's 0.38.
-- **It is not the scorer.** Free vectors under the same scorer design beat
-  the GAT by 0.10. The shortfall is in where the node vectors come from:
+- **Attention is not the reason the GAT trails.** The R-GCN, which has none,
+  scores 0.37 against the GAT's 0.38.
+- **Nor is the scorer.** Free vectors under the same scorer design beat the
+  GAT by 0.10. The shortfall is in where the node vectors come from:
   building them from text and neighbours does worse than learning them
   freely.
 - **Reading the graph adds little over not reading it.** Text and
@@ -413,7 +414,7 @@ anything low. The R-GCN's best epoch was its last, so it had not levelled
 off. No test node is unseen in training, so the one thing free vectors
 cannot do is not tested.
 
-## 5. It is not ROBOKOP, but ROBOKOP is the extreme
+## 5. Other graphs show the same dependence, and ROBOKOP is the extreme case
 
 **What was done.** The same analysis on three graphs built by other people.
 
