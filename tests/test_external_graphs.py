@@ -14,6 +14,7 @@ from cleangat.external_graphs import (
     random_vectors,
     read_fb15k237,
     read_hetionet,
+    read_ogbl_biokg,
     read_optimuskg,
     read_primekg,
     unique_edges,
@@ -96,6 +97,44 @@ def test_read_primekg_folds_the_two_directions(primekg_dir):
     edges = {(graph.node_names[s], graph.relation_names[r], graph.node_names[o]) for s, r, o in zip(src, rel, dst)}
     # one edge per pair of rows; "disease" sorts before "drug" and before "gene/protein", so those relations point from the disease
     assert edges == {("PHYHIP", "protein_protein", "KIF15"), ("pain", "indication", "aspirin, plain"), ("pain", "disease_protein", "KIF15")}
+
+
+def write_gz(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt") as handle:
+        handle.write(text)
+
+
+@pytest.fixture
+def biokg_dir(tmp_path):
+    directory = tmp_path / "ogb"
+    raw, mapping = directory / "biokg" / "raw", directory / "biokg" / "mapping"
+    write_gz(raw / "num-node-dict.csv.gz", "drug,protein\n2,3\n")
+    write_gz(raw / "triplet-type-list.csv.gz", "drug,drug-protein,protein\nprotein,protein-protein_reaction,protein\n")
+    write_gz(mapping / "drug_entidx2name.csv.gz", "ent idx,ent name\n0,CID1\n1,CID2\n")
+    write_gz(mapping / "protein_entidx2name.csv.gz", "ent idx,ent name\n0,10\n1,20\n2,30\n")
+    write_gz(raw / "relations" / "drug___drug-protein___protein" / "edge.csv.gz", "0,2\n1,0\n")
+    write_gz(raw / "relations" / "protein___protein-protein_reaction___protein" / "edge.csv.gz", "0,1\n")
+    return directory
+
+
+def test_read_ogbl_biokg_lays_node_types_end_to_end(biokg_dir):
+    graph = read_ogbl_biokg(biokg_dir)
+    assert graph.node_ids == ["drug:CID1", "drug:CID2", "protein:10", "protein:20", "protein:30"]
+    assert graph.node_types == ["drug", "drug", "protein", "protein", "protein"] and graph.node_names[2] == "10"
+    assert graph.relation_names == ["drug-protein", "protein-protein_reaction"]
+    # drug 0 -> protein 2 is node 0 -> node 4; protein 0 -> protein 1 is node 2 -> node 3
+    assert list(zip(graph.src.tolist(), graph.rel.tolist(), graph.dst.tolist())) == [(0, 0, 4), (1, 0, 2), (2, 1, 3)]
+    assert graph.split is None and graph.notes["edge_rows"] == 3
+
+
+def test_read_ogbl_biokg_rejects_bad_numbering_and_endpoints(biokg_dir):
+    write_gz(biokg_dir / "biokg" / "raw" / "relations" / "drug___drug-protein___protein" / "edge.csv.gz", "0,3\n")
+    with pytest.raises(ValueError, match="beyond its node type"):
+        read_ogbl_biokg(biokg_dir)
+    write_gz(biokg_dir / "biokg" / "mapping" / "drug_entidx2name.csv.gz", "ent idx,ent name\n0,CID1\n2,CID2\n")
+    with pytest.raises(ValueError, match="does not number"):
+        read_ogbl_biokg(biokg_dir)
 
 
 @pytest.fixture

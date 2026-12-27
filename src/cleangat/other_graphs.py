@@ -24,8 +24,8 @@ import numpy as np
 
 from cleangat.external_graphs import SOURCES
 
-GRAPHS = {"robokop": "ROBOKOP", "hetionet": "Hetionet", "optimuskg": "OptimusKG", "primekg": "PrimeKG", "fb15k237": "FB15k-237"}
-COLOURS = {"robokop": "#191919", "hetionet": "#257de0", "optimuskg": "#00b894", "primekg": "#9b59b6", "fb15k237": "#f47230"}
+GRAPHS = {"robokop": "ROBOKOP", "hetionet": "Hetionet", "ogbl_biokg": "ogbl-biokg", "optimuskg": "OptimusKG", "primekg": "PrimeKG", "fb15k237": "FB15k-237"}
+COLOURS = {"robokop": "#191919", "hetionet": "#257de0", "ogbl_biokg": "#c0392b", "optimuskg": "#00b894", "primekg": "#9b59b6", "fb15k237": "#f47230"}
 MODELS = {"gat_residual": "GAT, residual + LayerNorm", "gat_plain": "GAT, plain", "similarity": "Similarity baseline"}
 RUNS = {
     "residual_layernorm": "GAT, residual + LayerNorm",

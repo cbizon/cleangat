@@ -1,8 +1,8 @@
 """Graphs built by other people, converted to this project's GAT input format.
 
 Graphs to ask whether what the ROBOKOP models show is a property of ROBOKOP:
-Hetionet, PrimeKG and its successor OptimusKG (biomedical) and FB15k-237
-(Freebase, not biomedical). ``SOURCES`` records where each comes from, its version and its
+Hetionet, ogbl-biokg, PrimeKG and its successor OptimusKG (biomedical) and
+FB15k-237 (Freebase, not biomedical). ``SOURCES`` records where each comes from, its version and its
 licence. Each reader takes a directory holding the files as downloaded and
 returns a ``RawGraph``; ``write_inputs`` turns that into the directory
 ``graph_data.load_inputs`` reads.
@@ -19,6 +19,8 @@ Choices that apply to all three:
     every node and says nothing.
   - **Splits.** Hetionet and PrimeKG are split as ROBOKOP was: by unordered
     node pair, 5% validation and 5% test (``gat_inputs.split_by_pair``).
+    So is ogbl-biokg: its own random split is by edge, which would let a
+    held-out edge be read off another edge between the same two nodes.
     FB15k-237 keeps its published train/valid/test files.
   - **One edge per (subject, relation, object).** OptimusKG marks some edges
     as undirected; those are pointed the same way as PrimeKG's, described
@@ -65,6 +67,13 @@ SOURCES = {
         "licence": "CC0 1.0 (Harvard Dataverse record)",
         "citation": "Chandak, Huang and Zitnik, Scientific Data 2023, doi:10.1038/s41597-023-01960-3",
         "files": {"kg.csv": "https://dataverse.harvard.edu/api/access/datafile/6180620"},
+    },
+    "ogbl_biokg": {
+        "title": "ogbl-biokg",
+        "version": "Open Graph Benchmark, ogbl-biokg release v1 (biokg.zip, raw files)",
+        "licence": "CC0 1.0 (OGB dataset licence table)",
+        "citation": "Hu et al., Open Graph Benchmark, NeurIPS 2020, arXiv:2005.00687",
+        "files": {"biokg.zip": "http://snap.stanford.edu/ogb/data/linkproppred/biokg.zip, unpacked: biokg/raw and biokg/mapping are read"},
     },
     "optimuskg": {
         "title": "OptimusKG",
@@ -150,6 +159,45 @@ def read_primekg(source_dir: Path) -> RawGraph:
                     notes={"edge_rows": len(src), "orientation": "from the node whose (type, index) sorts first"})
 
 
+def read_ogbl_biokg(source_dir: Path) -> RawGraph:
+    """ogbl-biokg from its unpacked raw files: one edge list per (head type, relation, tail type).
+
+    Nodes are numbered within their type in the source; here the types are
+    laid end to end in the order of ``num-node-dict``. A node's id and name
+    are its source identifier from ``mapping`` (a PubChem CID, an Entrez gene
+    id, a UMLS CUI, a GO id); the release has no readable names.
+    """
+    raw, mapping = source_dir / "biokg" / "raw", source_dir / "biokg" / "mapping"
+    with gzip.open(raw / "num-node-dict.csv.gz", "rt", newline="") as handle:
+        type_names, counts = list(csv.reader(handle))
+    offset, ids, names, types = {}, [], [], []
+    for type_name, count in zip(type_names, counts):
+        offset[type_name] = len(ids)
+        with gzip.open(mapping / f"{type_name}_entidx2name.csv.gz", "rt", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        if [int(row["ent idx"]) for row in rows] != list(range(int(count))):
+            raise ValueError(f"The {type_name} mapping does not number its {count} nodes from 0")
+        ids += [f"{type_name}:{row['ent name']}" for row in rows]
+        names += [row["ent name"] for row in rows]
+        types += [type_name] * len(rows)
+    with gzip.open(raw / "triplet-type-list.csv.gz", "rt", newline="") as handle:
+        triplets = [tuple(row) for row in csv.reader(handle)]
+    relation_names = [relation for _, relation, _ in triplets]
+    if len(set(relation_names)) != len(relation_names):
+        raise ValueError("A relation name is used for more than one pair of node types")
+    src, rel, dst = [], [], []
+    for index, (head, relation, tail) in enumerate(triplets):
+        with gzip.open(raw / "relations" / f"{head}___{relation}___{tail}" / "edge.csv.gz", "rt") as handle:
+            edges = np.loadtxt(handle, delimiter=",", dtype=np.int64, ndmin=2)
+        if len(edges) and (edges[:, 0].max() >= int(counts[type_names.index(head)]) or edges[:, 1].max() >= int(counts[type_names.index(tail)])):
+            raise ValueError(f"{relation} has an endpoint beyond its node type's count")
+        src.append(edges[:, 0] + offset[head])
+        dst.append(edges[:, 1] + offset[tail])
+        rel.append(np.full(len(edges), index, dtype=np.int64))
+    src, rel, dst = np.concatenate(src), np.concatenate(rel), np.concatenate(dst)
+    return RawGraph(ids, names, types, src, rel, dst, relation_names, notes={"edge_rows": len(src), "edges_as_listed": "no direction is folded"})
+
+
 def read_optimuskg(source_dir: Path) -> RawGraph:
     """OptimusKG from its gold ``nodes.parquet`` and ``edges.parquet``.
 
@@ -208,7 +256,7 @@ def read_fb15k237(source_dir: Path) -> RawGraph:
     )
 
 
-READERS = {"hetionet": read_hetionet, "primekg": read_primekg, "optimuskg": read_optimuskg, "fb15k237": read_fb15k237}
+READERS = {"hetionet": read_hetionet, "ogbl_biokg": read_ogbl_biokg, "primekg": read_primekg, "optimuskg": read_optimuskg, "fb15k237": read_fb15k237}
 
 
 def random_vectors(num_nodes: int, seed: int, dim: int = FEATURE_DIM, length: float = ROW_LENGTH, chunk: int = 32768) -> np.ndarray:
@@ -308,7 +356,7 @@ def file_digests(source_dir: Path, names: list[str]) -> dict[str, str]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Convert Hetionet, PrimeKG, OptimusKG or FB15k-237 to GAT inputs with random node vectors")
+    parser = argparse.ArgumentParser(description="Convert Hetionet, ogbl-biokg, PrimeKG, OptimusKG or FB15k-237 to GAT inputs with random node vectors")
     parser.add_argument("graph", choices=sorted(READERS))
     parser.add_argument("--source-dir", type=Path, required=True, help="directory holding the files listed in SOURCES for this graph")
     parser.add_argument("--output-dir", type=Path, required=True)
