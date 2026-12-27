@@ -73,6 +73,8 @@ class TrainConfig:
     max_batches_per_epoch: int | None = None
     exclude_nodes: Path | None = None
     uniform_negatives: float = 0.0
+    node_vectors: bool = False  # a learned vector per node, added to the input
+    features: bool = True  # read each node's text and categories
 
     def to_dict(self) -> dict:
         out = asdict(self)
@@ -80,7 +82,7 @@ class TrainConfig:
         out["exclude_nodes"] = None if self.exclude_nodes is None else str(self.exclude_nodes)
         return out
 
-    def model_config(self, in_dim: int, num_relations: int) -> ModelConfig:
+    def model_config(self, in_dim: int, num_relations: int, num_nodes: int) -> ModelConfig:
         return ModelConfig(
             in_dim=in_dim,
             num_relations=num_relations,
@@ -91,6 +93,8 @@ class TrainConfig:
             layernorm=self.layernorm,
             encoder=self.encoder,
             num_bases=self.num_bases,
+            node_vectors=num_nodes if self.node_vectors else 0,
+            features=self.features,
         )
 
 
@@ -167,12 +171,13 @@ def encode_batch(
     exclude = np.stack([scored.src, scored.dst])
     subgraph = sample_subgraph(graph, seeds, fanouts, rng, exclude_pairs=exclude)
     nodes = torch.as_tensor(subgraph.nodes, device=device)
-    x = node_features(text, categories, index=nodes, dtype=model.input_proj.weight.dtype)
+    x = node_features(text, categories, index=nodes, dtype=model.dtype) if model.config.features else None
     h = model.encode(
         x,
         torch.as_tensor(subgraph.src, device=device),
         torch.as_tensor(subgraph.dst, device=device),
         torch.as_tensor(subgraph.edge_type, device=device),
+        node_ids=nodes,
     )
     local_src = torch.as_tensor(np.searchsorted(seeds, scored.src), device=device)
     local_dst = torch.as_tensor(np.searchsorted(seeds, scored.dst), device=device)
@@ -304,7 +309,7 @@ def train(config: TrainConfig) -> dict:
     tensors = (text, categories)
 
     torch.manual_seed(config.seed)
-    model = GATLinkPredictor(config.model_config(inputs.feature_dim, inputs.num_relations)).to(device)
+    model = GATLinkPredictor(config.model_config(inputs.feature_dim, inputs.num_relations, inputs.num_nodes)).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
     rng = np.random.default_rng(config.seed)
 
@@ -369,6 +374,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--device", default=defaults.device)
     parser.add_argument("--max-batches-per-epoch", type=int, default=None)
     parser.add_argument("--exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out of training and validation")
+    parser.add_argument("--node-vectors", action="store_true", help="learn a vector for every node and add it to the model's input")
+    parser.add_argument("--no-features", dest="features", action="store_false", help="do not read node text or categories; needs --node-vectors")
     parser.add_argument("--uniform-negatives", type=float, default=defaults.uniform_negatives,
                         help="share of negatives corrupted with a node drawn uniformly from all nodes instead of from the relation's own")
 

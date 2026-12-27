@@ -6,7 +6,7 @@ import torch
 
 from cleangat import train as train_module
 from cleangat.graph_data import KnownTriples, RelationPools, Triples, build_message_graph, load_inputs, pair_keys
-from cleangat.model import GATLinkPredictor
+from cleangat.model import GATLinkPredictor, ModelConfig
 from cleangat.train import (
     TrainConfig,
     check_resumable,
@@ -81,7 +81,7 @@ def test_encode_batch_hides_every_scored_pair(inputs_dir, monkeypatch):
     """Positives and negatives alike lose their edges, so neither presence nor absence leaks the label."""
     inputs = load_inputs(inputs_dir)
     graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
-    model = GATLinkPredictor(_config(inputs_dir, inputs_dir).model_config(inputs.feature_dim, inputs.num_relations))
+    model = GATLinkPredictor(_config(inputs_dir, inputs_dir).model_config(inputs.feature_dim, inputs.num_relations, inputs.num_nodes))
     scored = inputs.triples["train"].take(np.arange(16))
 
     captured = {}
@@ -106,7 +106,7 @@ def test_encode_batch_returns_rows_for_each_scored_triple(inputs_dir):
     inputs = load_inputs(inputs_dir)
     graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
     config = _config(inputs_dir, inputs_dir)
-    model = GATLinkPredictor(config.model_config(inputs.feature_dim, inputs.num_relations))
+    model = GATLinkPredictor(config.model_config(inputs.feature_dim, inputs.num_relations, inputs.num_nodes))
     scored = inputs.triples["train"].take(np.arange(12))
     h_src, h_dst, rel = encode_batch(
         model, torch.from_numpy(inputs.text), torch.from_numpy(inputs.categories), graph, scored,
@@ -368,3 +368,53 @@ def test_a_checkpoint_from_before_the_encoder_option_resumes_as_a_gat_and_not_as
     train_module.check_resumable(saved, config)
     with pytest.raises(ValueError, match="encoder"):
         train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", encoder="rgcn"))
+
+
+@pytest.mark.parametrize("features", [True, False])
+def test_a_learned_vector_per_node_trains_validates_resumes_and_is_evaluated(inputs_dir, tmp_path, capsys, features):
+    """The vector has to reach training batches, full-graph validation, the checkpoint and a later evaluation alike."""
+    from cleangat.evaluate import evaluate_checkpoint
+    from cleangat.extract import load_model
+
+    output = tmp_path / "run"
+    config = _config(inputs_dir, output, node_vectors=True, features=features, epochs=8, eval_every=8, eval_triples=20, eval_candidates=10)
+    train(config)
+    rows = [json.loads(line) for line in (output / "metrics.jsonl").read_text().splitlines()]
+    assert rows[-1]["loss"] < rows[0]["loss"] and 0 < rows[-1]["valid"]["mrr"] <= 1
+    saved = torch.load(output / "checkpoint_epoch_0008.pt", weights_only=False)
+    inputs = load_inputs(inputs_dir)
+    assert saved["model_config"]["node_vectors"] == inputs.num_nodes and saved["model_config"]["features"] is features
+    assert ("input_proj.weight" in saved["model_state"]) is features
+    model = load_model(output / "checkpoint_epoch_0008.pt", torch.device("cpu"))[0]
+    start = GATLinkPredictor(model.config)
+    assert not torch.equal(model.node_emb.weight, start.node_emb.weight) and model.node_emb.weight.shape == (inputs.num_nodes, 8)
+    result = evaluate_checkpoint(inputs_dir, output / "checkpoint_epoch_0008.pt", "test", torch.device("cpu"), num_candidates=10, seed=0, limit=None)
+    assert 0 < result["mrr"] <= 1
+    train(_config(inputs_dir, output, node_vectors=True, features=features, epochs=9, eval_every=0))
+    assert "Resuming from checkpoint_epoch_0008.pt" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="node_vectors"):
+        train(_config(inputs_dir, output, epochs=10, features=features) if features else _config(inputs_dir, output, epochs=10, node_vectors=False, features=True))
+
+
+def test_a_model_needs_some_input_and_a_learned_vector_needs_the_node_ids():
+    with pytest.raises(ValueError, match="needs node features"):
+        ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2, features=False)
+    model = GATLinkPredictor(ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2, node_vectors=5))
+    x, ids = torch.randn(3, 6), torch.tensor([4, 0, 2])
+    with pytest.raises(ValueError, match="pass node_ids"):
+        model.initial_state(x)
+    assert torch.allclose(model.initial_state(x, ids), model.input_proj(x) + model.node_emb.weight[ids])
+    alone = GATLinkPredictor(ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2, node_vectors=5, features=False))
+    assert alone.input_proj is None and torch.equal(alone.initial_state(None, ids), alone.node_emb.weight[ids])
+    plain = GATLinkPredictor(ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2))
+    assert plain.node_emb is None and torch.equal(plain.initial_state(x), plain.input_proj(x))
+
+
+def test_a_checkpoint_from_before_node_vectors_resumes_as_a_model_without_them(inputs_dir, tmp_path):
+    config = _config(inputs_dir, tmp_path / "run", epochs=1)
+    train(config)
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    del saved["train_config"]["node_vectors"], saved["train_config"]["features"]
+    train_module.check_resumable(saved, config)
+    with pytest.raises(ValueError, match="node_vectors"):
+        train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", node_vectors=True))

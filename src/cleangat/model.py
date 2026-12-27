@@ -59,12 +59,16 @@ class ModelConfig:
     scorer_hidden: int = 256
     encoder: str = "gat"  # or "rgcn"
     num_bases: int = 8  # rgcn only
+    node_vectors: int = 0  # a learned vector for each of this many nodes, added to the input; 0 for none
+    features: bool = True  # whether the node's own features (text, categories) are read
 
     def __post_init__(self):
         if self.encoder not in ENCODERS:
             raise ValueError(f"Unknown encoder {self.encoder!r}; expected one of {ENCODERS}")
         if self.encoder == "gat" and self.hidden % self.heads:
             raise ValueError(f"hidden ({self.hidden}) must be divisible by heads ({self.heads})")
+        if not self.features and not self.node_vectors:
+            raise ValueError("A model needs node features, learned node vectors, or both")
 
     @property
     def num_message_types(self) -> int:
@@ -188,7 +192,9 @@ class GATLinkPredictor(nn.Module):
     def __init__(self, config: ModelConfig):
         super().__init__()
         self.config = config
-        self.input_proj = nn.Linear(config.in_dim, config.hidden)
+        # h_0 is the projected features, a learned vector per node, or their sum.
+        self.input_proj = nn.Linear(config.in_dim, config.hidden) if config.features else None
+        self.node_emb = nn.Embedding(config.node_vectors, config.hidden) if config.node_vectors else None
         if config.encoder == "gat":
             layers = (TypedGATv2Conv(config.hidden, config.heads, config.num_message_types) for _ in range(config.layers))
         else:
@@ -211,19 +217,40 @@ class GATLinkPredictor(nn.Module):
         a = F.elu(z)
         return h + a if self.config.residual else a
 
+    @property
+    def dtype(self) -> torch.dtype:
+        return self.scorer[0].weight.dtype
+
+    def initial_state(self, x: torch.Tensor | None, node_ids: torch.Tensor | None = None) -> torch.Tensor:
+        """``h_0``: what a node is before any layer reads its neighbours.
+
+        ``x`` is the node's features and ``node_ids`` its index in the whole
+        graph, which picks out its learned vector. Each is needed exactly
+        when the model was built to use it.
+        """
+        if self.node_emb is not None and node_ids is None:
+            raise ValueError("This model has a learned vector per node: pass node_ids")
+        parts = []
+        if self.input_proj is not None:
+            parts.append(self.input_proj(x))
+        if self.node_emb is not None:
+            parts.append(self.node_emb(node_ids))
+        return parts[0] if len(parts) == 1 else parts[0] + parts[1]
+
     def encode(
         self,
-        x: torch.Tensor,
+        x: torch.Tensor | None,
         src: torch.Tensor,
         dst: torch.Tensor,
         edge_type: torch.Tensor,
         record: list[torch.Tensor] | None = None,
+        node_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Final-layer embeddings for every node of a (sub)graph.
 
         If ``record`` is a list, it receives ``h_0`` and then ``z`` for each layer.
         """
-        h = self.input_proj(x)
+        h = self.initial_state(x, node_ids)
         if record is not None:
             record.append(h)
         for layer, conv in enumerate(self.convs):

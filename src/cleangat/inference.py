@@ -39,12 +39,12 @@ def project_features(
     model: GATLinkPredictor, text: torch.Tensor, categories: torch.Tensor, device: torch.device, block: int = 65_536
 ) -> torch.Tensor:
     """h_0 for every node, without materializing float32 features for all of them."""
-    dtype = model.input_proj.weight.dtype
+    dtype = model.dtype
     out = torch.empty(text.shape[0], model.config.hidden, device=device, dtype=dtype)
     for start in range(0, text.shape[0], block):
         stop = min(start + block, text.shape[0])
-        x = node_features(text[start:stop].to(device), categories[start:stop].to(device), dtype=dtype)
-        out[start:stop] = model.input_proj(x)
+        x = node_features(text[start:stop].to(device), categories[start:stop].to(device), dtype=dtype) if model.config.features else None
+        out[start:stop] = model.initial_state(x, torch.arange(start, stop, device=device))
     return out
 
 
