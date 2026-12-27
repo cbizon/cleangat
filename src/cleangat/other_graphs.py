@@ -36,9 +36,8 @@ RUNS = {
 MAIN_MODEL = "gat_residual"
 CHANCE = 0.0075  # mean reciprocal rank of a random order among 1,000
 NOT_FINISHED: dict[str, str] = {
-    "optimuskg": "it could not be downloaded either. OptimusKG is PrimeKG's successor and was taken in its place; its client (`pip install optimuskg`) fetches "
-                 "from the same Harvard Dataverse server, which answered it with the same 403. Its loader and tests are in place, and a job on Hatteras "
-                 "fetches it when Dataverse answers again",
+    "optimuskg": "it could not be downloaded yet. OptimusKG is PrimeKG's successor; its client (`pip install optimuskg`) fetches from the same Harvard Dataverse "
+                 "server, which answered it with the same 403. Harvard expects Dataverse back by 4 January 2027. The loader and its tests are in place",
     "primekg": "it could not be downloaded. Its only published source is one file on Harvard Dataverse, which the PrimeKG README, Therapeutics Data Commons "
                "and PyKEEN all point to. On 26 December 2026 every Dataverse address tried (the file by number, the file by DOI, the dataset's file list) "
                "redirected to a status page that answers 403, from the cluster and from the laptop, over about ten hours. No unofficial copy was used. "
@@ -320,6 +319,27 @@ def published_table(entry: dict) -> list[str]:
     return lines
 
 
+def biokg_finding(data: dict[str, dict]) -> list[str]:
+    """What ogbl-biokg adds: a second very redundant graph, where relation size and look-alike share are tangled."""
+    if "ogbl_biokg" not in data or MAIN_MODEL not in data["ogbl_biokg"]["lookalikes"]["scores"]:
+        return []
+    from cleangat.relation_scores import rank_correlation
+
+    look = data["ogbl_biokg"]["lookalikes"]
+    scored, relations = look["scores"][MAIN_MODEL], look["relations_reported"]
+    interactions = [r for r in relations if r["name"].startswith("drug-drug")]
+    rest = [r for r in relations if not r["name"].startswith("drug-drug")]
+    mrr = lambda group: np.array([scored["per_relation_mrr"][str(r["id"])] for r in group])
+    family = look["node_structure"]["families"]["largest"][0]
+    return [
+        f"- **ogbl-biokg is as redundant as ROBOKOP, from a different source.** Its look-alikes are mostly Gene Ontology terms: the largest family is {family['size']:,} function nodes, most of which link to the same "
+        f"root term. Its relations fall into two groups. {len(interactions)} of the {len(relations)} are drug-drug interaction types whose held-out edges almost never have a look-alike "
+        f"(median share {np.median([r['twin_share'] for r in interactions]):.0%}) and score a median MRR of {np.median(mrr(interactions)):.2f}. Among the other {len(rest)}, MRR follows look-alike share closely "
+        f"(rank correlation {rank_correlation(np.array([r['twin_share'] for r in rest]), mrr(rest)):.2f}). Relation size also correlates with MRR in this graph, "
+        "because its large relations are the redundant ones and the small ones are the interaction types; size and look-alike share cannot be told apart here.",
+    ]
+
+
 def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
     """The answer, in prose, with its numbers taken from the results."""
     by_graph = {}
@@ -332,14 +352,15 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
         "## The answer",
         "",
         "**No and yes. Answering by likeness is not a ROBOKOP problem: every graph shows it. How much of the score it accounts for is a property of "
-        "the graph, and ROBOKOP is the extreme case.**",
+        "the graph. ROBOKOP has the most extreme redundancy, but the biomedical graphs are all much alike in this; FB15k-237 is the one that differs.**",
         "",
         "What is the same in every graph:",
         "",
         f"- **A held-out edge is predicted better the closer its best look-alike in training.** MRR rises with overlap in every graph (first figure). "
         f"Edges with a look-alike against edges without: " + "; ".join(f"{GRAPHS[r['graph']]} {number(r['mrr_with_twin'])} against {number(r['mrr_without_twin'])}" for r in listed) + ".",
         f"- **A relation's MRR follows its share of held-out edges with a look-alike, not its size.** Rank correlation with look-alike share: {say('correlation_with_twin_share', '.2f')}. "
-        f"With training edges: {say('correlation_with_train_edges', '.2f')}.",
+        f"With training edges: {say('correlation_with_train_edges', '.2f')}. "
+        "ogbl-biokg is the exception on size, because there the two are tangled (below).",
         f"- **The per-relation pattern is weaker in FB15k-237**, and something else orders its relations better: how few rivals are left to rank against "
         f"(rank correlation {say('correlation_with_rivals', '.2f')}). Many FB15k-237 relations have a handful of possible answers (a gender, a currency, a type of union) and score near 1 with no look-alikes. "
         "Among its relations with at least 200 rivals the correlation with look-alike share is 0.52.",
@@ -353,6 +374,7 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
         f"where ROBOKOP's MRR is above 0.8: {say('edges_overlap_080', '.1%')}.",
         "- **Hetionet behaves like ROBOKOP without the lipid block**: about as many held-out edges have a look-alike, the per-relation pattern is the same, and edges without one "
         "score low. Its look-alikes are ordinary (genes annotated to the same processes or expressed in the same tissues), in families of hundreds, not tens of thousands.",
+        *biokg_finding(data),
         "- **FB15k-237 is the other end.** Few held-out edges have a look-alike, so the headline is almost all earned without one. The mechanism is still there: the few edges "
         "with a look-alike score twice as high, and MRR climbs steadily with overlap below 50% too, where most of its edges sit. FB15k-237 was built to remove edges that can be read "
         "off a near-copy (inverse relations taken out, held-out pairs not linked in training), and it shows.",
@@ -363,7 +385,8 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
     hetionet, fb = by_graph.get("hetionet"), by_graph.get("fb15k237")
     if hetionet:
         lines.append(f"- **On Hetionet the similarity baseline beats the GAT**, {number(hetionet['mrr_similarity'])} against {number(hetionet['mrr_gat_residual'])}. The GAT's curve goes flat above 50% overlap "
-                     "where the baseline's keeps rising (section 4). On FB15k-237 the GAT is well ahead of the baseline" + (f", {number(fb['mrr_gat_residual'])} against {number(fb['mrr_similarity'])}." if fb else "."))
+                     "where the baseline's keeps rising (section 4). On FB15k-237 the GAT is well ahead of the baseline" + (f", {number(fb['mrr_gat_residual'])} against {number(fb['mrr_similarity'])}" if fb else "")
+                     + (f", and on ogbl-biokg somewhat ahead, {number(by_graph['ogbl_biokg']['mrr_gat_residual'])} against {number(by_graph['ogbl_biokg']['mrr_similarity'])}." if "ogbl_biokg" in by_graph else "."))
     random_row = next((r for r in rows if r["graph"] == "robokop" and r["features"] == "random vectors"), None)
     if random_row:
         text_row = by_graph["robokop"]
@@ -380,7 +403,7 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
                          f"model to rank a film below a person as someone's spouse. With negatives drawn from all entities it scores {uniform['all']['mrr']:.3f} (Hits@10 {uniform['all']['hits_at_10']:.3f}), "
                          "beside R-GCN's published 0.248 (0.417). The encoder is sound; this project's MRRs are not comparable with all-entity ones (section 5).")
     lines += [
-        "- **The residual + LayerNorm model is ahead of the plain one on every graph.** The plain model peaks early and declines on Hetionet, as on ROBOKOP; on FB15k-237 it does not (section 4).",
+        "- **The residual + LayerNorm model is ahead of the plain one on every graph.** The plain model peaks early and declines on Hetionet and ogbl-biokg, as on ROBOKOP; on FB15k-237 it does not (section 4).",
         "",
         "Limits:",
         "",
@@ -410,7 +433,7 @@ HOW_IT_WAS_RUN = [
     "- Every step is one module run through `hatteras/run.sbatch`: `external_graphs` (inputs), `train` (32 cores), `similarity run` and `merge`, `evaluate`, `full_ranking`, `graph_lookalikes`.",
     "  `hatteras/finish.sh` submits the evaluations of a graph's runs and the analysis after them; `hatteras/collect.sh` copies the JSON results back.",
     "- Same settings as ROBOKOP: 3 layers, 256 channels, 4 heads, fan-outs 15/10/5, batch 4,096, 4 negatives, learning rate 0.001, 999 candidates. What graph size forced: the number of",
-    "  epochs. An epoch is 67 batches on FB15k-237 and 495 on Hetionet against 1,625 on ROBOKOP, so runs went on until validation MRR had stopped rising for many epochs, and were then stopped.",
+    "  epochs. An epoch is 67 batches on FB15k-237, 495 on Hetionet and 1,047 on ogbl-biokg against 1,625 on ROBOKOP, so runs went on until validation MRR had stopped rising for many epochs, and were then stopped.",
     "  FB15k-237 was validated and checkpointed every 5 epochs.",
     "",
 ]

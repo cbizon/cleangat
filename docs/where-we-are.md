@@ -664,23 +664,29 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
 
 ### 9.7 Is it a ROBOKOP problem? The mechanism is general; the size of it is not.
 
-The look-alike analysis was repeated on two graphs built by other people, each
-converted to this project's input format with random node vectors and trained
-with the same GAT: Hetionet (biomedical) and FB15k-237 (Freebase). PrimeKG and
-its successor OptimusKG were planned and are not done: both are published only
-on Harvard Dataverse, which refused every download for the whole day.
+The look-alike analysis was repeated on three graphs built by other people,
+each converted to this project's input format with random node vectors and
+trained with the same GAT: Hetionet and ogbl-biokg (biomedical) and FB15k-237
+(Freebase). PrimeKG and its successor OptimusKG were planned and are waiting:
+both are published only on Harvard Dataverse, which was down (it expects to be
+back by 4 January 2027).
 
 - **Every graph shows the mechanism.** A held-out edge is predicted better the
   closer its best look-alike in training, and a relation's MRR follows its
   share of held-out edges with a look-alike (rank correlation 0.81 ROBOKOP,
-  0.79 Hetionet, 0.53 FB15k-237), not its size (0.34, 0.18, -0.12).
+  0.79 Hetionet, 0.66 ogbl-biokg, 0.53 FB15k-237), not its size (0.34, 0.18
+  and -0.12; in ogbl-biokg size and look-alike share cannot be told apart).
 - **How much of the score it accounts for depends on the graph.** Held-out
-  edges with a look-alike: 45% in ROBOKOP, 41% in Hetionet, 7% in FB15k-237.
-  MRR on the edges without one is 48%, 60% and 93% of the headline.
-- **ROBOKOP is the extreme case.** 16% of its nodes have 1,000 or more
-  look-alikes and none do in the other two; its largest family has 28,810
-  nodes against 295 and 673. A fifth of its held-out edges have a look-alike
-  that is 80% the same, where MRR is above 0.8.
+  edges with a look-alike: 45% in ROBOKOP, 41% in Hetionet, 59% in ogbl-biokg,
+  7% in FB15k-237. MRR on the edges without one is 48%, 60%, 40% and 93% of
+  the headline.
+- **ROBOKOP has the most extreme redundancy, but it is not alone.** 16% of its
+  nodes have 1,000 or more look-alikes, against almost none elsewhere, and a
+  fifth of its held-out edges have a look-alike that is 80% the same, where
+  MRR is above 0.8. ogbl-biokg comes close in another way: its largest family
+  is 21,941 Gene Ontology terms (ROBOKOP 28,810, Hetionet 295, FB15k-237 673).
+  The three biomedical graphs are much alike; FB15k-237 is the one that
+  differs.
 - **Hetionet looks like ROBOKOP without the lipid block.** There the plain
   similarity baseline beats the GAT, 0.28 against 0.20.
 - **Without text, ROBOKOP looks like Hetionet.** The ROBOKOP model trained on
