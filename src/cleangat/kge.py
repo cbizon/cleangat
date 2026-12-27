@@ -145,6 +145,9 @@ def train_kge(config: KGEConfig) -> dict:
     from cleangat.extract import code_version
 
     device = pick_device(config.device)
+    # On a CPU, values that decay towards zero become denormal and arithmetic on them is many times slower:
+    # an epoch of the free-vector model went from 91 to 406 seconds in six epochs. Treat them as zero.
+    torch.set_flush_denormal(True)
     if config.output_dir.exists() and any(config.output_dir.iterdir()):
         raise FileExistsError(f"{config.output_dir} is not empty, and a run of this kind does not resume")
     config.output_dir.mkdir(parents=True, exist_ok=True)
