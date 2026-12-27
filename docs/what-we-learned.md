@@ -1,10 +1,10 @@
 # What we learned
 
-*Written 27 December 2026. A synthesis of the three follow-up investigations
-(a similarity baseline, other graphs, other models) and the work that led to
-them. The step-by-step account is [where-we-are.md](where-we-are.md); the
-figures here are drawn by `python -m cleangat.synthesis` from the result
-files those investigations wrote.*
+*Written 27 December 2026. A synthesis of the investigations into why these
+link predictors score as they do. Each section says what was run and then
+what came out. The step-by-step account is [where-we-are.md](where-we-are.md);
+the figures here are drawn by `python -m cleangat.synthesis` from the result
+files the separate analyses wrote.*
 
 ## The short version
 
@@ -15,8 +15,8 @@ files those investigations wrote.*
 - **A lookup that does only that matches the GAT.** No model, no training:
   MRR 0.39 against the GAT's 0.39.
 - **It is not a property of the GAT.** Every kind of model we trained follows
-  the same curve. The GAT is in fact among the worse ones at using it:
-  models that learn a free vector per node beat it clearly.
+  the same curve. The GAT is among the worse ones at using it: models that
+  learn a free vector per node beat it clearly.
 - **It is not a property of ROBOKOP, but ROBOKOP is the extreme case.** The
   same curve appears in Hetionet, ogbl-biokg and FB15k-237. What differs is
   how many held-out edges have a look-alike: 45% in ROBOKOP, 7% in
@@ -26,14 +26,79 @@ files those investigations wrote.*
   and one of the largest relations, `regulates`, is at chance for all of
   them.
 
-"Look-alike" throughout means a node whose training neighbourhood overlaps
-another's: the share of (relation, direction, neighbour) entries the two have
-in common. A "twin" is a look-alike with at least half in common.
+## The setup everything shares
+
+**The graph.** ROBOKOP baseline 1.0.5 after our filter: 316,952 nodes,
+7,392,256 edges, 207 relations. Each node comes with a SapBERT embedding of
+its name and description (768 numbers) and 50 yes-or-no flags for its
+Biolink categories.
+
+**The split.** Edges are divided by node pair: every edge between the same
+two nodes, in either direction and of any relation, goes to the same part.
+90% are training (6,653,118 edges), 5% validation (369,519) and 5% test
+(369,619). So a held-out edge's two nodes are never directly linked in
+training.
+
+**The task.** Given a node and a relation, rank the right node at the other
+end above wrong ones.
+
+**The GAT.** Each node starts from its text embedding and category flags.
+Three attention layers of 256 channels with 4 heads each rebuild a node's
+vector from its neighbours' vectors. A small network, the scorer, takes the
+two nodes' final vectors and a learned vector of 32 numbers for the
+relation, passes them through one hidden layer of 256, and gives one number:
+how likely the edge is. Two versions were trained: "plain", and
+"residual + LayerNorm", in which each layer adds to the node's vector
+instead of replacing it and the result is normalised.
+
+**Training.** For every true training edge the model also sees 4 false ones,
+made by swapping one end for another node that appears in that position of
+the same relation somewhere in training. It learns to score true edges high
+and false ones low. Neighbours are sampled 15, 10 and 5 deep; Adam at 0.001;
+batches of 4,096 edges; 20 epochs, about 16 minutes each on one H100 on
+ASHE. The epoch kept is the one with the best validation score.
+
+**Scoring a model.** Each held-out edge is tested twice, once hiding each
+end.
+
+- The true node is ranked among 999 other nodes drawn from the nodes that
+  appear in that position of that relation in training, in proportion to how
+  often they appear.
+- Any of the 999 that is itself a true edge is removed, which leaves 788 on
+  average.
+- The reciprocal of the true node's rank is the score for that query: 1 for
+  first place, 0.5 for second. **MRR** is the mean. Chance is about 0.008.
+- **Edge-averaged MRR** is the mean over all queries, so a relation counts in
+  proportion to its edges. **Relation-averaged MRR** takes each relation's
+  own MRR and averages those, so each relation counts once.
+
+Every model in this document is ranked on the same edges against the same
+999 candidates, and the rank of every edge is saved, so any two can be
+compared edge by edge.
+
+**What a look-alike is.** No model is involved in this.
+
+- A node's **neighbourhood** is the set of its training edges, each written
+  as (relation, direction, the node at the other end).
+- The **overlap** of two nodes is the share of entries their neighbourhoods
+  have in common: the size of the intersection over the size of the union.
+  1 means identical edges, 0 means nothing shared.
+- For a held-out edge "S relation O", a **stand-in** is another node that
+  already has that edge in training: some S′ with "S′ relation O", or some
+  O′ with "S relation O′".
+- The edge's **closest look-alike** is the stand-in whose neighbourhood
+  overlaps most with the node it stands in for. That overlap is the number
+  on the horizontal axis of most figures below.
+- The edge **has a twin** if that overlap is at least 50%.
+
+The held-out edge is never in a training neighbourhood, so nothing here
+looks at the answer.
 
 ## How we got here
 
 The project began by asking whether the channels of a GAT are interpretable.
-The controls for that question kept pointing somewhere else:
+Units were labelled blind with a text description and a rule, and scored on
+held-out nodes. The controls kept pointing somewhere else:
 
 - Random blends of channels, and channels of an untrained model, could be
   labelled as well as real channels.
@@ -47,205 +112,347 @@ The controls for that question kept pointing somewhere else:
 That raised the question this document answers: is the model learning
 biology, or learning which nodes are copies of which?
 
-## 1. Every model follows the same curve
+## 1. Twins, not size, decide which relations are easy
 
-![MRR against the overlap of the closest look-alike, eight models](figures/learned-model-curves.png)
+**What was done.**
 
-Each line is one model, scored on the same test edges against the same
-candidates. Moving right, the edge's node has a closer look-alike in
-training.
-
-**What the eight models are.** Every one turns a node into a vector and then
-scores a candidate edge from the two nodes' vectors and the relation. They
-differ in where the vector comes from, and in the score.
-
-*Vector built from the node's text and its neighbours (blue):*
-
-- **GAT, plain.** Each node starts from its text embedding and category
-  flags. Three layers each replace a node's vector with a weighted mix of its
-  neighbours' vectors, the weights set by attention. A small network (the
-  "scorer") then scores an edge from the two vectors and a relation vector.
-- **GAT, residual + LayerNorm.** The same, except each layer adds to the
-  node's vector instead of replacing it, and the result is normalised.
-- **R-GCN, residual + LayerNorm.** The same again with the attention layer
-  swapped for an R-GCN layer: neighbours of one edge type are averaged
-  equally, and each edge type has its own transformation. It tests whether
-  attention is what matters.
-
-*Vector learned freely, one per node, with no inputs (orange):*
-
-- **DistMult.** Each node gets its own vector of 256 numbers, initialised at
-  random and adjusted during training. Nothing about the node's text or
-  neighbours goes in. The score is a simple product of the two node vectors
-  and a relation vector.
-- **RotatE.** Also one free vector per node. The score treats the relation
-  as a rotation that should carry the first node's vector onto the second's.
-- **Free vectors + scorer.** One free vector per node, as in DistMult,
-  scored by a network of the same design as the GAT's scorer. Nothing is
-  taken from the trained GAT: the vectors and the scorer start at random and
-  are trained together from scratch. It separates the two ways DistMult
-  differs from the GAT: where the vectors come from, and how they are
-  scored.
-
-*Other:*
-
-- **Text and categories + scorer (grey).** The GAT with its three layers
-  removed: the scorer applied to each node's own text and category flags. The model
-  never looks at a neighbour. It is trained from scratch like the others,
-  and shows what the inputs give by themselves.
-- **node2vec + scorer (green).** node2vec makes a vector for each node from
-  random walks over the training graph, ignoring edge types, so that nodes
-  reached by similar walks get similar vectors. Those vectors are then
-  frozen, and a scorer of the GAT's design is trained from scratch on top of
-  them.
-
-Three of these share one scorer design and differ only in what it is given
-as a node's vector: its text and categories, its node2vec vector, or a free
-vector. The detail page calls the first of them "scorer alone".
-
-"Free" means the vector is a parameter the model can set to anything. That
-lets it memorise each node, and it also means the model can say nothing
-about a node it did not see in training.
-
-- **All eight rise.** Whatever the model reads (text, neighbours, random
-  walks, or nothing but its own learned vector), it does better the closer
-  the look-alike. At the right-hand end, where a near-copy exists, almost
-  every model is near perfect.
-- **At the left-hand end they converge at the bottom.** With almost no
-  look-alike, everything scores between 0.09 and 0.19.
-- **The middle is where models differ.** With a partial look-alike (20 to
-  70% overlap), models that learn a free vector per node (orange) are far
-  ahead of those that pass messages over neighbours (blue).
-
-## 2. A similarity lookup does as well as the GAT
-
-![The similarity baseline swept over its threshold, and against the GAT by look-alike overlap](figures/learned-similarity.png)
-
-The baseline predicts an edge for a node by looking at which of its
-look-alikes already have that edge. Left: its score as the bar for counting
-as a look-alike (X) moves. Right: it and the GAT, by how close the edge's
-best look-alike is.
-
-- **The rule exactly as first stated, "give a node all the edges of its
-  look-alikes above X", ranks poorly** (orange, at best 0.13). It only says
-  yes or no, so it cannot order the candidates.
-- **Weighting look-alikes by how close they are fixes that.** With squared
-  overlap the lookup reaches 0.394 at X = 0.1, against the GAT's 0.386, and
-  hardly needs a threshold at all.
-- **By relation they are not the same.** The lookup is ahead in 38 of 76
-  relations and the GAT in 20, though they agree on which relations are
-  easy.
-- **The GAT's own contribution shows at the far left of the right-hand
-  panel.** For 4.5% of queries no node that shares anything with the query's
-  node has the edge, so there is nothing to copy. The GAT scores 0.56 there.
-  These are mostly hierarchy relations such as `subclass_of`, `has_part`
-  and `precedes`, and they are 6.5% of its total score.
-- **Everywhere else the lookup is level or ahead.**
-
-## 3. Twins, not size, decide which relations are easy
+- Took the per-relation MRR of each trained model, using the 40 relations
+  with enough held-out edges to trust (at least 20 in a sample of 20,000;
+  together they hold 98.7% of held-out edges).
+- For each relation, sampled up to 300 validation edges, found up to 20
+  stand-ins on each side of each, and recorded the share of edges that have
+  a twin.
+- Counted each relation's training edges.
+- Computed the rank correlation, across the 40 relations, of MRR with twin
+  share and of MRR with size.
 
 ![Relation MRR against twin share and against relation size](figures/learned-relations.png)
 
-One dot per relation, for the residual GAT.
+One dot per relation, for the residual + LayerNorm GAT on the test split.
+
+**What came out.**
 
 - **A relation scores well when its held-out edges have twins in training**
-  (rank correlation 0.82). The same holds for every model, between 0.82 and
-  0.89.
+  (rank correlation 0.82). For the eight models of section 4 it is between
+  0.82 and 0.89.
 - **Its size tells you almost nothing** (0.11). `regulates` has 244,000
   training edges and scores 0.02.
 - **The lipid relations (orange) are the extreme case**, not a separate
   phenomenon: nearly all their held-out edges have a twin, and they score
   0.91 to 0.98.
+- **The headline number depends on how you average.** The residual GAT
+  scores 0.39 edge-averaged, 0.29 with the three lipid relations set aside,
+  and 0.24 relation-averaged. The ranking of the two GATs is the same under
+  every average.
 
-This is why the headline MRR is misleading as a measure of the model. It is
-an average over edges, and the edges with twins carry it.
+## 2. A similarity lookup does as well as the GAT
 
-## 4. Removing the look-alikes does not help the rest
+**What was done.** A predictor with no parameters and no training, run on
+all 369,519 validation edges against the GAT's own candidates.
+
+- To answer "S relation ?", find the other nodes whose neighbourhood
+  overlaps S's by at least X. These are S's look-alikes at X.
+- A candidate answer C gets support from each look-alike that has
+  "look-alike relation C" in training. Only that relation counts.
+- Four ways of turning support into a score were tried: 1 if any look-alike
+  supports it (the rule as first proposed: "give a node all the edges of its
+  look-alikes"); the number that support it; the sum of their overlaps; and
+  the sum of their squared overlaps, so that near-copies count for more.
+- Candidates are ranked by score. One with no support scores zero, and ties
+  are broken at random, with the same random numbers the GAT's evaluation
+  used. Nothing is ranked optimistically.
+- X was swept from "any overlap at all" to 1 in 15 steps. "?" at the subject
+  end is answered the same way.
+- The setting with the best validation MRR was then run once on the test
+  split.
+- It was compared with the residual GAT's saved ranks, query by query.
+
+The lookup compares every node with every other, so it ran as an array of
+jobs on Hatteras.
+
+![The similarity baseline swept over its threshold, and against the GAT by look-alike overlap](figures/learned-similarity.png)
+
+Left: the lookup's MRR at each X, for the four scores. Right: the lookup and
+the GAT on the same edges, grouped by the overlap of the edge's closest
+look-alike.
+
+**What came out.**
+
+- **The rule exactly as first stated ranks poorly** (orange, at best 0.13).
+  It only says yes or no, so it cannot order the candidates.
+- **Weighting look-alikes by how close they are fixes that.** Summed squared
+  overlap reaches 0.394 at X = 0.1, against the GAT's 0.386, and hardly
+  needs a threshold: with no threshold at all it scores 0.374.
+- **It holds on the test split:** 0.393 against 0.385.
+- **By relation they are not the same.** The lookup is ahead by more than
+  0.02 in 38 of 76 relations and the GAT in 20, though they agree on which
+  relations are easy (rank correlation 0.80).
+- **The GAT's own contribution is at the far left of the right-hand panel.**
+  For 4.5% of queries no node that shares anything with the query's node has
+  the edge, so there is nothing to copy. The GAT scores 0.56 there. These
+  are mostly hierarchy relations such as `subclass_of`, `has_part` and
+  `precedes`, and they are 6.5% of its total score.
+- **Everywhere else the lookup is level or ahead:** 0.41 against 0.38 on the
+  other 95.5% of queries.
+
+## 3. Removing the look-alikes does not help the rest
+
+One reading of the above is that redundant families crowd out everything
+else during training, so a model trained without them would learn the harder
+relations better. Two experiments tested it.
+
+**What was done: thinning.**
+
+- Grouped nodes into families: connected sets of nodes whose neighbourhoods
+  overlap by at least 80%, each with at least 5 neighbours. (The floor keeps
+  out thousands of ontology leaves that have one parent and nothing else.)
+- Kept the best-connected member of each family and left the rest out of
+  training: 63,308 nodes, 20% of all nodes and 21% of training edges,
+  including 84 to 97% of the three lipid relations.
+- Retrained the residual GAT with the same seed and settings.
+- Did it again with families formed at 50% overlap, the level a twin is
+  judged at.
+- Ranked all three models, at epoch 12, on the same 214,584 validation edges
+  (those touching no node left out at 50%), against candidates drawn only
+  from training edges that touch none.
+
+**What was done: merging.**
+
+- Found every set of nodes with exactly identical edges: one set of 11,527
+  lipid chemicals and 7,204 smaller sets.
+- Merged each set into one node, taking the graph from 316,952 nodes to
+  240,402, and retrained both GATs.
+- Compared scores on the validation edges whose two ends merging left alone.
 
 ![The GAT trained on everything and with look-alikes thinned out](figures/learned-thinning.png)
 
-One reading of the above is that the redundant families crowd out everything
-else during training, so a model trained without them would learn the harder
-relations better. It does not.
+Each point is the MRR of the edges whose closest look-alike, in the full
+graph, had that overlap. The same edges for all three lines, from a sample
+of 30,000. Bins with fewer than 200 edges are left off.
 
-- **Three GATs, trained on everything and with look-alikes thinned at 80%
-  and at 50% overlap, score 0.197, 0.201 and 0.201** on the edges all three
-  can be ranked on.
-- **The curves coincide.** Thinning changes how many edges sit at each
-  point on the curve, not the curve.
-- **Merging exact duplicates gave the same answer** by a different route: on
-  the edges merging did not touch, the models score the same on either
-  graph.
+**What came out.**
+
+- **The three models score 0.197, 0.201 and 0.201** on the shared edges.
+- **The curves coincide.** Thinning changes how many edges sit at each point
+  on the curve, not the curve.
+- **Merging gave the same answer.** On untouched edges the plain GAT goes
+  from 0.249 to 0.231 and the residual GAT from 0.298 to 0.305.
+- **What did change:** without the families, the layers' largest directions
+  are anatomy, genes and broad chemical classes instead of lipid pathways.
+  The number of effective directions stayed the same.
 
 So the look-alikes inflate the headline and fill the layers' largest
 directions, but they are not the reason the models are weak elsewhere.
 
-## 5. It is not the GAT, and the GAT is not good at it
+One limit: even thinned at 50%, 3% of the tested edges still have a twin,
+because of the 5-neighbour floor and because families were formed in one
+pass.
+
+## 4. It is not the GAT, and the GAT is not good at it
+
+**What was done.** Six more models were trained on the same training edges
+and ranked on the same test edges and candidates as the two GATs. All use
+the same loss and the same 4 negatives per true edge, and each keeps its
+best epoch by validation. One seed each.
+
+Every one turns a node into a vector and scores a candidate edge from the
+two nodes' vectors and the relation. They differ in where the vector comes
+from, and in the score.
+
+*Vector built from the node's text and its neighbours (blue):*
+
+- **GAT, plain** and **GAT, residual + LayerNorm.** As described above.
+- **R-GCN, residual + LayerNorm.** The residual GAT with each attention
+  layer swapped for an R-GCN layer: neighbours of one edge type are averaged
+  equally, and each edge type has its own transformation (shared through 8
+  bases). Inputs, depth, width, scorer and training are the GAT's. It tests
+  whether attention is what matters. Trained on ASHE, 20 epochs.
+
+*Vector learned freely, one per node, with no inputs (orange):*
+
+- **DistMult.** Each node gets its own vector of 256 numbers, started at
+  random and adjusted in training. Nothing about the node's text or
+  neighbours goes in. The score is a product of the two node vectors and a
+  relation vector.
+- **RotatE.** Also one free vector per node (256 complex numbers). The score
+  treats the relation as a rotation that should carry the first node's
+  vector onto the second's.
+- **Free vectors + scorer.** One free vector per node, as in DistMult,
+  scored by a network of the same design as the GAT's scorer. Nothing is
+  taken from the trained GAT: the vectors and the scorer start at random and
+  are trained together. It separates the two ways DistMult differs from the
+  GAT: where the vectors come from, and how they are scored.
+
+These three were trained for 50 epochs on Hatteras CPUs, each at two
+learning rates (0.001 and 0.01), keeping the better by validation. Nothing
+else was tuned.
+
+*Other:*
+
+- **Text and categories + scorer (grey).** The GAT with its three layers
+  removed: the scorer applied to each node's own text embedding and category
+  flags. The model never looks at a neighbour. Trained from scratch like the
+  others, it shows what the inputs give by themselves.
+- **node2vec + scorer (green).** node2vec makes a vector of 128 numbers for
+  each node from random walks over the training graph, ignoring edge types,
+  so that nodes reached by similar walks get similar vectors. Those vectors
+  are then frozen and a scorer of the GAT's design is trained on top.
+
+"Free" means the vector is a parameter the model can set to anything. That
+lets it memorise each node, and it means the model can say nothing about a
+node it did not see in training. The last three share one scorer design and
+differ only in what it is given as a node's vector. The detail page calls
+"text and categories + scorer" "scorer alone".
+
+For the curve below, 60,000 test edges were sampled and grouped by the
+overlap of their closest look-alike.
+
+![MRR against the overlap of the closest look-alike, eight models](figures/learned-model-curves.png)
 
 ![MRR of eight models on all edges and on edges without a twin](figures/learned-model-bars.png)
 
-Filled dots are MRR over every test edge; hollow dots are the edges with no
-twin in training.
+In the second figure, filled dots are MRR over every test edge and hollow
+dots are the sampled edges with no twin in training (63% of the sample).
 
-- **Free vectors win.** DistMult, RotatE and free vectors under the scorer
-  beat both GATs, on all edges and on the edges without a twin.
-- **It is not attention.** An R-GCN layer in place of the attention layer
-  scores about the same as the GAT.
+**What came out.**
+
+- **All eight rise with look-alike overlap.** Whatever the model reads, it
+  does better the closer the look-alike. Where a near-copy exists, almost
+  every model is near perfect; with almost none, all score 0.09 to 0.19.
+- **Free vectors win.** DistMult (0.54), free vectors under the scorer
+  (0.48) and RotatE (0.45) beat both GATs (0.38 and 0.33), on all edges and
+  on the edges without a twin. Their lead is on edges with a partial
+  look-alike, 20 to 70% overlap.
+- **It is not attention.** The R-GCN scores 0.37 against the GAT's 0.38.
 - **It is not the scorer.** Free vectors under the same scorer design beat
-  the GAT by 0.10. The shortfall is in where the node vectors come from: building
-  them from text and neighbours does worse than learning them freely.
-- **Reading the graph adds little over not reading it.** Text and categories
-  under the scorer, with no graph at all, matches the plain GAT.
-- **Which relations differ:** the embedding models are far ahead on the
+  the GAT by 0.10. The shortfall is in where the node vectors come from:
+  building them from text and neighbours does worse than learning them
+  freely.
+- **Reading the graph adds little over not reading it.** Text and
+  categories under the scorer, with no graph at all, scores 0.33, the same
+  as the plain GAT.
+- **Which relations differ.** The embedding models are far ahead on the
   large association relations (`expressed_in` 0.84 against 0.23,
   `has_adverse_event` 0.51 against 0.08). The GAT is ahead only on the
   hierarchy-like ones (`subclass_of` 0.64 against 0.43).
+- **`regulates` is near chance for every model** (0.02 to 0.06).
 
-Caveats that matter here: one seed per model, little tuning, and the
-embedding models were given the GAT's training budget, which is less than
-they usually get. A free vector also cannot say anything about a node it
-never saw in training; no test node here is unseen, so that weakness is not
-tested.
+Caveats: one seed per model; two GAT seeds differ by about 0.01, so gaps of
+that size mean nothing. The embedding models got the GAT's 4 negatives per
+edge and 50 epochs, less than they are usually given, so they are if
+anything low. The R-GCN's best epoch was its last, so it had not levelled
+off. No test node is unseen in training, so the one thing free vectors
+cannot do is not tested.
 
-## 6. It is not ROBOKOP, but ROBOKOP is the extreme
+## 5. It is not ROBOKOP, but ROBOKOP is the extreme
+
+**What was done.** The same analysis on three graphs built by other people.
+
+| Graph | What it is | Nodes | Edges | Relations |
+|---|---|---|---|---|
+| ROBOKOP | Ours | 316,952 | 7,392,256 | 207 |
+| Hetionet v1.0 | Biomedical, integrated from 29 databases | 47,031 | 2,250,197 | 24 |
+| ogbl-biokg | Biomedical, from the Open Graph Benchmark | 93,773 | 4,762,677 | 51 |
+| FB15k-237 | General knowledge, from Freebase | 14,541 | 310,116 | 237 |
+
+- Each was converted to this project's input format. Hetionet and
+  ogbl-biokg were split by node pair, 5% and 5%, as ROBOKOP was. FB15k-237
+  keeps its published split.
+- None has text like ROBOKOP's, so each node got a fixed random vector plus
+  flags for its node type where the graph has types. To keep ROBOKOP
+  comparable it is shown twice: as trained, and trained with its text
+  replaced by random vectors.
+- The residual GAT was trained on each with ROBOKOP's settings, on Hatteras
+  CPUs, until validation MRR stopped rising: 15 epochs for Hetionet, 8 for
+  ogbl-biokg, 222 for FB15k-237 (its epochs are 67 batches).
+- For each graph: every node was compared with every other to count
+  look-alikes; 30,000 held-out edges were sampled (all 17,535 for
+  FB15k-237) and each compared with every stand-in to find its closest
+  look-alike; and the similarity lookup
+  of section 2 was run with one untuned setting (summed squared overlap, no
+  threshold).
+- As a check that the GAT code is sound, the FB15k-237 model was also ranked
+  the standard way, against all 14,541 entities, and compared with published
+  results.
 
 ![With and without a look-alike, and the overlap curve, in four graphs](figures/learned-graphs.png)
 
-The same GAT trained on three graphs built by other people. All use random
-node vectors in place of text, so ROBOKOP is shown both ways.
-
-- **The gap between edges with and without a look-alike is in every
-  graph** (left), and the curve rises in every graph (right).
-- **What differs is how many edges are on each side.** In the three
-  biomedical graphs 41 to 59% of held-out edges have a look-alike. In
-  FB15k-237 it is 7%, so nearly all of its score is earned without one.
-- **Without text, ROBOKOP behaves like Hetionet.** Text helps most where
-  there is no look-alike to copy.
-- **FB15k-237 is the odd one out, and for a known reason.** It was built by
-  removing one kind of leakage from an earlier benchmark.
+Left: the GAT's MRR on held-out edges with a look-alike (filled) and without
+(hollow). Right: its MRR by the overlap of the closest look-alike.
 
 ![How many look-alikes nodes have, by graph and by family](figures/learned-redundancy.png)
 
+Left: nodes of each graph by how many look-alikes they have (other nodes
+sharing at least half their edges). Right: within ROBOKOP, the typical
+number for each family of node.
+
+**What came out.**
+
+- **The gap between edges with and without a look-alike is in every
+  graph**, and the curve rises in every graph.
+- **What differs is how many edges are on each side.** In the three
+  biomedical graphs 41 to 59% of held-out edges have a look-alike. In
+  FB15k-237 it is 7%, so 93% of its score is earned without one, against 48%
+  in ROBOKOP.
+- **Without text, ROBOKOP behaves like Hetionet**: 0.11 and 0.12 on edges
+  without a look-alike. Text helps most where there is nothing to copy.
+- **The lookup against the GAT varies by graph.** It beats the GAT on
+  Hetionet (0.28 against 0.20) and on ROBOKOP without text (0.37 against
+  0.30), and loses on ogbl-biokg (0.20 against 0.24) and FB15k-237 (0.26
+  against 0.39).
 - **ROBOKOP alone has a large mass of nodes with a thousand or more
-  look-alikes** (16% of nodes; under 1% elsewhere).
+  look-alikes**: 16% of its nodes, under 1% elsewhere.
 - **Those are the lipid families.** A typical lipid chemical has 13,906
   look-alikes; a typical gene, disease or GO term has none.
-- **The cause is one upstream source.** 99.7% of that block's edges come
-  from HMDB, which writes one pathway for every combination of fatty-acid
-  chains and gives every lipid of a class the same list of genes. Nothing in
-  our filtering targets it.
 - **ogbl-biokg has its own version**: 21,941 Gene Ontology terms that mostly
-  link to the same root. Redundancy of this kind looks like a feature of
-  biomedical graphs assembled from ontologies and databases, with ROBOKOP's
-  lipids the largest instance.
+  link to the same root. It is also the one graph where relation size and
+  look-alike share cannot be told apart, because its large relations are the
+  redundant ones.
 
-One side finding from checking FB15k-237 against published numbers: this
-project's MRRs are not comparable with published ones. Negatives here are
-drawn only from nodes of the right kind for the relation, and ranking is
-against those. Ranked against every entity, the same model scores 0.03;
-trained with negatives from all entities it scores 0.26, in line with
-published R-GCN results. The encoder is sound, but the two protocols measure
-different things.
+**The FB15k-237 check.** Trained as for ROBOKOP, the model scores 0.03
+against every entity, far below published results. The cause is the
+training design: false edges are only ever made from nodes of the right kind
+for the relation, so the model never learns to push down nodes of the wrong
+kind. Trained with false edges drawn from all entities it scores 0.26, with
+0.44 of answers in the top ten, beside the published R-GCN's 0.25 and 0.42.
+So the code is sound, and this project's MRRs are not comparable with
+published ones: the two protocols measure different things.
+
+**Not done.** PrimeKG: its only official source, Harvard Dataverse, refused
+the download for a day. The loader is written.
+
+## 6. Why the lipids
+
+**What was done.**
+
+- Defined the lipid block from the graph's structure: 29,363 SMPDB pathways
+  belonging to four series (cardiolipin, triacylglycerol,
+  phosphatidylcholine and phosphatidylethanolamine biosynthesis), plus the
+  17,082 chemicals that take part in them or that at least 6 of 30 hub genes
+  act on.
+- Compared every node with every other to count twins, by family of node.
+- Traced the block's edges to their upstream source, and through our own
+  filtering steps.
+- Measured how much of each layer's variation the block holds, in trained,
+  untrained and no-text models.
+
+**What came out.**
+
+- **Its volume is ordinary.** The block is 14.7% of nodes and touches 15.4%
+  of edges, yet holds 41% of the plain GAT's layer-3 variation. Genes touch
+  67% of edges and hold 2%.
+- **It is two grids.** 13,627 lipid chemicals each have an edge from the
+  same 30 genes. Each pathway lists its series' 8 to 14 cofactors and
+  differs from its nearest sibling by about 1 participant in 19.
+- **One source.** 99.7% of the block's edges come from HMDB, which writes
+  one pathway for every combination of fatty-acid chains and gives every
+  lipid of a class the same list of genes. Nothing in our filter targets it.
+- **Text repeats the signal and does not cause it.** Lipid names are the
+  most alike of any family, but the block's share of the leading directions
+  is the same without text.
+- **Removing it would not fix the rest.** With the block left out, other
+  lipid chemicals and series of drug-like compounds take over the leading
+  directions, and the layers stay low-dimensional.
 
 ## What this means
 
@@ -264,7 +471,7 @@ only interesting where it beats the lookup.
 
 **For training.** Three things we tried or measured do not fix the weak
 relations: removing the redundant families, changing the encoder, and
-balancing by relation size (which the size plot says is aimed at the wrong
+balancing by relation size (which section 1 says is aimed at the wrong
 thing). The models that do best are the ones free to give each node its own
 vector. The open question is what would help on edges with no look-alike,
 where everything we trained is poor.
@@ -279,32 +486,34 @@ where everything we trained is poor.
   the information, or none of these models can use it.
 - **How much is tuning.** One seed and little tuning per model. The ordering
   of model families is large enough to trust; small gaps are not.
-- **PrimeKG.** Its only official source refused the download; the loader is
-  written and waiting.
+- **PrimeKG.**
 - **Unseen nodes.** Nothing here tests prediction for a node absent from
   training, which is where text and neighbours should earn their keep and
   free vectors cannot work at all.
 
 ## Notes on the numbers
 
-- Sections 1, 3 and 5 use the test split; sections 2, 4 and 6 use
-  validation. The GAT scores 0.385 and 0.386 on the two.
-- The share of held-out edges "with a look-alike" is 45% in section 6 and
-  about 37% in the model comparison. The first compares against every
-  possible stand-in, the second against a sample of 20.
-- Section 4's scores are lower (about 0.20) because they are on the subset
+- Sections 1 and 4 use the test split; sections 2, 3 and 5 use validation.
+  The residual GAT scores 0.385 and 0.386 on the two.
+- The share of held-out edges with a look-alike is 45% in section 5 and
+  about 37% in sections 1 and 4. Section 5 compares each edge against every
+  stand-in; the others against a sample of 20 per side.
+- Section 3's scores are lower (about 0.20) because they are on the subset
   of edges that remain after thinning, against candidates that remain.
+- Scores of the first two GATs differ slightly between pages (0.338 or 0.331
+  for plain, 0.388 or 0.389 for residual) because the training log and the
+  later analyses sample validation edges differently.
 
 ## Where the detail is
 
 | Question | Page |
 |---|---|
-| Does similarity alone match the GAT? | [pilot/similarity-baseline.md](pilot/similarity-baseline.md) |
-| Is it a ROBOKOP problem? | [pilot/other-graphs.md](pilot/other-graphs.md) |
-| Is it a GAT problem? | [pilot/other-models.md](pilot/other-models.md) |
 | Per-relation scores and twins | [pilot/relation-scores.md](pilot/relation-scores.md) |
+| Does similarity alone match the GAT? | [pilot/similarity-baseline.md](pilot/similarity-baseline.md) |
 | Training with look-alikes thinned out | [pilot/no-twins.md](pilot/no-twins.md) |
-| What "clean" can mean | [pilot/clean.md](pilot/clean.md), [pilot/stable.md](pilot/stable.md), [pilot/relations.md](pilot/relations.md) |
+| Is it a GAT problem? | [pilot/other-models.md](pilot/other-models.md) |
+| Is it a ROBOKOP problem? | [pilot/other-graphs.md](pilot/other-graphs.md) |
 | Why the lipids stand out | [pilot/lipids.md](pilot/lipids.md) |
+| What "clean" can mean | [pilot/clean.md](pilot/clean.md), [pilot/stable.md](pilot/stable.md), [pilot/relations.md](pilot/relations.md) |
 | Rotation and removal | [pilot/rotation.md](pilot/rotation.md) |
 | A second seed, and no text | [pilot/runs.md](pilot/runs.md) |
