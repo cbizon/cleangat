@@ -1,5 +1,7 @@
 # Where we are, from the ground up
 
+*For what it all adds up to, with graphs, read [what-we-learned.md](what-we-learned.md) first.*
+
 *Written 21 December 2026 for a cold read. It assumes nothing from the last
 two days. Every term is defined where it first appears and again in the
 glossary at the end. The detailed documents it summarises are linked in
