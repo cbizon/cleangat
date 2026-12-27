@@ -664,6 +664,54 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
   nearly the same value, so "the strongest 1%" is an arbitrary 1,589 of them
   and no rule can score well. Precision is the wrong measure there.
 
+### 9.7 Does a plain similarity lookup do as well as the GAT? In aggregate, yes.
+
+Per-relation MRR follows whether a held-out edge has a look-alike in training
+([relation-scores](pilot/relation-scores.md), [no-twins](pilot/no-twins.md)).
+If that is what the GAT does, a method that only looks up look-alikes should
+score about the same. It does. Full page:
+[pilot/similarity-baseline.md](pilot/similarity-baseline.md).
+
+**The method.** No model, no training. To answer `(h, r, ?)`, find the nodes
+whose training neighbourhood overlaps `h`'s by at least X (the Jaccard
+overlap used for twins) and score each candidate by the look-alikes that have
+that edge. Ranked on the same 369,519 validation edges against the same
+candidates as the GAT, ties broken at random.
+
+| Method | Edge-averaged MRR | Edge-averaged, lipid set aside | Relation-averaged MRR | Hits at 1 | Hits at 10 |
+|---|---|---|---|---|---|
+| GAT, residual + LayerNorm, epoch 12 | 0.386 | 0.292 | 0.239 | 0.328 | 0.498 |
+| Similarity, summed squared overlap, X = 0.1 | 0.394 | 0.318 | 0.221 | 0.361 | 0.455 |
+| Similarity, summed squared overlap, X = 0.05 | 0.391 | 0.315 | 0.239 | 0.357 | 0.454 |
+
+- **Aggregate: level, the baseline a little ahead.** The gap is within the
+  0.01 that separates two seeds of the GAT. On the test split, at the setting
+  chosen on validation: 0.393 against the GAT's 0.385.
+- **The yes-or-no rule does not rank.** "Give the node all its look-alikes'
+  edges" scores at most 0.126 as a ranking, and as a rule for adding edges its
+  best precision is under 8%. The support has to be graded: how many
+  look-alikes, weighted by how alike.
+- **By relation they differ.** The baseline is ahead by more than 0.02 in
+  38 of 76 relations (49% of edges), the GAT in 20 (26%). The baseline
+  leads on the large association relations (`actively_involved_in`,
+  `expressed_in`, `located_in`, `has_phenotype`). The GAT leads on hierarchy
+  and process relations (`subclass_of`, `precedes`, `has_input`, `has_output`,
+  `has_part`, `disease_has_basis_in`).
+- **What likeness cannot explain is 4.5% of queries.** For these, no node
+  that shares anything with the query's node has the edge, so no lookup of
+  this kind can find it. The GAT scores 0.562 on them (chance 0.008); they are
+  6.5% of its total score, and mostly `subclass_of`, `related_to`, `has_part`
+  and `precedes`. On the other 95.5% the baseline is ahead, 0.412 to 0.377.
+- **Each catches what the other misses.** 11% of queries are in the baseline's
+  first ten and not the GAT's; 15% the reverse. A combination should beat
+  either. Not tested.
+
+What it means: most of the GAT's score is likeness, and a lookup gets that
+part slightly better than the GAT does. The GAT's own contribution is a few
+percent of queries on ontology-like relations. What it uses there is not
+tested; node text is the obvious candidate. Limits: one GAT run and seed,
+sampled candidates, one definition of likeness.
+
 ## 10. Where this leaves the project, and what needs deciding
 
 **What now looks settled:**
@@ -779,6 +827,7 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
   [whether the loss cares which way channels point](pilot/rotation.md),
   [what the validation MRR averages over](pilot/relation-scores.md),
   [training without twins](pilot/no-twins.md),
+  [whether likeness alone does as well as the GAT](pilot/similarity-baseline.md),
   [labelling principal directions](pilot/principal-directions-labelled.md),
   [every rule and what it uses](pilot/rule-kinds.md) and
   [how the blinding held](pilot/blinding.md).
@@ -797,3 +846,6 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
 - `data/labels/run2-archive/`: 17 labels from three batches that were
   interrupted and then redone.
 - `data/directions.json`: the numbers behind the direction analysis.
+- `data/similarity/`: the similarity baseline's sweep and per-edge ranks on
+  the validation and test splits, and its comparison with the GAT. The
+  shards are on Hatteras under `/home/bizon/cleangat/similarity/results/`.
