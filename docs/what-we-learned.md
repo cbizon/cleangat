@@ -229,6 +229,20 @@ edges with no stand-in.
   and the relations behind it are large: a third of the no-support queries
   are `subclass_of`, then `related_to`, `has_part` and `precedes`. Section 4
   shows what the GAT is using there.
+- **The drop to the next point is mostly a change of relations, not of
+  overlap.** Edges with no stand-in are 60% ontology relations
+  (`subclass_of`, `related_to`, `has_part`, `precedes`), which the GAT
+  predicts at about 0.7. Edges with a stand-in of under 10% overlap are
+  mostly gene-to-gene relations (`directly_physically_interacts_with`,
+  `regulates` and its two directed forms), which it predicts at 0.01 to
+  0.04. Those relations nearly always have some stand-in, because genes have
+  many edges, but rarely a close one. If the second group had the first
+  group's mix of relations it would score 0.46, not 0.14.
+- **Some of the drop is real.** Within a relation the GAT still does better
+  with no stand-in than with a distant one: `related_to` 0.73 against 0.51,
+  `has_part` 0.77 against 0.47. `subclass_of` is nearly flat, 0.60 to 0.69
+  at every overlap, so for it likeness hardly matters. We have not worked
+  out why a distant stand-in is worse than none.
 
 ## 3. Removing the look-alikes does not help the rest
 
