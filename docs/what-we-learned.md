@@ -77,6 +77,25 @@ Every model in this document is ranked on the same edges against the same
 999 candidates, and the rank of every edge is saved, so any two can be
 compared edge by edge.
 
+**Fixed and free vectors.** Several experiments below replace a node's text
+embedding with a vector of numbers that starts out random. There are two
+kinds, and they behave very differently.
+
+- A **fixed random vector** is drawn once and never changes. To the model it
+  is an input, like the text embedding: the model can learn what to do with
+  it but cannot alter it. Two nodes with the same edges get unrelated
+  numbers, and nothing can bring them together. All the vector tells the
+  model is which node this is.
+- A **free vector** also starts random, but it is one of the model's own
+  weights and is adjusted at every training step. By the end it is not
+  random: training has moved each node to wherever makes its edges easiest
+  to predict, so nodes with the same edges end up with nearly the same
+  vector.
+
+"No text" runs use fixed random vectors. "Free vector" models use the
+second kind. A free vector lets a model memorise each node, and it means the
+model can say nothing about a node it did not see in training.
+
 **What a look-alike is.** No model is involved in any of this. Nodes are
 compared using training edges only, so a held-out edge never counts toward
 its own answer.
@@ -347,9 +366,8 @@ else was tuned.
   so that nodes reached by similar walks get similar vectors. Those vectors
   are then frozen and a scorer of the GAT's design is trained on top.
 
-"Free" means the vector is a parameter the model can set to anything. That
-lets it memorise each node, and it means the model can say nothing about a
-node it did not see in training. The last three share one scorer design and
+"Free" is as defined in the setup: a vector the model adjusts in training,
+not a fixed input. The last three share one scorer design and
 differ only in what it is given as a node's vector. The detail page calls
 "text and categories + scorer" "scorer alone".
 

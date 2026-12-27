@@ -89,6 +89,51 @@ def chosen_run(runs_dir: Path, runs: list[str]) -> tuple[str, dict]:
     return max(logs, key=lambda run: logs[run]["valid_mrr"]), logs
 
 
+def likeness_sample(train, held_out, num_nodes: int, num_relations: int, seed: int = 0, sample: int = 60_000, twin_edges: int = 300):
+    """The relations with enough held-out edges and their twin shares, and a sample of held-out edges with each one's best stand-in overlap.
+
+    One random stream in a fixed order, so anything scored on the same split
+    with the same seed is binned on exactly the same edges and overlaps.
+    """
+    rng = np.random.default_rng(seed)
+    counts = np.bincount(held_out.rel, minlength=num_relations)
+    supported = supported_relations(counts, RELATION_SAMPLE)
+    shares = relation_twin_shares(train, held_out, supported, num_nodes, rng, twin_edges)
+    sampled = np.sort(rng.choice(len(held_out), size=min(sample, len(held_out)), replace=False))
+    overlap = twin_overlaps(train, held_out.take(sampled), num_nodes, rng)
+    return supported, shares, sampled, overlap
+
+
+def lookup_curve(inputs_dir: Path, lookup_dir: Path, split: str, reference: dict | None = None, seed: int = 0, sample: int = 60_000) -> dict:
+    """The similarity lookup on the sample and overlap bins the models' curves use, so it can be drawn beside them.
+
+    ``lookup_dir`` holds the lookup's ``ranks.npz`` and ``summary.json`` for
+    ``split``; the setting used is the one with the best edge-averaged MRR
+    there. ``reference`` is a model's rank file for the same split: its curve
+    is returned too, as a check that the sample is the one the models' own
+    curves were made from.
+    """
+    from cleangat.similarity_report import VARIANTS, chosen_setting, load_baseline
+
+    inputs = load_inputs(inputs_dir)
+    train, held_out = inputs.triples["train"], inputs.triples[split]
+    summary, base = load_baseline(lookup_dir)
+    for name in ("src", "rel", "dst"):
+        if not np.array_equal(base[name], getattr(held_out, name)):
+            raise ValueError(f"The lookup was not ranked on every {split} edge: {name} differs")
+    variant, k = chosen_setting(summary)
+    _, _, sampled, overlap = likeness_sample(train, held_out, inputs.num_nodes, inputs.num_relations, seed, sample)
+    ranks = base["rank"][:, :, VARIANTS.index(variant), k]
+    out = {"split": split, "variant": variant, "threshold": float(summary["grid"][k]), "sampled": int(len(sampled)),
+           "mrr": float((1.0 / ranks).mean()), "curve": by_overlap(overlap, (1.0 / ranks[sampled]).mean(axis=1)),
+           "no_stand_in": float((1.0 / ranks[sampled][overlap == 0]).mean())}
+    if reference is not None:
+        if not np.array_equal(reference["rivals"], base["rivals"]):
+            raise ValueError("The lookup and the reference model were not ranked against the same candidates")
+        out["reference_curve"] = by_overlap(overlap, (1.0 / reference["ranks"][sampled]).mean(axis=1))
+    return out
+
+
 def compute(inputs_dir: Path, runs_dir: Path, split: str, models: dict = MODELS, seed: int = 0, sample: int = 60_000, twin_edges: int = 300) -> dict:
     inputs = load_inputs(inputs_dir)
     names = [entry["name"] for entry in json.loads((inputs_dir / "edge_types.json").read_text())]
@@ -120,10 +165,8 @@ def compute(inputs_dir: Path, runs_dir: Path, split: str, models: dict = MODELS,
     out["rivals"] = float(rivals.mean())
 
     # Relations: does MRR follow the share of held-out edges with a twin, or the relation's size?
-    rng = np.random.default_rng(seed)
     counts = np.bincount(held_out.rel, minlength=inputs.num_relations)
-    supported = supported_relations(counts, RELATION_SAMPLE)
-    shares = relation_twin_shares(train, held_out, supported, inputs.num_nodes, rng, twin_edges)
+    supported, shares, sampled, overlap = likeness_sample(train, held_out, inputs.num_nodes, inputs.num_relations, seed, sample, twin_edges)
     train_counts = np.bincount(train.rel, minlength=inputs.num_relations)
     out["relations"] = [
         {"id": int(r), "name": names[r], "lipid": names[r] in LIPID_RELATIONS, "train_edges": int(train_counts[r]), "held_out_edges": int(counts[r]),
@@ -144,9 +187,7 @@ def compute(inputs_dir: Path, runs_dir: Path, split: str, models: dict = MODELS,
         out["models"][key]["relations_below_low"] = int((mrr < LOW_MRR).sum())
 
     # Edges: MRR against the overlap of the closest look-alike in training.
-    sampled = np.sort(rng.choice(len(held_out), size=min(sample, len(held_out)), replace=False))
     edges = held_out.take(sampled)
-    overlap = twin_overlaps(train, edges, inputs.num_nodes, rng)
     groups = {"twin": overlap >= TWIN_OVERLAP, "no_twin": overlap < TWIN_OVERLAP, "no_stand_in": overlap == 0,
               "no_twin_without_lipid": (overlap < TWIN_OVERLAP) & not_lipid[sampled]}
     out["sampled"] = int(len(sampled))
@@ -172,6 +213,12 @@ def main(argv: list[str] | None = None) -> None:
     one.add_argument("--splits", nargs="+", default=["test", "valid"], choices=["valid", "test"])
     one.add_argument("--output-dir", type=Path, required=True)
     one.add_argument("--models", nargs="+", default=list(MODELS), choices=list(MODELS), help="leave a model out when its run did not finish")
+    three = commands.add_parser("lookup", help="the similarity lookup on the same sample and overlap bins as the models")
+    three.add_argument("--inputs-dir", type=Path, required=True)
+    three.add_argument("--lookup-dir", type=Path, required=True, help="the lookup's ranks.npz and summary.json for the split")
+    three.add_argument("--split", default="valid", choices=["valid", "test"])
+    three.add_argument("--reference-ranks", type=Path, help="a model's rank file for the same split, to check the sample against")
+    three.add_argument("--output", type=Path, required=True)
     two = commands.add_parser("page", help="the page and figures, from the JSON")
     two.add_argument("--results-dir", type=Path, default=Path("data/other_models"))
     two.add_argument("--docs-dir", type=Path, default=Path("docs/pilot"))
@@ -181,6 +228,10 @@ def main(argv: list[str] | None = None) -> None:
         for split in args.splits:
             (args.output_dir / f"{split}.json").write_text(json.dumps(compute(args.inputs_dir, args.runs_dir, split, models={key: MODELS[key] for key in args.models})) + "\n")
             print(f"wrote {args.output_dir / f'{split}.json'}", flush=True)
+    elif args.command == "lookup":
+        reference = load_ranks(args.reference_ranks) if args.reference_ranks else None
+        args.output.write_text(json.dumps(lookup_curve(args.inputs_dir, args.lookup_dir, args.split, reference)) + "\n")
+        print(f"wrote {args.output}", flush=True)
     else:
         from cleangat.other_models_page import write
 
