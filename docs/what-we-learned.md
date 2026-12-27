@@ -492,8 +492,11 @@ number for each family of node.
   biomedical graphs 41 to 59% of held-out edges have a look-alike. In
   FB15k-237 it is 7%, so 93% of its score is earned without one, against 48%
   in ROBOKOP.
-- **Without text, ROBOKOP behaves like Hetionet**: 0.11 and 0.12 on edges
-  without a look-alike. Text helps most where there is nothing to copy.
+- **Replacing ROBOKOP's text with fixed random vectors costs about 0.09
+  overall** (0.386 to 0.298). The loss is 0.10 on edges with a twin (0.627
+  to 0.528) and 0.08 on edges without (0.187 to 0.111). So text is worth a
+  similar amount on both; as a proportion it is a sixth of the first score
+  and two fifths of the second.
 - **The lookup rises with overlap in every graph too**, and tracks the GAT
   closely: the two curves have the same shape in each panel.
 - **Which is ahead varies by graph.** Overall the lookup beats the GAT on
