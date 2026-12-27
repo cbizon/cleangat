@@ -1,0 +1,44 @@
+# One of three evaluations on the same edges and candidates: validation edges that
+# touch no node left out at 50% overlap, candidates from the training edges that touch none.
+# This one: the run thinned at 80%, which reads its own graph.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-evaluate-no-twins-shared-050
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.evaluate
+        - --inputs-dir=/workspace/data/inputs
+        - --checkpoint=/workspace/data/runs/residual_layernorm_no_twins/checkpoint_epoch_0012.pt
+        - --split=valid
+        - --output=/workspace/data/runs/residual_layernorm_no_twins/valid_ranks_no_twin_050_candidates_epoch_0012.json
+        - --ranks-output=/workspace/data/runs/residual_layernorm_no_twins/valid_ranks_no_twin_050_candidates_epoch_0012.npz
+        - --candidates-exclude-nodes=/workspace/data/twins/excluded_nodes_050.npy
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '2'}
+        resources:
+          requests: {cpu: '2', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '2', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

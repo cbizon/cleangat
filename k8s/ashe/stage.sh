@@ -7,6 +7,8 @@
 #   oc wait --for=condition=Ready pod/cleangat-staging --timeout=300s
 #   k8s/ashe/stage.sh data/gat_inputs_mf1_subclass_reduced
 #   oc delete pod cleangat-staging --wait=true     # ReadWriteOnce, and the 8Gi cap
+#
+# CODE_ONLY=1 k8s/ashe/stage.sh <dir> copies the code and COMMIT and leaves the arrays alone.
 set -euo pipefail
 
 INPUTS_DIR=${1:?usage: stage.sh <gat inputs dir>}
@@ -26,6 +28,11 @@ COMMIT=$(git -C "$ROOT" rev-parse HEAD)
 git -C "$ROOT" diff --quiet || COMMIT="$COMMIT-dirty"
 echo "$COMMIT" | oc exec -i "$POD" -- sh -c 'cat > /workspace/data/cleangat/COMMIT'
 echo "staged code at $COMMIT"
+
+# CODE_ONLY=1 stops here, for when the arrays on the PVC are already current.
+if [ "${CODE_ONLY:-}" = 1 ]; then
+  exit 0
+fi
 
 # Only what the jobs read. nodes.tsv is hashed into the activation manifest, so
 # the labeling work can tell which graph it came from; it, categories.json and

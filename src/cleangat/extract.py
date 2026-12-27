@@ -40,7 +40,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from cleangat.graph_data import build_message_graph, load_inputs
+from cleangat.graph_data import build_message_graph, load_inputs, without_nodes
 from cleangat.inference import DEFAULT_MAX_BLOCK_EDGES, full_forward
 from cleangat.model import GATLinkPredictor, ModelConfig
 
@@ -99,6 +99,12 @@ def load_model(checkpoint_path: Path, device: torch.device, random_init_seed: in
     return model, saved
 
 
+def excluded_nodes(saved: dict) -> Path | None:
+    """The file of nodes a checkpoint's run left out, if it left any out."""
+    path = saved["train_config"].get("exclude_nodes")
+    return None if path is None else Path(path)
+
+
 def code_version() -> str | None:
     """The commit staged alongside the package, when stage.sh recorded one.
 
@@ -129,9 +135,10 @@ def extract(
     random_init_seed: int | None = None,
 ) -> dict:
     output_dir.mkdir(parents=True, exist_ok=True)
-    inputs = load_inputs(inputs_dir)
-    graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
     model, saved = load_model(checkpoint_path, device, random_init_seed)
+    # The layers are read on the graph the model was trained on.
+    inputs = without_nodes(load_inputs(inputs_dir), excluded_nodes(saved))
+    graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
     if model.config.in_dim != inputs.feature_dim:
         raise ValueError(f"Checkpoint expects {model.config.in_dim} input features, inputs have {inputs.feature_dim}")
 

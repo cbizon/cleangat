@@ -99,6 +99,31 @@ def load_inputs(inputs_dir: Path) -> GraphInputs:
     return GraphInputs(text=text, categories=categories, triples=triples, num_relations=num_relations)
 
 
+def without_nodes(inputs: GraphInputs, excluded: Path | None) -> GraphInputs:
+    """``inputs`` with every edge that touches a node listed in the ``excluded`` file left out, in every split.
+
+    The nodes keep their rows, so indices and features are unchanged; they
+    are simply connected to nothing and never scored. Held-out edges of a
+    relation that is left with no training edge go too. With no file the
+    inputs come back as they are.
+    """
+    if excluded is None:
+        return inputs
+    nodes = np.load(excluded)
+    if nodes.ndim != 1 or not np.issubdtype(nodes.dtype, np.integer) or (len(nodes) and (nodes.min() < 0 or nodes.max() >= inputs.num_nodes)):
+        raise ValueError(f"{excluded} must hold a 1-D array of node indices below {inputs.num_nodes}")
+    out = np.zeros(inputs.num_nodes, dtype=bool)
+    out[nodes] = True
+    kept = {name: t.take(np.flatnonzero(~(out[t.src] | out[t.dst]))) for name, t in inputs.triples.items()}
+    # A relation left with no training edge has nothing to draw negatives or candidates from, so it cannot be scored.
+    trained = np.bincount(kept["train"].rel, minlength=inputs.num_relations) > 0
+    for name in kept:
+        if not trained[kept[name].rel].all():
+            print(f"{name}: dropping {int((~trained[kept[name].rel]).sum())} edges of relations left with no training edge", flush=True)
+            kept[name] = kept[name].take(np.flatnonzero(trained[kept[name].rel]))
+    return GraphInputs(text=inputs.text, categories=inputs.categories, triples=kept, num_relations=inputs.num_relations)
+
+
 def build_message_graph(train: Triples, num_nodes: int, num_relations: int) -> MessageGraph:
     """Both directions of every training edge, sorted by destination."""
     msg_src = np.concatenate([train.src, train.dst])

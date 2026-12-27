@@ -777,6 +777,8 @@ Detail: [pilot/replacement.md](pilot/replacement.md).
   [what a layer's channels amount to](pilot/directions.md),
   [whether channels are a rotation of a few directions](pilot/basis.md),
   [whether the loss cares which way channels point](pilot/rotation.md),
+  [what the validation MRR averages over](pilot/relation-scores.md),
+  [training without twins](pilot/no-twins.md),
   [labelling principal directions](pilot/principal-directions-labelled.md),
   [every rule and what it uses](pilot/rule-kinds.md) and
   [how the blinding held](pilot/blinding.md).

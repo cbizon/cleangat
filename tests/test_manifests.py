@@ -50,8 +50,13 @@ def test_job_arguments_parse(name, document):
         parser.add_argument("--output", type=Path)
         parser.add_argument("--seed", type=int)
         parser.add_argument("--device")
+        parser.add_argument("--candidates-exclude-nodes", type=Path)
+        parser.add_argument("--ranks-output", type=Path)
         args = parser.parse_args(argv)
         assert args.checkpoint.name.startswith("checkpoint_epoch_")
+        if args.ranks_output is not None:
+            # the two files of one evaluation sit together, in the run they describe
+            assert args.ranks_output.with_suffix(".json") == args.output and args.output.parent == args.checkpoint.parent, f"{name} mixes runs"
     elif module == "cleangat.extract":
         parser = argparse.ArgumentParser()
         parser.add_argument("--inputs-dir", type=Path, required=True)
@@ -100,6 +105,15 @@ def test_job_arguments_parse(name, document):
         assert args.checkpoint.name.startswith("checkpoint_epoch_") and args.output.is_absolute()
         assert args.checkpoint.parent.name == args.output.parent.name, f"{name} mixes runs"
         assert args.output.stem == args.checkpoint.stem, f"{name}: the output is named for another checkpoint"
+    elif module == "cleangat.readout":
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--activations", type=Path, required=True, nargs="+")
+        parser.add_argument("--exclude-nodes", type=Path)
+        parser.add_argument("--layers", type=int, nargs="+")
+        parser.add_argument("--output", type=Path, required=True)
+        args = parser.parse_args(argv)
+        assert all(a.is_absolute() and a.name.startswith("checkpoint_epoch_") for a in args.activations) and args.output.is_absolute()
+        assert len({a.name for a in args.activations}) == 1, f"{name} compares different epochs"
     else:
         pytest.fail(f"{name} runs {module}, which this test doesn't know how to check")
 
@@ -173,6 +187,40 @@ def test_a_random_text_run_differs_from_the_first_run_only_in_inputs_and_output(
     a, b = settings(first), settings(second)
     assert {k for k in a if a[k] != b[k]} == {"inputs_dir", "output_dir"}
     assert b["inputs_dir"].name == "inputs_random_text" and b["output_dir"].name == a["output_dir"].name + "_random_text"
+
+
+@pytest.mark.parametrize("second,suffix", [("train-job-no-twins.yml", "_no_twins"), ("train-job-no-twins-050.yml", "_no_twins_050")])
+def test_the_no_twins_run_differs_from_the_first_run_only_in_the_nodes_left_out(second, suffix):
+    manifests = dict(job_manifests())
+    a, b = vars(_train_settings(manifests["train-job.yml"])), vars(_train_settings(manifests[second]))
+    assert {k for k in a if a[k] != b[k]} == {"exclude_nodes", "output_dir"}
+    assert a["exclude_nodes"] is None and b["exclude_nodes"].is_absolute()
+    assert b["output_dir"].name == a["output_dir"].name + suffix
+
+
+@pytest.mark.parametrize("train_job,evaluations", [
+    ("train-job-no-twins.yml", ["evaluate-job-twins-shared.yml", "evaluate-job-no-twins.yml"]),
+    ("train-job-no-twins-050.yml", ["evaluate-job-twins-shared-050.yml", "evaluate-job-no-twins-shared-050.yml", "evaluate-job-no-twins-050.yml"]),
+])
+def test_the_twin_evaluations_rank_the_same_edges_against_the_same_candidates(train_job, evaluations):
+    """Every run in a comparison is ranked without the comparison's left-out nodes; the run trained without them does that by itself."""
+    parser = argparse.ArgumentParser()
+    for flag in ("--inputs-dir", "--checkpoint", "--split", "--output", "--ranks-output", "--candidates-exclude-nodes", "--seed", "--limit", "--num-candidates"):
+        parser.add_argument(flag)
+    manifests = dict(job_manifests())
+    trained = vars(_train_settings(manifests[train_job]))
+    for name in evaluations:
+        args = vars(parser.parse_args(command_parts(manifests[name])[1]))
+        assert args["split"] == "valid" and args["seed"] is None and args["limit"] is None and args["num_candidates"] is None, name
+        own = Path(args["checkpoint"]).parent.name == trained["output_dir"].name
+        assert args["candidates_exclude_nodes"] == (None if own else str(trained["exclude_nodes"])), name
+        assert Path(args["checkpoint"]).name == "checkpoint_epoch_0012.pt", name
+
+
+def _train_settings(document):
+    parser = argparse.ArgumentParser()
+    train.add_arguments(parser)
+    return parser.parse_args(command_parts(document)[1])
 
 
 def test_the_staging_pod_requests_no_gpu():
