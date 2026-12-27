@@ -55,6 +55,50 @@ Each line is one model, scored on the same test edges against the same
 candidates. Moving right, the edge's node has a closer look-alike in
 training.
 
+**What the eight models are.** Every one turns a node into a vector and then
+scores a candidate edge from the two nodes' vectors and the relation. They
+differ in where the vector comes from, and in the score.
+
+*Vector built from the node's text and its neighbours (blue):*
+
+- **GAT, plain.** Each node starts from its text embedding and category
+  flags. Three layers each replace a node's vector with a weighted mix of its
+  neighbours' vectors, the weights set by attention. A small network (the
+  "scorer") then scores an edge from the two vectors and a relation vector.
+- **GAT, residual + LayerNorm.** The same, except each layer adds to the
+  node's vector instead of replacing it, and the result is normalised.
+- **R-GCN, residual + LayerNorm.** The same again with the attention layer
+  swapped for an R-GCN layer: neighbours of one edge type are averaged
+  equally, and each edge type has its own transformation. It tests whether
+  attention is what matters.
+
+*Vector learned freely, one per node, with no inputs (orange):*
+
+- **DistMult.** Each node gets its own vector of 256 numbers, initialised at
+  random and adjusted during training. Nothing about the node's text or
+  neighbours goes in. The score is a simple product of the two node vectors
+  and a relation vector.
+- **RotatE.** Also one free vector per node. The score treats the relation
+  as a rotation that should carry the first node's vector onto the second's.
+- **Free vectors + GAT's scorer.** One free vector per node, as in DistMult,
+  but scored by the GAT's own scorer network. It separates the two ways
+  DistMult differs from the GAT: where the vectors come from, and how they
+  are scored.
+
+*Other:*
+
+- **Scorer alone, no graph (grey).** The GAT with its three layers removed:
+  the scorer applied to each node's own text and category flags. The model
+  never looks at a neighbour. It shows what the inputs give by themselves.
+- **node2vec + scorer (green).** node2vec makes a vector for each node from
+  random walks over the training graph, ignoring edge types, so that nodes
+  reached by similar walks get similar vectors. Those vectors are then
+  frozen and the GAT's scorer is trained on top of them.
+
+"Free" means the vector is a parameter the model can set to anything. That
+lets it memorise each node, and it also means the model can say nothing
+about a node it did not see in training.
+
 - **All eight rise.** Whatever the model reads (text, neighbours, random
   walks, or nothing but its own learned vector), it does better the closer
   the look-alike. At the right-hand end, where a near-copy exists, almost
