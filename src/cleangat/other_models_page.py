@@ -387,9 +387,10 @@ def page(test: dict, valid: dict) -> str:
         "",
         "## 9. How it was run",
         "",
-        "- GPU runs (the GATs and the R-GCN) on ASHE: `k8s/ashe/train-job-rgcn.yml` and `evaluate-job-other-models-rgcn-*.yml`.",
+        "- Training of the GATs and the R-GCN on ASHE, one GPU: `k8s/ashe/train-job-rgcn.yml` for the R-GCN.",
         "- Everything else on Hatteras CPUs through Slurm: `slurm/hatteras/submit.sh` lists every job and its header gives the set-up.",
-        "  That includes ranking the two GAT checkpoints, which takes 11 minutes on 16 cores and gives the same MRR as on the GPU to four places.",
+        "  That includes ranking the GAT and R-GCN checkpoints, which takes 11 minutes on 16 cores. For the residual GAT on validation it gives the",
+        "  same edges and candidates as the GPU evaluation of the earlier page, 96% of ranks identical and the same MRR to five places.",
         "- `python -m cleangat.other_models compute` reads the rank files where they are and writes `test.json` and `valid.json`;",
         "  `python -m cleangat.other_models page` makes this page from them.",
     ]

@@ -57,7 +57,7 @@ def _evaluate_arguments(argv):
 
 
 def test_every_job_parses_and_writes_under_the_run_it_belongs_to(jobs):
-    assert len(jobs) == len({name for name, *_ in jobs}) == 31
+    assert len(jobs) == len({name for name, *_ in jobs}) == 33
     for name, _, module, argv in jobs:
         if module == "cleangat.train":
             parser = argparse.ArgumentParser()
@@ -94,13 +94,13 @@ def test_every_job_parses_and_writes_under_the_run_it_belongs_to(jobs):
             args = parser.parse_args(argv)
             assert name == f"analysis-of-{args.splits}"
             assert args.runs_dir == Path(ROOT, "runs") and args.output_dir.parent == Path(ROOT)
-            # what it will read is what the evaluations write, or the R-GCN's files from ASHE
+            # what it will read is what the evaluations write
             written = {a.split("=", 1)[1] for _, _, m, other in jobs if m == "cleangat.evaluate" for a in other if a.startswith("--ranks-output=")}
             for key, model in MODELS.items():
                 for run in model["runs"]:
                     for split in ("valid", "test"):
                         path = f"{args.runs_dir}/{run}/{model['ranks'].format(split=split)}.npz"
-                        assert (path in written) != (key == "rgcn"), path
+                        assert path in written, path
         else:
             pytest.fail(f"{name} runs {module}, which this test doesn't know how to check")
 
@@ -123,7 +123,7 @@ def test_every_model_is_ranked_on_both_splits_with_the_default_seed_and_candidat
             assert not any(a.startswith(("--seed", "--limit", "--num-candidates", "--candidates-exclude-nodes")) for a in argv)
             args = _evaluate_arguments(argv)
             ranked.setdefault(str(args.best_of if args.checkpoint is None else args.checkpoint.parent), set()).add(args.split)
-    gats = {f"{ROOT}/runs/plain", f"{ROOT}/runs/residual_layernorm"}  # trained on ASHE, ranked here
+    gats = {f"{ROOT}/runs/plain", f"{ROOT}/runs/residual_layernorm", f"{ROOT}/runs/rgcn_residual_layernorm"}  # trained on ASHE, ranked here
     assert ranked == {run: {"valid", "test"} for run in trained | gats}
 
 

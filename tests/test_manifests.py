@@ -228,7 +228,7 @@ OTHER_MODELS_CODE = "/workspace/data/code/other-models/src"
 
 
 def _other_models_jobs():
-    return {name: document for name, document in job_manifests() if name == "train-job-rgcn.yml" or name.startswith("evaluate-job-other-models-")}
+    return {name: document for name, document in job_manifests() if name == "train-job-rgcn.yml"}
 
 
 def test_the_rgcn_run_differs_from_the_first_run_only_in_the_encoder():
@@ -241,23 +241,11 @@ def test_the_rgcn_run_differs_from_the_first_run_only_in_the_encoder():
 def test_the_other_models_jobs_run_their_own_copy_of_the_code_and_no_other_job_does():
     """Three branches share the volume; a job on the shared copy would run whatever was staged there last."""
     ours = _other_models_jobs()
-    assert len(ours) == 3
+    assert len(ours) == 1
     for name, document in job_manifests():
         path = {e["name"]: e["value"] for e in document["spec"]["template"]["spec"]["containers"][0]["env"]}["PYTHONPATH"]
         assert (path == OTHER_MODELS_CODE) == (name in ours), name
     assert len({document["metadata"]["name"] for _, document in job_manifests()}) == len(list(job_manifests())), "two jobs share a name"
-
-
-def test_the_rgcn_evaluations_rank_every_edge_of_both_splits_with_the_default_seed_and_candidates():
-    """As the Hatteras evaluations of the other models do (tests/test_slurm.py), so all of them face the same candidates."""
-    manifests = dict(job_manifests())
-    splits = set()
-    for name in (n for n in _other_models_jobs() if n.startswith("evaluate")):
-        args = _evaluate_settings(command_parts(manifests[name])[1])
-        assert args.seed is None and args.limit is None and args.num_candidates is None and args.candidates_exclude_nodes is None, name
-        assert args.best_of.name == "rgcn_residual_layernorm" and args.ranks_output.name == f"{args.split}_ranks_best.npz", name
-        splits.add(args.split)
-    assert splits == {"valid", "test"}
 
 
 def _train_settings(document):

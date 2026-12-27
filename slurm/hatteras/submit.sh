@@ -70,8 +70,9 @@ for model in rotate distmult mlp; do
   done
 done
 
-# The two GATs were trained on ASHE. Ranking a checkpoint needs no GPU, so it is done here, which
-# leaves the one ASHE slot to training: the best epoch of each by its validation log, copied from the laptop.
+# The two GATs and the R-GCN were trained on ASHE. Ranking a checkpoint needs no GPU, so it is done here, which
+# leaves the one ASHE slot to training. For each run the best epoch's checkpoint and metrics.jsonl are copied
+# into $RUNS/<run>/ first (from ASHE through the staging pod, or from the laptop).
 for run_epoch in plain:0005 residual_layernorm:0012; do
   run=${run_epoch%:*}
   epoch=${run_epoch#*:}
@@ -79,10 +80,12 @@ for run_epoch in plain:0005 residual_layernorm:0012; do
     job gat-$run-$split - cleangat.evaluate --inputs-dir=$INPUTS --checkpoint=$RUNS/$run/checkpoint_epoch_$epoch.pt --split=$split --device=cpu --output=$RUNS/$run/${split}_ranks_epoch_$epoch.json --ranks-output=$RUNS/$run/${split}_ranks_epoch_$epoch.npz
   done
 done
+for split in valid test; do
+  job rgcn-$split - cleangat.evaluate --inputs-dir=$INPUTS --best-of=$RUNS/rgcn_residual_layernorm --split=$split --device=cpu --output=$RUNS/rgcn_residual_layernorm/${split}_ranks_best.json --ranks-output=$RUNS/rgcn_residual_layernorm/${split}_ranks_best.npz
+done
 
 # Every model's ranks read against node likeness; writes one small JSON file per split, which are all that is copied back.
-# It waits for the evaluations above, and it also reads the R-GCN's rank files, which come from ASHE
-# (k8s/ashe/evaluate-job-other-models-rgcn-*.yml) and have to be in $RUNS/rgcn_residual_layernorm by then.
+# It waits for the evaluations above.
 EVALUATIONS=""
 for word in $SUBMITTED; do
   if [[ ${word%%=*} == *-valid || ${word%%=*} == *-test ]]; then
