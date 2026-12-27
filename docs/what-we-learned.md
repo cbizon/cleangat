@@ -81,19 +81,23 @@ differ in where the vector comes from, and in the score.
 - **RotatE.** Also one free vector per node. The score treats the relation
   as a rotation that should carry the first node's vector onto the second's.
 - **Free vectors + GAT's scorer.** One free vector per node, as in DistMult,
-  but scored by the GAT's own scorer network. It separates the two ways
-  DistMult differs from the GAT: where the vectors come from, and how they
-  are scored.
+  scored by a network of the same design as the GAT's scorer. Nothing is
+  taken from the trained GAT: the vectors and the scorer start at random and
+  are trained together from scratch. It separates the two ways DistMult
+  differs from the GAT: where the vectors come from, and how they are
+  scored.
 
 *Other:*
 
 - **Scorer alone, no graph (grey).** The GAT with its three layers removed:
   the scorer applied to each node's own text and category flags. The model
-  never looks at a neighbour. It shows what the inputs give by themselves.
+  never looks at a neighbour. It is trained from scratch like the others,
+  and shows what the inputs give by themselves.
 - **node2vec + scorer (green).** node2vec makes a vector for each node from
   random walks over the training graph, ignoring edge types, so that nodes
   reached by similar walks get similar vectors. Those vectors are then
-  frozen and the GAT's scorer is trained on top of them.
+  frozen, and a scorer of the GAT's design is trained from scratch on top of
+  them.
 
 "Free" means the vector is a parameter the model can set to anything. That
 lets it memorise each node, and it also means the model can say nothing
