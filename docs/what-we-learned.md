@@ -77,8 +77,9 @@ Every model in this document is ranked on the same edges against the same
 999 candidates, and the rank of every edge is saved, so any two can be
 compared edge by edge.
 
-**What a look-alike is.** Everything in this part is read off the training
-edges. No model is involved, and the held-out edges are never used.
+**What a look-alike is.** No model is involved in any of this. Nodes are
+compared using training edges only, so a held-out edge never counts toward
+its own answer.
 
 *Two nodes can be compared.*
 
