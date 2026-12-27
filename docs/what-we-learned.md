@@ -80,7 +80,7 @@ differ in where the vector comes from, and in the score.
   and a relation vector.
 - **RotatE.** Also one free vector per node. The score treats the relation
   as a rotation that should carry the first node's vector onto the second's.
-- **Free vectors + GAT's scorer.** One free vector per node, as in DistMult,
+- **Free vectors + scorer.** One free vector per node, as in DistMult,
   scored by a network of the same design as the GAT's scorer. Nothing is
   taken from the trained GAT: the vectors and the scorer start at random and
   are trained together from scratch. It separates the two ways DistMult
@@ -89,8 +89,8 @@ differ in where the vector comes from, and in the score.
 
 *Other:*
 
-- **Scorer alone, no graph (grey).** The GAT with its three layers removed:
-  the scorer applied to each node's own text and category flags. The model
+- **Text and categories + scorer (grey).** The GAT with its three layers
+  removed: the scorer applied to each node's own text and category flags. The model
   never looks at a neighbour. It is trained from scratch like the others,
   and shows what the inputs give by themselves.
 - **node2vec + scorer (green).** node2vec makes a vector for each node from
@@ -98,6 +98,10 @@ differ in where the vector comes from, and in the score.
   reached by similar walks get similar vectors. Those vectors are then
   frozen, and a scorer of the GAT's design is trained from scratch on top of
   them.
+
+Three of these share one scorer design and differ only in what it is given
+as a node's vector: its text and categories, its node2vec vector, or a free
+vector. The detail page calls the first of them "scorer alone".
 
 "Free" means the vector is a parameter the model can set to anything. That
 lets it memorise each node, and it also means the model can say nothing
@@ -183,16 +187,15 @@ directions, but they are not the reason the models are weak elsewhere.
 Filled dots are MRR over every test edge; hollow dots are the edges with no
 twin in training.
 
-- **Free vectors win.** DistMult, RotatE and free vectors under the GAT's
-  own scorer beat both GATs, on all edges and on the edges without a twin.
+- **Free vectors win.** DistMult, RotatE and free vectors under the scorer
+  beat both GATs, on all edges and on the edges without a twin.
 - **It is not attention.** An R-GCN layer in place of the attention layer
   scores about the same as the GAT.
-- **It is not the scorer.** Free vectors under the GAT's scorer beat the GAT
-  by 0.10. The shortfall is in where the node vectors come from: building
+- **It is not the scorer.** Free vectors under the same scorer design beat
+  the GAT by 0.10. The shortfall is in where the node vectors come from: building
   them from text and neighbours does worse than learning them freely.
-- **Reading the graph adds little over not reading it.** The GAT's scorer on
-  each node's own text and categories, with no graph at all, matches the
-  plain GAT.
+- **Reading the graph adds little over not reading it.** Text and categories
+  under the scorer, with no graph at all, matches the plain GAT.
 - **Which relations differ:** the embedding models are far ahead on the
   large association relations (`expressed_in` 0.84 against 0.23,
   `has_adverse_event` 0.51 against 0.08). The GAT is ahead only on the

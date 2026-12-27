@@ -23,12 +23,12 @@ BLUE, ORANGE, GREEN, PURPLE, GREY = "#257de0", "#f47230", "#00b894", "#7b4fd6", 
 # name, colour, line style: message-passing models in blue, free vectors in orange, everything else grey or green
 MODELS = {
     "distmult": ("DistMult", ORANGE, "-"),
-    "mlp": ("Free vectors + GAT's scorer", ORANGE, "--"),
+    "mlp": ("Free vectors + scorer", ORANGE, "--"),
     "rotate": ("RotatE", ORANGE, ":"),
     "residual_layernorm": ("GAT, residual + LayerNorm", BLUE, "-"),
     "rgcn": ("R-GCN, residual + LayerNorm", BLUE, "--"),
     "plain": ("GAT, plain", BLUE, ":"),
-    "features_mlp": ("Scorer alone, no graph", GREY, "-"),
+    "features_mlp": ("Text and categories + scorer", GREY, "-"),
     "node2vec_mlp": ("node2vec + scorer", GREEN, "-"),
 }
 GRAPHS = {  # file, row in the scores, name, colour
