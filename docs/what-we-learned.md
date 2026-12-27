@@ -225,6 +225,10 @@ edges with no stand-in.
   `precedes`, and they are 6.5% of its total score.
 - **Everywhere else the lookup is level or ahead:** 0.41 against 0.38 on the
   other 95.5% of queries.
+- **That left-hand point is not a small-sample effect.** It is 7,166 edges,
+  and the relations behind it are large: a third of the no-support queries
+  are `subclass_of`, then `related_to`, `has_part` and `precedes`. Section 4
+  shows what the GAT is using there.
 
 ## 3. Removing the look-alikes does not help the rest
 
@@ -367,6 +371,26 @@ dots are the sampled edges with no twin in training (63% of the sample).
   `has_adverse_event` 0.51 against 0.08). The GAT is ahead only on the
   hierarchy-like ones (`subclass_of` 0.64 against 0.43).
 - **`regulates` is near chance for every model** (0.02 to 0.06).
+- **Where there is nothing to copy, text is what works.** On the test edges
+  with no stand-in at all (1,288 of the 60,000 sampled), models split by
+  whether they read the node's text:
+
+  | Model | Reads text | MRR, edges with no stand-in | MRR, all edges |
+  |---|---|---|---|
+  | R-GCN, residual + LayerNorm | yes | 0.62 | 0.37 |
+  | GAT, residual + LayerNorm | yes | 0.61 | 0.38 |
+  | Text and categories + scorer | yes | 0.54 | 0.33 |
+  | GAT, plain | yes | 0.50 | 0.33 |
+  | RotatE | no | 0.35 | 0.45 |
+  | node2vec + scorer | no | 0.22 | 0.26 |
+  | DistMult | no | 0.18 | 0.54 |
+  | Free vectors + scorer | no | 0.07 | 0.48 |
+
+  The ordering reverses. Text and categories alone reach 0.54 with no graph;
+  reading neighbours adds about 0.07 more; the free-vector models, best
+  overall, are worst here. These edges are mostly ontology relations, where
+  the two ends tend to have similar names. That last point is an inference
+  from which models succeed, not something we measured.
 
 Caveats: one seed per model; two GAT seeds differ by about 0.01, so gaps of
 that size mean nothing. The embedding models got the GAT's 4 negatives per
@@ -506,8 +530,10 @@ only interesting where it beats the lookup.
 relations: removing the redundant families, changing the encoder, and
 balancing by relation size (which section 1 says is aimed at the wrong
 thing). The models that do best are the ones free to give each node its own
-vector. The open question is what would help on edges with no look-alike,
-where everything we trained is poor.
+vector. The exception is the 2% of edges with nothing to copy from at all,
+where reading the node's text is what works and free vectors fail. The open
+question is the large middle: edges with a stand-in that is not much like
+the node it replaces, where everything we trained is poor.
 
 ## What we do not know
 
@@ -521,8 +547,9 @@ where everything we trained is poor.
   of model families is large enough to trust; small gaps are not.
 - **PrimeKG.**
 - **Unseen nodes.** Nothing here tests prediction for a node absent from
-  training, which is where text and neighbours should earn their keep and
-  free vectors cannot work at all.
+  training, where free vectors cannot work at all. The edges with no
+  stand-in are the nearest thing we have, and there the models that read
+  text win easily; they are 2% of edges.
 
 ## Notes on the numbers
 
