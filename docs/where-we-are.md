@@ -613,6 +613,120 @@ Every rule the labellers wrote, with its scores and whether it uses
 connectedness, named biology or both, is tabulated by kind of unit in
 [pilot/rule-kinds.md](pilot/rule-kinds.md).
 
+### 9.2g What can "already clean" mean here? Two label-free tests
+
+In an image network the inputs and the neurons are different things. Here
+the instances are nodes, and a unit's value at a node is built from the
+node's neighbours. A unit's strongest nodes are a region of the graph, a
+label describes the region, and regions can be described before training.
+Two readings of "clean" get round that, and both were tested without labels.
+
+**Edges as instances: does a unit serve few relations?** Relation type is a
+label from outside the model.
+
+- Which directions a relation needs follows how easy it is. In the plain
+  model's layer 3 the two lipid relations rest on the 4 largest directions
+  and nothing else. Relations between genes, processes and classes rest
+  mostly on directions 5 to 64. `expressed_in` needs the smallest most.
+- The channel basis is not clean in this sense. Removing layer 3's units one
+  at a time, a relation's sensitivity is spread over 104 (plain) and 119
+  (residual) of 256 channels, against 135 and 142 for a random basis. The
+  small difference is no more than channels' uneven sizes account for.
+- A unit matters to 15 to 17 of 28 relations in every basis tried: channels,
+  random, and principal directions.
+- A finer label gives the same answer. With each relation split by the node
+  types at its ends (39 groups), a channel matters to 21 to 22 of them and a
+  random direction to 23 to 24.
+- In the residual model layer 3 hardly matters to any relation. Its relation
+  structure is set in layer 1, which needs the cluster to test.
+
+**What training adds that a second seed also finds.** Each trained layer
+split into three parts that add up to it:
+
+| Model | Layer | There before training | New, shared with the second seed | New, this seed's own |
+|---|---|---|---|---|
+| Plain | 1 | 70% | 16% | 14% |
+| Plain | 2 | 75% | 12% | 13% |
+| Plain | 3 | 74% | 18% | 8% |
+| Residual | 1 | 67% | 15% | 18% |
+| Residual | 2 | 63% | 15% | 22% |
+| Residual | 3 | 63% | 16% | 21% |
+
+- "There before" is what the same untrained layer predicts linearly. Against
+  a stricter reference (node type, text and all untrained layers) the shared
+  part falls to 3 to 7%.
+- The shared part has almost no directions of any size. Counting those that
+  hold more than 1% of a layer: 1, 2 and 3 in the plain model's three layers;
+  0, 0 and 1 in the residual model's. Seven in all. The rest is spread thin
+  over 8 to 47 directions.
+- The large ones are splits inside the lipid families: cardiolipin pathways
+  against triacylglycerol pathways, or cardiolipin pathways against each
+  other by chain name. Training's reproducible, visible addition is finer
+  separation inside the families that already dominated the untrained layer.
+- The part specific to one seed does real work. In the plain model's layer 3
+  it is 7 to 8% of the variation and removing it costs 0.083 of the 0.338
+  MRR. Each run relies on structure another run does not reproduce.
+
+**So:** neither reading yields a set of units worth a labelling pass. What is
+reproducible is a subspace, small in every direction but a handful, and the
+handful re-describes the lipid families. The clearest structure found is by
+relation: easy, redundant relations rest on the largest few directions, the
+harder ones on the middle and the tail.
+
+Limits: one untrained model per architecture defines "before"; "present"
+means linearly present; two seeds; the outside labels tried are relation and
+endpoint type; only layer 3 was tested one unit at a time.
+
+Reading of both tests: [pilot/clean.md](pilot/clean.md). Tables:
+[pilot/relations.md](pilot/relations.md), [pilot/stable.md](pilot/stable.md).
+
+### 9.2h Merging identical nodes and retraining
+
+One set of 11,527 lipid chemicals has exactly the same edges, and there are
+7,204 smaller sets like it. Each was merged into one node (316,952 nodes to
+240,402; [pilot/merged-graph.md](pilot/merged-graph.md)) and both
+architectures were retrained with the first runs' settings.
+
+Validation MRR. "Untouched edges" are those whose two ends merging left
+alone, which is the same kind of edge in both graphs.
+
+| Model | Graph | All validation edges | Untouched edges | Edges with a merged end | Share of edges untouched |
+|---|---|---|---|---|---|
+| Plain | Original | 0.338 | 0.249 | 0.846 | 85% |
+| Plain | Merged | 0.233 | 0.231 | 0.421 | 99% |
+| Residual + LayerNorm | Original | 0.388 | 0.298 | 0.900 | 85% |
+| Residual + LayerNorm | Merged | 0.308 | 0.305 | 0.576 | 99% |
+
+- **The headline score was inflated by the copies.** In the original graph
+  15% of validation edges had a merged end, and the models scored 0.85 to
+  0.90 on them. Take those away and the original models score 0.25 and 0.30,
+  about what the merged-graph models score on everything.
+- **Merging did not make the models better or worse at the rest.** On
+  untouched edges the plain model goes from 0.249 to 0.231 and the residual
+  model from 0.298 to 0.305.
+- **The layers hardly change.** Effective directions at layer 3 go from 12 to
+  16 in the plain model and 35 to 38 in the residual model. Node type and
+  text explain slightly more of every layer. The copies were not what made
+  the layers low-dimensional.
+- **The lipid pathway series still lead.** They are near-copies, not exact
+  ones, so merging left them (pathways fell 8%). Cardiolipin and
+  triacylglycerol pathways are still one end of the largest direction in
+  most layers of both models. What is gone is the lipid chemicals.
+- **The lipid relations lean less on the largest directions.** Removing the 4
+  largest from the plain model's layer 3 cost 0.136 of MRR before and costs
+  0.063 now; the other bands cost the same as before.
+- **Channels are no more relation-selective.** A relation is still spread
+  over about 100 to 125 channels and a channel still matters to more than
+  half the relations.
+
+Limits: one seed per model on the merged graph, so there is no seed-stable
+split for it; untouched edges are the same kind of edge in both graphs but
+not the same sample, and their candidates differ; the plain run was trained
+on the training session's version of the code, which differs only in what it
+reports.
+
+Detail: [pilot/merged-runs.md](pilot/merged-runs.md).
+
 ### 9.3 Do two labellers agree? Moderately.
 
 A rule can be run at every node to give a column of numbers. Two labellers'
@@ -824,6 +938,10 @@ Detail: [pilot/other-models.md](pilot/other-models.md).
 - The labelling method itself is sound as an instrument: it finds nothing
   where there is nothing (9.2), and independent labellers describe the same
   thing (9.3).
+- Redefining the unit does not rescue the hypothesis (9.2g). Channels are not
+  relation-selective, in the last layer at least. What two seeds share and
+  training adds is 12 to 18% of a layer with at most three directions of any
+  size, and those are splits inside the lipid families.
 
 **What needs your decision:**
 
@@ -856,7 +974,16 @@ Detail: [pilot/other-models.md](pilot/other-models.md).
 8. **Whether the data should change.** A ninth of the nodes are near-identical
    lipid pathways and species. They dominate what the model predicts well and
    what its layers encode. Rebalancing or collapsing them would be a
-   different experiment.
+   different experiment. The inputs for it now exist: merging every set of
+   nodes with identical edges takes the graph from 316,952 nodes to 240,402
+   ([pilot/merged-graph.md](pilot/merged-graph.md)). Both models have been
+   trained on it (9.2h). The pathway series are near-copies and survive it;
+   merging those needs a threshold and is the open part of this decision.
+9. **Whether to follow up 9.2g.** Three options, none started: a cluster job
+   for single-unit removals at layers 1 and 2 and for the second seed; the
+   same test on the laptop with edges grouped by whether they have a
+   near-twin in training; or nothing further until the lipid families are
+   dealt with (item 8). No new labelling pass is recommended.
 
 ## 11. Glossary
 
@@ -921,6 +1048,9 @@ Detail: [pilot/other-models.md](pilot/other-models.md).
   [whether likeness alone does as well as the GAT](pilot/similarity-baseline.md),
   [the same analysis on other graphs](pilot/other-graphs.md),
   [other kinds of model on the same edges](pilot/other-models.md),
+  [what a second seed and a no-text run show](pilot/runs.md),
+  [what "already clean" can mean](pilot/clean.md) with its tables for
+  [relations](pilot/relations.md) and [seed-stable directions](pilot/stable.md),
   [labelling principal directions](pilot/principal-directions-labelled.md),
   [every rule and what it uses](pilot/rule-kinds.md) and
   [how the blinding held](pilot/blinding.md).
@@ -942,3 +1072,8 @@ Detail: [pilot/other-models.md](pilot/other-models.md).
 - `data/similarity/`: the similarity baseline's sweep and per-edge ranks on
   the validation and test splits, and its comparison with the GAT. The
   shards are on Hatteras under `/home/bizon/cleangat/similarity/results/`.
+- `data/stable.json`, `data/relations/`: the numbers behind 9.2g.
+- `data/gat_inputs_merged_duplicates/`: model inputs for the graph with
+  identical nodes merged, with `merge_map.npy` from old node to new.
+- `data/runs/*_merged/`, `data/activations/*_merged/`, `data/merged_runs.json`,
+  `data/relations_merged/`: the runs on that graph and the numbers behind 9.2h.
