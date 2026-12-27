@@ -239,7 +239,7 @@ def test_validation_logs_a_relation_average_over_supported_relations(inputs_dir,
     assert sum(valid["per_relation_triples"].values()) == valid["num_triples"]
 
     monkeypatch.setattr("cleangat.evaluate.MIN_RELATION_TRIPLES", 1)
-    monkeypatch.setattr("cleangat.train.supported_relations", lambda counts, limit: np.flatnonzero(counts > 0))
+    monkeypatch.setattr("cleangat.evaluate.supported_relations", lambda counts, limit: np.flatnonzero(counts > 0))
     train(_config(inputs_dir, tmp_path / "other", epochs=1, eval_every=1))
     valid = json.loads((tmp_path / "other" / "metrics.jsonl").read_text().splitlines()[0])["valid"]
     assert valid["relations_averaged"] > 0 and 0 < valid["relation_mean_mrr"] <= 1
@@ -315,3 +315,56 @@ def test_uniform_negatives_are_a_recorded_setting_that_old_checkpoints_lack(inpu
     check_resumable(saved, TrainConfig(output_dir=tmp_path / "run", **base))
     with pytest.raises(ValueError, match="uniform_negatives"):
         check_resumable(saved, TrainConfig(output_dir=tmp_path / "run", uniform_negatives=0.5, **base))
+
+
+def test_the_rgcn_encoder_trains_validates_and_resumes(inputs_dir, tmp_path, capsys):
+    """Full-graph validation and the checkpoint both have to carry the encoder, or a resumed or evaluated run is a GAT."""
+    from cleangat.evaluate import evaluate_checkpoint
+    from cleangat.model import TypedRGCNConv
+
+    output = tmp_path / "run"
+    main([
+        "--inputs-dir", str(inputs_dir), "--output-dir", str(output), "--encoder", "rgcn", "--num-bases", "2", "--epochs", "1", "--batch-size", "64",
+        "--hidden", "8", "--heads", "2", "--layers", "2", "--fanouts", "3", "2", "--eval-triples", "20", "--eval-candidates", "10", "--max-block-edges", "50", "--device", "cpu",
+    ])
+    saved = torch.load(output / "checkpoint_epoch_0001.pt", weights_only=False)
+    assert saved["model_config"]["encoder"] == "rgcn" and saved["model_config"]["num_bases"] == 2
+    assert 0 < json.loads((output / "metrics.jsonl").read_text())["valid"]["mrr"] <= 1
+    train(_config(inputs_dir, output, encoder="rgcn", num_bases=2, epochs=2))
+    assert "Resuming from checkpoint_epoch_0001.pt" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="does not match"):
+        train(_config(inputs_dir, output, epochs=3))
+    result = evaluate_checkpoint(inputs_dir, output / "checkpoint_epoch_0002.pt", "test", torch.device("cpu"), num_candidates=10, seed=0, limit=None)
+    assert 0 < result["mrr"] <= 1
+    from cleangat.extract import load_model
+
+    assert all(isinstance(conv, TypedRGCNConv) for conv in load_model(output / "checkpoint_epoch_0002.pt", torch.device("cpu"))[0].convs)
+
+
+def test_rgcn_training_reduces_the_loss(inputs_dir, tmp_path):
+    train(_config(inputs_dir, tmp_path / "run", encoder="rgcn", num_bases=2, epochs=8, eval_every=0))
+    rows = [json.loads(line) for line in (tmp_path / "run" / "metrics.jsonl").read_text().splitlines()]
+    assert rows[-1]["loss"] < rows[0]["loss"]
+
+
+def test_a_run_with_no_layers_trains_the_scorer_on_each_nodes_own_inputs(inputs_dir, tmp_path):
+    """--fanouts with nothing after it: no layers means no neighbours to sample."""
+    output = tmp_path / "run"
+    main([
+        "--inputs-dir", str(inputs_dir), "--output-dir", str(output), "--layers", "0", "--fanouts", "--epochs", "6", "--batch-size", "64",
+        "--hidden", "8", "--heads", "2", "--eval-triples", "20", "--eval-candidates", "10", "--device", "cpu",
+    ])
+    rows = [json.loads(line) for line in (output / "metrics.jsonl").read_text().splitlines()]
+    assert rows[-1]["loss"] < rows[0]["loss"] and 0 < rows[-1]["valid"]["mrr"] <= 1
+    saved = torch.load(output / "checkpoint_epoch_0006.pt", weights_only=False)
+    assert saved["model_config"]["layers"] == 0 and not any(key.startswith("convs.") for key in saved["model_state"])
+
+
+def test_a_checkpoint_from_before_the_encoder_option_resumes_as_a_gat_and_not_as_anything_else(inputs_dir, tmp_path):
+    config = _config(inputs_dir, tmp_path / "run", epochs=1)
+    train(config)
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    del saved["train_config"]["encoder"], saved["train_config"]["num_bases"]
+    train_module.check_resumable(saved, config)
+    with pytest.raises(ValueError, match="encoder"):
+        train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", encoder="rgcn"))
