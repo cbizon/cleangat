@@ -41,12 +41,16 @@ for file in "$ROOT"/probe/reversed/*.npz; do
   [[ -e $file ]] && robokop+=("reversed_$(basename "$file" .npz)=$file")
 done
 mapfile -t more < <(ranked robokop)
-# A run still training has no valid_ranks_best.npz. Its best epoch so far, ranked by hand into runs/robokop/interim/<run>.npz, is used
-# until it has one; the two node-vector GATs of ~/cleangat/node-vectors are ranked there too. Each use is printed.
+# The two node-vector GATs of ~/cleangat/node-vectors are ranked into runs/robokop/final/<run>_valid.npz once they have finished.
+for file in "$ROOT"/runs/robokop/final/*_valid.npz; do
+  [[ -e $file ]] && more+=("$(basename "$file" _valid.npz)=$file")
+done
+# A run still training has no final ranks. Its best epoch so far, ranked by hand into runs/robokop/interim/<run>.npz, is used
+# until it has; each such use is printed, and data/distmult/interim_epochs.json must then give the epoch that was ranked.
 for file in "$ROOT"/runs/robokop/interim/*.npz; do
   [[ -e $file ]] || continue
   run=$(basename "$file" .npz)
-  if [[ ! -e $ROOT/runs/robokop/$run/valid_ranks_best.npz ]]; then
+  if [[ ! -e $ROOT/runs/robokop/$run/valid_ranks_best.npz && ! -e $ROOT/runs/robokop/final/${run}_valid.npz ]]; then
     more+=("$run=$file")
     echo "interim ranks for $run"
   fi
