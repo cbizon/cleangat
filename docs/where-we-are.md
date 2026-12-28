@@ -953,8 +953,8 @@ times smaller than PyTorch's default for an embedding table ("large").
 - **The small start and the product score work only together.** From a large
   start DistMult drops to 0.382 and the MLP scorer is the better one.
 - **Message passing over free vectors costs 0.06 to 0.09 on FB15k-237 and
-  Hetionet.** On ROBOKOP the run that tests it is 2 epochs into 20 and ahead
-  at equal epochs, so it is not settled there.
+  Hetionet.** On ROBOKOP the run that tests it started ahead and was level
+  with the no-layer model by epoch 4 of 20, so it is not settled there.
 - **Not the reason:** symmetry or our ranking (removing the candidates a
   symmetric score must get wrong moves DistMult by 0.003), training budget
   (it passes the GAT's best in its third epoch), size (32 numbers per node

@@ -27,8 +27,8 @@ much each thing was measured to matter on ROBOKOP (validation MRR, the GAT is
 3. **Message passing over the free vectors costs on FB15k-237 and Hetionet.
    On ROBOKOP it is not settled.** On FB15k-237 the same model with zero, one
    and three GAT layers scores 0.591, 0.507 and 0.533. On ROBOKOP the model
-   with layers needs 32 hours and had run 2 of 20 epochs; at those two epochs
-   it is ahead of the model without (section 5).
+   with layers needs 32 hours and had run 4 of 20 epochs; its early lead over
+   the model without had shrunk to 0.002 by epoch 4 (section 5).
 4. **Size helps but is not the reason.** DistMult keeps improving up to 512
    numbers per node (0.585), yet with 32 numbers per node it already
    matches the GAT's 256 (0.407 against 0.386).
@@ -296,7 +296,9 @@ edges after each epoch. The GAT runs on CPUs stop where they had got to.
 **What came out.**
 
 - **On FB15k-237 and Hetionet, layers cost the product-scored model.** The
-  table also holds ROBOKOP's first two epochs, which go the other way.
+  table also holds ROBOKOP's first four epochs, where the model with layers
+  starts ahead and the gap closes (added after epochs 3 and 4 came in; the
+  figures and the rest of the page show this run at epoch 2).
 
   | Graph | Compared at | No layers | One layer | Three layers |
   |---|---|---|---|---|
@@ -304,6 +306,8 @@ edges after each epoch. The GAT runs on CPUs stop where they had got to.
   | Hetionet | epoch 22 | 0.558 | | 0.465 |
   | ROBOKOP (free vector + text) | epoch 1 | 0.343 | | 0.393 |
   | ROBOKOP (free vector + text) | epoch 2 | 0.390 | | 0.412 |
+  | ROBOKOP (free vector + text) | epoch 3 | 0.419 | | 0.436 |
+  | ROBOKOP (free vector + text) | epoch 4 | 0.445 | | 0.447 |
 
   Validation MRR of free vectors with a small start scored by the product.
   FB15k-237: all validation edges. Hetionet and ROBOKOP: the 20,000 edges
@@ -312,10 +316,10 @@ edges after each epoch. The GAT runs on CPUs stop where they had got to.
 
 - **With the MLP scorer the layers change little** on FB15k-237: 0.510,
   0.504 and 0.497 from a small start.
-- **ROBOKOP goes the other way so far.** After each of its first two epochs
-  the model with layers is ahead, and its training loss is lower (0.225
-  against 0.255). The model without layers gains faster per epoch (0.419 at
-  epoch 3, 0.562 at 50), and an epoch of it takes 3 minutes against 96.
+- **On ROBOKOP the model with layers starts ahead and the lead shrinks every
+  epoch**: 0.050, 0.022, 0.017, then 0.002 at epoch 4. The model without
+  layers reaches 0.562 at epoch 50, and an epoch of it takes 3 minutes
+  against 96.
   Whether the model with layers ends above 0.562 is not known. ROBOKOP is
   the only one of the three graphs with text, which layers can pass between
   neighbours; whether that is why it differs was not tested.
@@ -527,16 +531,16 @@ Only what the measurements above support. Each item says what supports it.
   beat, and it trains in two and a half hours on 32 CPU cores.
 - **Finish the one run that tests message passing on top of it.** The GAT
   over those inputs (`runs/robokop/gat_vectors_xavier_text_distmult` on
-  Hatteras) was ahead of the no-layer model at epochs 1 and 2 and is still
-  training. On FB15k-237 and Hetionet, which have no text, the layers cost
+  Hatteras) started ahead of the no-layer model, was level with it by epoch
+  4, and is still training. On FB15k-237 and Hetionet, which have no text, the layers cost
   0.06 to 0.09. If it ends below 0.562 on ROBOKOP, message passing is not
   earning its place on this task as we set it up.
-- **Swap the MLP scorer for the product in the GAT as it is.** At equal
-  epochs on ROBOKOP it is ahead (0.370 against 0.336 after one epoch, 0.385
-  against 0.363 after two; the MLP version's best in 20 epochs is 0.389). On
-  FB15k-237 it scores 0.414 against 0.388. On Hetionet it is worse (0.172
-  against 0.199). Two graphs of three, and the ROBOKOP run is 2 epochs old,
-  so this is a lead and not a result.
+- **Swapping the MLP scorer for the product in the GAT as it is: a small
+  gain at best.** On ROBOKOP it is ahead early (0.370 against 0.336 after one
+  epoch, 0.385 against 0.363 after two) and then flat at 0.383 for epochs 3
+  and 4; the MLP version's best in 20 epochs is 0.389. On FB15k-237 it scores
+  0.413 against 0.388. On Hetionet it is worse (0.172 against 0.199). It
+  gets there faster; nothing here shows it getting further.
 - **Start free vectors small.** It is worth 0.16 to DistMult and 0.05 to the
   free-vector-plus-text model on ROBOKOP, and 0.11 on FB15k-237. PyTorch's
   default for an embedding table is the large start.
