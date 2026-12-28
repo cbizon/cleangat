@@ -12,6 +12,8 @@ Terms, all over the training edges only:
   - A node's *neighbourhood* is its set of (relation, direction, neighbour).
   - Two nodes are *look-alikes* (twins) when the Jaccard overlap of their
     neighbourhoods is at least 0.5.
+  - A node's *degree* is the number of training edges it is on, which is the
+    size of its neighbourhood.
   - A held-out edge ``(s, r, o)`` *has a look-alike* when some other node
     ``s'`` has ``(s', r, o)`` in training and is a look-alike of ``s``, or the
     same on the object side. Its *overlap* is that of its closest stand-in,
@@ -167,8 +169,43 @@ def align_ranks(ranks: dict, edges: Triples, num_nodes: int, num_relations: int)
     return order[at]
 
 
-def scores(ranks: dict, valid: Triples, chosen: np.ndarray, uniform: np.ndarray, overlap: np.ndarray, relations: list[dict], num_nodes: int, num_relations: int) -> dict:
-    """How one set of ranks follows the look-alike structure: per relation, per edge and by overlap."""
+DEGREE_ENDS = ("lower", "higher")  # an edge has two endpoints; each is reported by the degree of the less and of the more connected one
+
+
+def edge_degrees(matrix, edges: Triples) -> dict[str, np.ndarray]:
+    """For each edge, the training degree (number of training edges) of its less and of its more connected endpoint."""
+    degree = np.diff(matrix.indptr)
+    ends = np.stack([degree[edges.src], degree[edges.dst]])
+    return {"lower": ends.min(axis=0), "higher": ends.max(axis=0)}
+
+
+def by_degree(degree: np.ndarray, overlap: np.ndarray, reciprocal: np.ndarray | None = None) -> list[dict]:
+    """Edges in bins of degree that double in width (0, 1, 2 to 3, 4 to 7, ...); empty bins are left out.
+
+    Without ``reciprocal``: how close the best stand-in is in each bin. With
+    it: the MRR in each bin, over all its edges and over those with and
+    without a twin, so degree can be told apart from overlap.
+    """
+    which = np.where(degree > 0, np.floor(np.log2(np.maximum(degree, 1))).astype(int) + 1, 0)
+    rows = []
+    for b in np.unique(which):
+        of_bin = which == b
+        row = {"low": int(2 ** (b - 1)) if b else 0, "high": int(2**b) if b else 1, "edges": int(of_bin.sum())}
+        twin = overlap[of_bin] >= TWIN_OVERLAP
+        if reciprocal is None:
+            q25, median, q75 = np.quantile(overlap[of_bin], [0.25, 0.5, 0.75])
+            row |= {"median_overlap": float(median), "q25_overlap": float(q25), "q75_overlap": float(q75), "twin_share": float(twin.mean())}
+        else:
+            values = reciprocal[of_bin]
+            row |= {"mrr": float(values.mean()), "edges_with_twin": int(twin.sum()), "mrr_with_twin": float(values[twin].mean()) if twin.any() else None,
+                    "mrr_without_twin": float(values[~twin].mean()) if (~twin).any() else None}
+        rows.append(row)
+    return rows
+
+
+def scores(ranks: dict, valid: Triples, chosen: np.ndarray, uniform: np.ndarray, overlap: np.ndarray, relations: list[dict], num_nodes: int, num_relations: int,
+           degrees: dict[str, np.ndarray] | None = None) -> dict:
+    """How one set of ranks follows the look-alike structure: per relation, per edge, by overlap and, given ``degrees``, by degree."""
     reciprocal = (1.0 / ranks["ranks"]).mean(axis=1)  # one number per edge: the mean over its object rank and its subject rank
     rows = align_ranks(ranks, valid.take(chosen), num_nodes, num_relations)
     per_edge, has_twin = reciprocal[rows][uniform], overlap[uniform] >= TWIN_OVERLAP
@@ -177,7 +214,11 @@ def scores(ranks: dict, valid: Triples, chosen: np.ndarray, uniform: np.ndarray,
     mrr = np.array([per_relation[r["id"]] for r in relations])
     # A rank correlation over fewer than three relations says nothing; report none.
     correlate = lambda key: rank_correlation(np.array([r[key] for r in relations]), mrr) if len(relations) >= 3 else None
-    return {
+    of_degree = {} if degrees is None else {
+        "by_degree": {end: by_degree(degrees[end][uniform], overlap[uniform], per_edge) for end in DEGREE_ENDS},
+        "correlation_per_edge_with_degree": {end: rank_correlation(degrees[end][uniform].astype(float), per_edge) for end in DEGREE_ENDS},
+    }
+    return of_degree | {
         "ranked_edges": int(len(reciprocal)),
         "mrr": float(reciprocal.mean()),
         "hits_at_1": float((ranks["ranks"] <= 1).mean()),
@@ -210,6 +251,7 @@ def compute(inputs_dir: Path, ranks: dict[str, Path], seed: int = 0, sample: int
     chosen, uniform = held_out_sample(valid, num_relations, rng, sample, per_relation)
     found = edge_twins(matrix, known, valid.take(chosen))
     overlap = found["best"]
+    degrees = edge_degrees(matrix, valid.take(chosen))
     train_counts = np.bincount(train.rel, minlength=num_relations)
     valid_counts = np.bincount(valid.rel, minlength=num_relations)
     relations = []
@@ -234,10 +276,12 @@ def compute(inputs_dir: Path, ranks: dict[str, Path], seed: int = 0, sample: int
             "median_overlap": float(np.median(overlap[uniform])),
             "median_twins_per_edge": float(np.median(found["count"][uniform])),
             "by_overlap": [{k: row[k] for k in ("low", "high", "edges")} for row in by_overlap(overlap[uniform], np.zeros(int(uniform.sum())))],
+            "by_degree": {end: by_degree(degrees[end][uniform], overlap[uniform]) for end in DEGREE_ENDS},
+            "correlation_overlap_with_degree": {end: rank_correlation(degrees[end][uniform].astype(float), overlap[uniform]) for end in DEGREE_ENDS},
         },
     }
     loaded = {name: load_ranks(path) for name, path in ranks.items()} | {name: similarity_ranks(path) for name, path in (similarity or {}).items()}
-    out["scores"] = {name: scores(saved, valid, chosen, uniform, overlap, relations, n, num_relations) for name, saved in loaded.items()}
+    out["scores"] = {name: scores(saved, valid, chosen, uniform, overlap, relations, n, num_relations, degrees) for name, saved in loaded.items()}
     if with_nodes:
         out["node_structure"] = node_structure(train, nodes, relation_names)
     return out

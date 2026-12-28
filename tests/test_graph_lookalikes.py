@@ -8,8 +8,10 @@ from cleangat.graph_data import Triples, load_inputs
 from cleangat.graph_lookalikes import (
     MIN_RELATION_EDGES,
     align_ranks,
+    by_degree,
     compute,
     describe_members,
+    edge_degrees,
     held_out_sample,
     load_triples,
     main,
@@ -115,6 +117,28 @@ def test_scores_split_edges_by_overlap():
     assert out["per_relation_rivals"]["0"] == 999.0
 
 
+def test_by_degree_bins_double_and_split_on_twins():
+    degree = np.array([0, 1, 2, 3, 4, 7, 8])
+    overlap = np.array([0.0, 0.2, 0.6, 0.4, 0.9, 0.1, 0.5])
+    spread = by_degree(degree, overlap)
+    assert [(row["low"], row["high"], row["edges"]) for row in spread] == [(0, 1, 1), (1, 2, 1), (2, 4, 2), (4, 8, 2), (8, 16, 1)]
+    assert spread[2]["median_overlap"] == pytest.approx(0.5) and spread[2]["twin_share"] == 0.5
+    scored = by_degree(degree, overlap, np.array([0.1, 0.2, 1.0, 0.5, 1.0, 0.25, 0.5]))
+    assert scored[2]["mrr"] == pytest.approx(0.75) and scored[2]["mrr_with_twin"] == 1.0 and scored[2]["mrr_without_twin"] == 0.5
+    assert scored[0]["mrr_with_twin"] is None and scored[0]["edges_with_twin"] == 0
+
+
+def test_edge_degrees_take_the_lower_and_higher_endpoint(inputs_dir):
+    triples = load_triples(inputs_dir)
+    train, valid = triples["train"], triples["valid"]
+    n = load_node_table(inputs_dir).num_nodes
+    matrix, _ = neighbourhood_matrix(train, n, int(train.rel.max()) + 1)
+    degrees = edge_degrees(matrix, valid)
+    count = np.bincount(np.concatenate([train.src, train.dst]), minlength=n)
+    assert np.array_equal(degrees["lower"], np.minimum(count[valid.src], count[valid.dst]))
+    assert np.array_equal(degrees["higher"], np.maximum(count[valid.src], count[valid.dst]))
+
+
 def test_scores_correlate_across_three_or_more_relations():
     valid = Triples(np.arange(3), np.arange(3), np.arange(3) + 10)
     ranks = {"src": valid.src, "rel": valid.rel, "dst": valid.dst, "ranks": np.array([[1, 1], [2, 2], [10, 10]], dtype=float), "rivals": np.full((3, 2), 9.0)}
@@ -136,6 +160,10 @@ def test_compute_and_cli(inputs_dir, tmp_path, capsys):
     assert sum(row["edges"] for row in result["held_out"]["by_overlap"]) == len(valid)
     assert 0 <= result["held_out"]["with_twin"] <= 1
     assert result["scores"]["model"]["ranked_edges"] == len(valid)
+    for end in ("lower", "higher"):
+        assert sum(row["edges"] for row in result["held_out"]["by_degree"][end]) == len(valid)
+        assert sum(row["edges"] for row in result["scores"]["model"]["by_degree"][end]) == len(valid)
+        assert -1 <= result["held_out"]["correlation_overlap_with_degree"][end] <= 1
     assert "node_structure" in result and result["node_structure"]["nodes"] == load_node_table(inputs_dir).num_nodes
     for relation in result["relations_reported"]:
         assert relation["valid_edges"] >= MIN_RELATION_EDGES
