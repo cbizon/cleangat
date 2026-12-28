@@ -514,6 +514,8 @@ people, beside ROBOKOP.
   stand-in overlap, and every predictor binned on those same edges.
 - Separately, every node of each graph was compared with every other to
   count its look-alikes.
+- The same sampled edges were also binned by the degree of their nodes, to
+  see whether degree explains what overlap appears to.
 
 ![The lookup and three models on four graphs](figures/learned-graph-models.png)
 
@@ -578,6 +580,70 @@ the median. Edges with no stand-in at all are in the first bar.
 - So an overall MRR averages over very different mixes. The curves above
   compare the graphs at the same overlap; this shows how much of each graph
   is at each point on them.
+
+**What came out: is it degree instead?**
+
+A node with many edges might be easier or harder to predict for whatever
+reason, and might also be more or less likely to have a look-alike. So the
+same sampled edges were binned by degree in place of overlap.
+
+- A node's degree is the number of training edges it is on. An edge has two
+  nodes; it is placed by the degree of the less connected one. (Placing it
+  by the more connected one was also computed and is in the result files.)
+- Bins double in width: 1, 2 to 3, 4 to 7, and so on. Bins with fewer than
+  50 edges are left off, as are the few edges with a node of degree 0.
+
+![Best stand-in overlap against degree, one panel per graph](figures/learned-degree-overlap.png)
+
+Best stand-in overlap against degree. The line is the median edge in each
+degree bin; the band holds the middle half.
+
+- **Overlap is only loosely tied to degree.** The rank correlation over
+  edges is between -0.31 and +0.22, and its sign differs between graphs.
+- **ROBOKOP has a spike at degree 16 to 31**, where the median overlap is
+  0.84. Away from the spike the median is 0.25 to 0.55. We have not checked
+  which nodes sit in the spike; the lipid families of section 7 are the
+  obvious candidates.
+- **ogbl-biokg drops above degree 1,000**: almost no edge there has a twin
+  (1% or less above 2,000, against 65 to 85% from 4 to 1,000).
+- The bands are wide. Within one degree bin, edges run from almost no
+  stand-in to a near-exact one.
+
+![MRR against degree for the lookup and three models, all edges and edges with no twin](figures/learned-graph-degree.png)
+
+MRR against degree. Top: every sampled edge. Bottom: only edges with no
+twin (best stand-in overlap below 0.5), so that most of the difference in
+overlap between bins is taken out.
+
+- **MRR follows overlap much more closely than degree.** Over edges, the
+  rank correlation of an edge's reciprocal rank with its overlap is 0.40 to
+  0.76 for every predictor on every graph. With degree it is between -0.53
+  and +0.19, negative on the biomedical graphs and weakly positive on
+  FB15k-237.
+- **Where MRR does move with degree, it mostly moves with overlap.** In the
+  top row ROBOKOP's curves peak at degree 16 to 31 and ogbl-biokg's
+  collapse above 1,000, which are the shapes of the overlap figure above.
+  In the bottom row the ROBOKOP spike is gone for every predictor.
+- **Degree does matter to DistMult on its own.** Among edges with no twin
+  its MRR rises with degree on Hetionet (0.13 at degree 1, 0.44 at 64 to
+  127), on ogbl-biokg (0.09 at 2 to 3, 0.63 at 128 to 255) and on FB15k-237
+  (0.43 at 2 to 3, 0.80 at 128 to 255).
+  A free vector is learned from the node's edges, so a node with few edges
+  has a poorly placed vector. The lookup does not rise this way. On
+  ROBOKOP DistMult is flat, 0.2 to 0.3 at every degree.
+- **The GAT on ROBOKOP is best on poorly connected nodes with no twin**:
+  0.55 to 0.6 at degree 1 to 7, twice DistMult and the lookup, falling to
+  0.1 above degree 32. This is the one place the node's text shows: a node
+  with few edges still has its name. The GATs on the other graphs have no
+  text and show nothing like it.
+- **Very high degree is hard on ogbl-biokg for everything**: 0.22 or less
+  for all four above degree 2,000, where almost no edge has a twin.
+
+Our reading: degree is not the hidden cause behind the overlap curves.
+Overlap sorts the edges far better, and most of what degree shows is
+overlap showing through. Degree adds two things of its own: models with
+free vectors need edges to place a node, and text helps a node that has
+few.
 
 ![With and without a look-alike, and the overlap curve, in four graphs](figures/learned-graphs.png)
 

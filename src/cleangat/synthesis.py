@@ -278,6 +278,62 @@ def figure_overlap_distribution(by_graph: dict[str, dict], out: Path) -> None:
     _save(fig, out)
 
 
+def _degree_axis(ax) -> None:
+    ax.set_xscale("log", base=2)
+    ax.set_xticks([1, 4, 16, 64, 256, 1024, 4096], ["1", "4", "16", "64", "256", "1k", "4k"])
+    ax.set_xlim(0.9, 12000)
+    ax.set_xlabel("Degree of the edge's less connected node", fontsize=9, color=MUTED)
+
+
+def _degree_bins(rows: list[dict], min_edges: int) -> tuple[list[dict], np.ndarray]:
+    """The bins with enough edges and a positive degree (a log axis has no zero), and where to draw each: the middle of the bin on a log scale."""
+    kept = [row for row in rows if row["edges"] >= min_edges and row["low"] > 0]
+    return kept, np.array([np.sqrt(row["low"] * max(row["high"] - 1, row["low"])) for row in kept])
+
+
+def figure_degree_overlap(by_graph: dict[str, dict], out: Path, min_edges: int = 50) -> None:
+    """One panel per graph: best stand-in overlap against degree, as the median and the middle half of the edges in each degree bin."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(GRAPH_NAMES), figsize=(3.7 * len(GRAPH_NAMES), 3.9), sharey=True)
+    for ax, (graph, title) in zip(axes, GRAPH_NAMES.items()):
+        held_out = by_graph[graph]["held_out"]
+        rows, x = _degree_bins(held_out["by_degree"]["lower"], min_edges)
+        ax.fill_between(x, [r["q25_overlap"] for r in rows], [r["q75_overlap"] for r in rows], color="#c9dcf5", linewidth=0, label="Middle half of edges")
+        ax.plot(x, [r["median_overlap"] for r in rows], color=BLUE, linewidth=2, marker="o", markersize=3, label="Median")
+        ax.annotate(f"rank correlation {held_out['correlation_overlap_with_degree']['lower']:+.2f}", (0.97, 0.96), xycoords="axes fraction", fontsize=8.5, color=INK,
+                    ha="right", va="top")
+        ax.set_ylim(0, 1)
+        _degree_axis(ax)
+        _title(ax, title)
+        _style(ax)
+    axes[0].set_ylabel("Best stand-in overlap", fontsize=9, color=MUTED)
+    axes[0].legend(frameon=False, fontsize=8.5, loc="upper left")
+    _save(fig, out)
+
+
+def figure_graph_degree(by_graph: dict[str, dict], out: Path, min_edges: int = 50) -> None:
+    """MRR against degree, one column per graph: every edge (top), then only edges with no twin (bottom), where overlap is low throughout."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(2, len(GRAPH_NAMES), figsize=(3.7 * len(GRAPH_NAMES), 7.4), sharey=True, sharex=True)
+    for column, (graph, title) in enumerate(GRAPH_NAMES.items()):
+        scores = by_graph[graph]["scores"]
+        for ax, value, count in ((axes[0, column], "mrr", lambda r: r["edges"]), (axes[1, column], "mrr_without_twin", lambda r: r["edges"] - r["edges_with_twin"])):
+            for key, (name, colour, dash) in METHODS.items():
+                rows, x = _degree_bins(scores[key]["by_degree"]["lower"], 1)
+                keep = [i for i, r in enumerate(rows) if count(r) >= min_edges]
+                ax.plot(x[keep], [rows[i][value] for i in keep], color=colour, linestyle=dash, linewidth=2.4 if key == "similarity" else 2, marker="o", markersize=3, label=name)
+            _style(ax)
+        _title(axes[0, column], title)
+        _degree_axis(axes[1, column])
+        axes[0, column].set_xlim(0.9, 12000)
+    axes[0, 0].set_ylabel("MRR, every sampled validation edge", fontsize=9, color=MUTED)
+    axes[1, 0].set_ylabel("MRR, edges with no twin", fontsize=9, color=MUTED)
+    axes[0, 0].legend(frameon=False, fontsize=8.5, loc="upper right")
+    _save(fig, out)
+
+
 def figure_redundancy(graphs: dict[str, dict], lipids: dict, out: Path) -> None:
     """How many look-alikes nodes have: by graph, and by family of node within ROBOKOP."""
     import matplotlib.pyplot as plt
@@ -358,9 +414,11 @@ def main(argv: list[str] | None = None) -> None:
     figure_graph_models(by_graph, args.figures_dir / "learned-graph-models.png")
     figure_graph_lookup(by_graph, args.figures_dir / "learned-graph-lookup.png")
     figure_overlap_distribution(by_graph, args.figures_dir / "learned-overlap-distribution.png")
+    figure_degree_overlap(by_graph, args.figures_dir / "learned-degree-overlap.png")
+    figure_graph_degree(by_graph, args.figures_dir / "learned-graph-degree.png")
     figure_redundancy(graphs, read("lipids.json"), args.figures_dir / "learned-redundancy.png")
     figure_thinning(read("no_twins_thinnings.json"), args.figures_dir / "learned-thinning.png")
-    print(f"wrote 10 figures to {args.figures_dir}", flush=True)
+    print(f"wrote 12 figures to {args.figures_dir}", flush=True)
 
 
 if __name__ == "__main__":
