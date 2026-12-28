@@ -198,7 +198,7 @@ gives the epoch a run is reported at when it had not finished.
 
 - **The split is by whether the node has a free vector that reaches the
   score directly.** All the orange rows but one are above every blue row.
-- **The exception is DistMult with a large start: 0.382**, below the GAT. The
+- **The exception is DistMult with a large start: 0.382**, level with the GAT. The
   only change from the 0.543 run is how the vectors are drawn before
   training. Its training loss ends at 0.151 against 0.038, and its best
   epoch was its last, so it was still improving. Whether it would catch up
@@ -254,7 +254,7 @@ at epoch 12 of 20.
 
 **The same on FB15k-237**, with the GAT's trainer for every cell:
 
-![Validation MRR by layers of message passing, start and scorer, on FB15k-237 and Hetionet](figures/distmult-grid.png)
+![Validation MRR by layers of message passing, start and scorer, on FB15k-237](figures/distmult-grid.png)
 
 Each point is one training run of free vectors (256 numbers, no other node
 input) under the GAT's trainer. Horizontal: how many GAT layers the vectors
@@ -295,7 +295,8 @@ edges after each epoch. The GAT runs on CPUs stop where they had got to.
 
 **What came out.**
 
-- **FB15k-237 and Hetionet: layers cost the product-scored model.**
+- **On FB15k-237 and Hetionet, layers cost the product-scored model.** The
+  table also holds ROBOKOP's first two epochs, which go the other way.
 
   | Graph | Compared at | No layers | One layer | Three layers |
   |---|---|---|---|---|
@@ -315,9 +316,9 @@ edges after each epoch. The GAT runs on CPUs stop where they had got to.
   the model with layers is ahead, and its training loss is lower (0.225
   against 0.255). The model without layers gains faster per epoch (0.419 at
   epoch 3, 0.562 at 50), and an epoch of it takes 3 minutes against 96.
-  ROBOKOP differs from the other two graphs in having text, which layers can
-  pass between neighbours. Whether the model with layers ends above 0.562 is
-  not known.
+  Whether the model with layers ends above 0.562 is not known. ROBOKOP is
+  the only one of the three graphs with text, which layers can pass between
+  neighbours; whether that is why it differs was not tested.
 - **The earlier session's GATs with free vectors** (large start, MLP
   scorer), at epoch 12 of 20: 0.443 with text and 0.354 without, against
   0.386 for the GAT with text alone and 0.298 for the GAT with fixed random
