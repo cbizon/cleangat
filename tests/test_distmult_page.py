@@ -72,3 +72,51 @@ def test_every_figure_is_drawn(tmp_path):
     page.figure_relations(relations, tmp_path / "relations.png", shown=3)
     for name in ("ladder", "curves", "grid", "sizes", "training", "likeness", "relations"):
         assert (tmp_path / f"{name}.png").stat().st_size > 5000
+
+
+def _run(settings, epochs_run, mrr, ranked=True):
+    log = [{"epoch": e, "loss": 0.5 / e, "seconds": 1.0, "valid_mrr": mrr * e / epochs_run} for e in range(1, epochs_run + 1)]
+    return {"settings": settings, "epochs_run": epochs_run, "log": log, "best": log[-1],
+            "ranked": {"epoch": epochs_run, "mrr": mrr, "hits_at_1": 0.1, "hits_at_10": 0.5, "num_triples": 10} if ranked else None}
+
+
+def test_a_figure_label_says_which_epoch_an_unfinished_run_is_shown_at():
+    runs = {"here/robokop/gat_distmult": _run({"epochs": 20}, 2, 0.38, ranked=False), "models/distmult_lr0.001": _run({"epochs": 50}, 50, 0.54),
+            "models/residual_layernorm": _run({}, 20, 0.39)}
+    assert page.epochs_note(runs, "here/robokop/gat_distmult", {"gat_distmult": 2}) == " [epoch 2 of 20]"
+    assert page.epochs_note(runs, "models/distmult_lr0.001", {}) == "" and page.epochs_note(runs, None, {}) == ""
+    assert page.epochs_note(runs, "models/residual_layernorm", {}) == "" and page.epochs_note(runs, "here/robokop/absent", {}) == ""
+    with pytest.raises(KeyError):
+        page.epochs_note(runs, "here/robokop/gat_distmult", {})  # ranked before it finished, but nobody recorded at which epoch
+
+
+def test_grid_cells_are_keyed_by_start_scorer_and_layers_and_a_run_from_before_the_option_started_large():
+    runs = {"here/fb15k237/vectors_xavier_L0_distmult": _run({"node_vector_init": "xavier", "scorer": "distmult", "layers": 0, "epochs": 5}, 5, 0.59),
+            "here/fb15k237/vectors_L3_mlp": _run({"scorer": "mlp", "layers": 3, "epochs": 5}, 5, 0.47),
+            "here/hetionet/vectors_xavier_L3_mlp": _run({"node_vector_init": "xavier", "scorer": "mlp", "layers": 3, "epochs": 5}, 3, 0.3, ranked=False),
+            "here/fb15k237/distmult_dim16": _run({"dim": 16, "epochs": 5}, 5, 0.38)}
+    assert page.grid_cells(runs, "fb15k237") == {("xavier", "distmult", 0): 0.59, ("normal", "mlp", 3): 0.47}
+    assert page.grid_cells(runs, "hetionet") == {("xavier", "mlp", 3): pytest.approx(0.3)}
+
+
+def test_the_figures_command_draws_every_figure_and_names_what_is_not_there_yet(tmp_path, capsys):
+    data, out = tmp_path / "data", tmp_path / "figures"
+    data.mkdir()
+    runs = {"models/distmult_lr0.001": _run({"epochs": 50, "dim": 256}, 50, 0.54), "vectors/kge/fb15k237/distmult_lr0.001": _run({"epochs": 600, "dim": 256}, 600, 0.59),
+            "here/robokop/distmult_dim16": _run({"epochs": 50, "dim": 16}, 50, 0.35), "here/fb15k237/distmult_dim16": _run({"epochs": 600, "dim": 16}, 600, 0.38),
+            "here/fb15k237/vectors_xavier_L0_distmult": _run({"node_vector_init": "xavier", "scorer": "distmult", "layers": 0, "epochs": 5}, 5, 0.59),
+            "here/robokop/gat_distmult": _run({"epochs": 20}, 2, 0.38, ranked=False), "models/residual_layernorm": _run({}, 20, 0.39)}
+    scored = lambda level: _scores(level) | {"mrr": level / 2, "mrr_without_twin": level / 4}
+    robokop = {key: scored(level) for key, level in (("distmult", 1.0), ("gat", 0.7), ("similarity", 0.6), ("gat_distmult", 0.7), ("lookup_distmult", 0.8))}
+    rows = [{"low": 0.0, "high": 0.0, "pairs": 5, "median": 0.0, "q25": -0.1, "q75": 0.1}, {"low": 0.9, "high": 1.0, "pairs": 5, "median": 0.9, "q25": 0.8, "q75": 1.0}]
+    files = {"runs.json": runs, "lookalikes_robokop.json": {"scores": robokop}, "lookalikes_fb15k237.json": {"scores": {"gat": scored(0.7), "similarity": scored(0.5)}},
+             "interim_epochs.json": {"gat_distmult": 2}, "likeness.json": {"vectors": {name: {"by_overlap": rows} for name in ("distmult", "gat", "mlp", "rotate", "svd")}},
+             "relations.json": {"relations": [{"name": "treats", "held_out_edges": 100, "both_ways": 0.0, "pool_overlap": 0.0, "mrr": {"distmult": 0.5, "rotate": 0.4, "gat": 0.3}}]}}
+    for name, content in files.items():
+        (data / name).write_text(json.dumps(content))
+    page.main(["figures", "--data-dir", str(data), "--output-dir", str(out)])
+    assert sorted(p.name for p in out.glob("*.png")) == [f"distmult-{name}.png" for name in ("curves", "grid", "ladder", "likeness", "lookups", "relations", "sizes", "training")]
+    printed = capsys.readouterr().out
+    assert "Left out" in printed and "lookup_gat" in printed and "gat_node_vectors" in printed and "'distmult'" not in printed
+    missing = page.figures(data, out)
+    assert "similarity" not in missing and "here/robokop/gat_vectors_xavier_text_distmult" in missing

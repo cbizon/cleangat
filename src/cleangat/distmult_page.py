@@ -10,7 +10,7 @@ where the best epoch has been ranked on every validation edge, that score.
   - ``runs.json``                  ``collect``'s output
   - ``lookalikes_<graph>.json``    ``cleangat.graph_lookalikes`` over the rank files of the graph's runs
   - ``likeness.json``, ``relations.json``, ``direction.json``, ``lookup_<vectors>.json``   ``cleangat.distmult_probe``
-  - ``reversed_<model>.json``      ``cleangat.evaluate --filter-reversed``
+  - ``interim_epochs.json``        for each ROBOKOP run ranked before it finished, the epoch that was ranked
 
 The page's text is written by hand from the same files; ``numbers`` prints
 the ones it quotes.
@@ -223,7 +223,6 @@ ROBOKOP_LADDER = (
     ("mlp", "Free vectors, large start, MLP scorer", ORANGE, "models/mlp_lr0.01"),
     ("distmult_normal", "DistMult with a large start", ORANGE, "here/robokop/distmult_normal"),
     ("gat_vectors_xavier_text_distmult", "GAT over free vectors + text, small start, DistMult score", BLUE, "here/robokop/gat_vectors_xavier_text_distmult"),
-    ("gat_vectors_text_distmult", "GAT over free vectors + text, large start, DistMult score", BLUE, "here/robokop/gat_vectors_text_distmult"),
     ("gat_node_vectors_and_text", "GAT over free vectors + text, large start, MLP scorer", BLUE, "vectors/gat_node_vectors_and_text"),
     ("gat_node_vectors", "GAT over free vectors, no text, large start, MLP scorer", BLUE, "vectors/gat_node_vectors"),
     ("gat_distmult", "GAT over text, DistMult score", BLUE, "here/robokop/gat_distmult"),
@@ -234,13 +233,19 @@ ROBOKOP_LADDER = (
 GRAPH_TITLES = {"fb15k237": "FB15k-237", "hetionet": "Hetionet", "robokop": "ROBOKOP"}
 
 
-def epochs_note(runs: dict, key: str | None) -> str:
-    """How far a run got, for a figure label: empty when it ran every epoch asked for."""
+def epochs_note(runs: dict, key: str | None, interim: dict[str, int]) -> str:
+    """How far a run got, for a figure label: empty when it ran every epoch asked for.
+
+    ``interim`` gives, for a run ranked before it finished, the epoch whose
+    checkpoint was ranked, by the run's directory name.
+    """
     if key is None or key not in runs or not runs[key]["settings"]:
         return ""
     run = runs[key]
     asked = run["settings"]["epochs"]
-    return "" if run["epochs_run"] >= asked else f" [epoch {run['ranked']['epoch'] if run['ranked'] else run['best']['epoch']}, {run['epochs_run']} of {asked} run]"
+    if run["epochs_run"] >= asked:
+        return ""
+    return f" [epoch {interim[key.rsplit('/', 1)[-1]]} of {asked}]"
 
 
 def grid_cells(runs: dict, graph: str) -> dict[tuple[str, str, int], float]:
@@ -257,14 +262,14 @@ def grid_cells(runs: dict, graph: str) -> dict[tuple[str, str, int], float]:
 def figures(data_dir: Path, out_dir: Path) -> list[str]:
     """Draw every figure of the page from the files in ``data_dir``; returns what was left out because its run has no ranks yet."""
     read = lambda name: json.loads((data_dir / name).read_text())
-    runs, robokop = read("runs.json"), read("lookalikes_robokop.json")["scores"]
+    runs, robokop, interim = read("runs.json"), read("lookalikes_robokop.json")["scores"], read("interim_epochs.json")
     out_dir.mkdir(parents=True, exist_ok=True)
     missing = [key for key, *_ in ROBOKOP_LADDER if key not in robokop]
     present = [row for row in ROBOKOP_LADDER if row[0] in robokop]
 
-    ladder = sorted(((name + epochs_note(runs, run), colour, robokop[key]["mrr"], robokop[key]["mrr_without_twin"]) for key, name, colour, run in present), key=lambda row: -row[2])
-    figure_ladder(ladder, "ROBOKOP: what a node's vector is made from, how it starts, and how it is scored", out_dir / "distmult-ladder.png",
-                  "Validation MRR.  Filled: every validation edge.  Hollow: sampled edges with no twin in training.")
+    ladder = sorted(((name + epochs_note(runs, run, interim), colour, robokop[key]["mrr"], robokop[key]["mrr_without_twin"]) for key, name, colour, run in present), key=lambda row: -row[2])
+    figure_ladder(ladder, "ROBOKOP: every model of this page", out_dir / "distmult-ladder.png",
+                  "Validation MRR.  Filled: every edge.  Hollow: sampled edges with no twin.")
 
     figure_grid({GRAPH_TITLES["fb15k237"]: grid_cells(runs, "fb15k237")}, out_dir / "distmult-grid.png")
 

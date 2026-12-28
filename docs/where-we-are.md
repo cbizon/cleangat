@@ -917,6 +917,57 @@ the same candidates. Test MRR, one seed each:
 
 Detail: [pilot/other-models.md](pilot/other-models.md).
 
+### 9.10 Why does DistMult win? Free vectors, started small, scored by a product.
+
+DistMult beats the GAT, RotatE and the similarity lookup on all four graphs.
+What our DistMult is: one free vector of 256 numbers per node and per
+relation, scored by `sum of e_s * w_r * e_o`, trained with the GAT's loss and
+negatives on all 6.65 million training edges of the filtered ROBOKOP for 50
+epochs, 90 seconds each on 16 CPU cores. It is cheap because negatives and
+ranking candidates are sampled; it has not been run on the unfiltered graph
+(5.1 million nodes, 91 million edges) or with full ranking.
+
+Each explanation was tested by changing one thing. ROBOKOP validation MRR,
+every validation edge:
+
+| Model | MRR |
+|---|---|
+| Free vector + text per node, small start, product score, no layers | 0.562 |
+| DistMult (free vector, small start, product score) | 0.543 |
+| Free vector + text, large start, product score, no layers | 0.511 |
+| Free vectors, small start, MLP scorer | 0.506 |
+| Free vectors, large start, MLP scorer | 0.484 |
+| GAT over free vectors + text, large start, MLP scorer (epoch 12 of 20) | 0.443 |
+| GAT over free vectors + text, small start, product score (epoch 2 of 20) | 0.413 |
+| GAT over text, MLP scorer | 0.386 |
+| GAT over text, product score (epoch 2 of 20) | 0.382 |
+| DistMult from a large start | 0.382 |
+
+"Small start" is PyTorch Geometric's draw for DistMult's vectors, about 400
+times smaller than PyTorch's default for an embedding table ("large").
+
+- **A free vector that reaches the score directly is the main thing.** The
+  GAT does not fit its training edges: ranked like held-out edges they score
+  0.40, against 0.78 for DistMult. Models order the same way on training
+  edges as on held-out ones.
+- **The small start and the product score work only together.** From a large
+  start DistMult drops to 0.382 and the MLP scorer is the better one.
+- **Message passing over free vectors costs 0.06 to 0.09 on FB15k-237 and
+  Hetionet.** On ROBOKOP the run that tests it is 2 epochs into 20 and ahead
+  at equal epochs, so it is not settled there.
+- **Not the reason:** symmetry or our ranking (removing the candidates a
+  symmetric score must get wrong moves DistMult by 0.003), training budget
+  (it passes the GAT's best in its third epoch), size (32 numbers per node
+  match the GAT's 256), or a better sense of likeness (a lookup over the
+  GAT's own vectors scores 0.416, above the GAT).
+- **The best model here keeps the text.** A free vector added to the node's
+  text, with no layers, scores 0.562 on validation and test, and 0.49 on
+  edges with no stand-in, where DistMult scores 0.16 and the GAT 0.65.
+- Limits: one seed; four ROBOKOP GAT runs were unfinished and are reported
+  at the epoch they had reached.
+
+Detail: [pilot/distmult.md](pilot/distmult.md).
+
 ## 10. Where this leaves the project, and what needs deciding
 
 **What now looks settled:**
@@ -1048,6 +1099,7 @@ Detail: [pilot/other-models.md](pilot/other-models.md).
   [whether likeness alone does as well as the GAT](pilot/similarity-baseline.md),
   [the same analysis on other graphs](pilot/other-graphs.md),
   [other kinds of model on the same edges](pilot/other-models.md),
+  [why DistMult wins](pilot/distmult.md),
   [what a second seed and a no-text run show](pilot/runs.md),
   [what "already clean" can mean](pilot/clean.md) with its tables for
   [relations](pilot/relations.md) and [seed-stable directions](pilot/stable.md),
