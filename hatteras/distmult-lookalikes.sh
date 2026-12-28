@@ -31,9 +31,6 @@ ranked() {
 robokop=(distmult=$C/other-models/runs/distmult_lr0.001/valid_ranks_best.npz gat=$C/other-models/runs/residual_layernorm/valid_ranks_epoch_0012.npz
          mlp=$C/other-models/runs/mlp_lr0.01/valid_ranks_best.npz rotate=$C/other-models/runs/rotate_lr0.01/valid_ranks_best.npz
          features_mlp=$C/other-models/runs/features_mlp/valid_ranks_best.npz)
-for run in gat_node_vectors gat_node_vectors_and_text; do
-  [[ -e $C/node-vectors/runs/$run/valid_ranks_best.npz ]] && robokop+=("$run=$C/node-vectors/runs/$run/valid_ranks_best.npz")
-done
 for summary in "$ROOT"/probe/lookup/*/summary.json; do
   [[ -e $summary ]] || continue
   vectors=$(basename "$(dirname "$summary")")
@@ -44,6 +41,16 @@ for file in "$ROOT"/probe/reversed/*.npz; do
   [[ -e $file ]] && robokop+=("reversed_$(basename "$file" .npz)=$file")
 done
 mapfile -t more < <(ranked robokop)
+# A run still training has no valid_ranks_best.npz. Its best epoch so far, ranked by hand into runs/robokop/interim/<run>.npz, is used
+# until it has one; the two node-vector GATs of ~/cleangat/node-vectors are ranked there too. Each use is printed.
+for file in "$ROOT"/runs/robokop/interim/*.npz; do
+  [[ -e $file ]] || continue
+  run=$(basename "$file" .npz)
+  if [[ ! -e $ROOT/runs/robokop/$run/valid_ranks_best.npz ]]; then
+    more+=("$run=$file")
+    echo "interim ranks for $run"
+  fi
+done
 submit look-robokop 8 64G cleangat.graph_lookalikes --inputs-dir=$C/other-graphs/inputs/robokop --skip-nodes --output="$OUT/lookalikes_robokop.json" \
   --ranks "${robokop[@]}" "${more[@]}" --similarity similarity=$C/similarity/results/robokop-valid/ranks.npz
 
