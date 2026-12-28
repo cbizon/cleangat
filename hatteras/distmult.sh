@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Submit the CPU runs behind docs/pilot/distmult.md to Slurm on Hatteras. Run on the login node; it only submits jobs.
+#
+# Layout, all under /home/bizon/cleangat/distmult:
+#   repo.git    a bare repository this branch is pushed to over SSH
+#   checkout/   a worktree of it, with its .venv (uv sync --frozen --python 3.12, on the login node)
+#   runs/       one directory per run: runs/<graph>/<run>; logs/ holds each job's output
+# Inputs are read where earlier sessions left them and are not written to.
+#
+#   cd ~/cleangat/distmult/checkout && hatteras/distmult.sh            # everything
+#   cd ~/cleangat/distmult/checkout && hatteras/distmult.sh fb15k237   # the jobs whose name contains "fb15k237"
+#
+# Each `job` line is: a name, the job it waits for (or -), cores, memory, then the module and its arguments.
+# tests/test_distmult_jobs.py checks every line against the command line it calls.
+set -euo pipefail
+
+ROOT=${ROOT:-/home/bizon/cleangat/distmult}
+ROBOKOP=${ROBOKOP:-/home/bizon/cleangat/other-models/inputs}
+OTHER=${OTHER:-/home/bizon/cleangat/other-graphs/inputs}
+RUNS=$ROOT/runs
+ONLY=${1:-}
+HERE=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$RUNS/logs"
+SUBMITTED=""
+
+job() {
+  local name=$1 after=$2 cpus=$3 mem=$4 wait_for="" id
+  shift 4
+  if [[ -n $ONLY && $name != *"$ONLY"* ]]; then
+    return
+  fi
+  if [[ $after != - ]]; then
+    for id in $SUBMITTED; do
+      [[ $id == "$after="* ]] && wait_for=":${id#*=}"
+    done
+  fi
+  id=$(sbatch --parsable --job-name="dm-$name" --cpus-per-task="$cpus" --mem="$mem" --time=4-00:00:00 --output="$RUNS/logs/%x-%j.out" \
+       ${wait_for:+--dependency="afterok$wait_for"} "$HERE/../slurm/hatteras/run.sbatch" "$@")
+  SUBMITTED="$SUBMITTED $name=$id"
+  echo "$name: job $id"
+}
+
+# Train, then rank the best epoch on every validation edge with the seed and candidates every other rank file used.
+trained() {
+  local graph=$1 run=$2 inputs=$3 cpus=$4 mem=$5 module=$6
+  shift 6
+  job "$graph-$run" - "$cpus" "$mem" "$module" --inputs-dir="$inputs" --output-dir="$RUNS/$graph/$run" --device=cpu "$@"
+  job "$graph-$run-valid" "$graph-$run" 16 48G cleangat.evaluate --inputs-dir="$inputs" --best-of="$RUNS/$graph/$run" --split=valid --device=cpu \
+      --output="$RUNS/$graph/$run/valid_ranks_best.json" --ranks-output="$RUNS/$graph/$run/valid_ranks_best.npz"
+}
+
+# 1. Capacity: DistMult at other sizes. 256 is the run every page reports (other-models/runs/distmult_lr0.001 and node-vectors/runs/kge).
+for dim in 16 32 64 128 512; do
+  trained robokop distmult_dim$dim "$ROBOKOP" 16 24G cleangat.kge --model=distmult --dim=$dim --learning-rate=0.001 --epochs=50
+  trained fb15k237 distmult_dim$dim "$OTHER/fb15k237" 8 16G cleangat.kge --model=distmult --dim=$dim --learning-rate=0.001 --epochs=600
+done
+
+# 2. Where the vector comes from, and how it is scored, on the two small graphs. The same trainer (cleangat.train) for every cell:
+#    input = the graph's fixed random vector and type flags ("features") or a free vector per node ("vectors");
+#    layers = how many rounds of message passing; scorer = the GAT's MLP or DistMult's product.
+#    features/L3/mlp is the GAT already reported (other-graphs/runs/<graph>/residual_layernorm).
+for scorer in mlp distmult; do
+  trained fb15k237 vectors_L0_$scorer "$OTHER/fb15k237" 16 16G cleangat.train --node-vectors --no-features --layers=0 --fanouts --scorer=$scorer --epochs=600 --eval-every=5 --checkpoint-every=5
+  trained fb15k237 vectors_L1_$scorer "$OTHER/fb15k237" 32 24G cleangat.train --node-vectors --no-features --layers=1 --fanouts 15 --scorer=$scorer --epochs=300 --eval-every=5 --checkpoint-every=5
+  trained fb15k237 vectors_L3_$scorer "$OTHER/fb15k237" 32 24G cleangat.train --node-vectors --no-features --scorer=$scorer --epochs=300 --eval-every=5 --checkpoint-every=5
+  trained hetionet vectors_L3_$scorer "$OTHER/hetionet" 32 48G cleangat.train --node-vectors --no-features --scorer=$scorer --epochs=30
+done
+trained fb15k237 features_L3_distmult "$OTHER/fb15k237" 32 24G cleangat.train --scorer=distmult --epochs=300 --eval-every=5 --checkpoint-every=5
+trained hetionet features_L3_distmult "$OTHER/hetionet" 32 48G cleangat.train --scorer=distmult --epochs=30
+# Free vectors under the MLP scorer with the embedding trainer, which is how ROBOKOP's 0.483 was made.
+for rate in 0.001 0.01; do
+  trained fb15k237 mlp_lr$rate "$OTHER/fb15k237" 8 16G cleangat.kge --model=mlp --learning-rate=$rate --epochs=600
+  trained hetionet mlp_lr$rate "$OTHER/hetionet" 16 24G cleangat.kge --model=mlp --learning-rate=$rate --epochs=165
+done
+
+# 3. The same question on ROBOKOP, where a GAT epoch is about 96 minutes on 48 cores: these are collected at whatever epoch they have reached.
+trained robokop gat_distmult "$ROBOKOP" 48 64G cleangat.train --scorer=distmult --epochs=20
+trained robokop gat_vectors_text_distmult "$ROBOKOP" 48 64G cleangat.train --node-vectors --scorer=distmult --epochs=20
+trained robokop vectors_text_L0_distmult "$ROBOKOP" 32 64G cleangat.train --node-vectors --layers=0 --fanouts --scorer=distmult --epochs=50
+
+# 4. Fit against generalisation: how each model ranks a sample of the edges it was trained on.
+job robokop-distmult-train - 16 48G cleangat.evaluate --inputs-dir="$ROBOKOP" --best-of=/home/bizon/cleangat/other-models/runs/distmult_lr0.001 --split=train --limit=100000 --device=cpu \
+    --output="$RUNS/robokop/train_ranks_distmult.json" --ranks-output="$RUNS/robokop/train_ranks_distmult.npz"
+job robokop-gat-train - 16 48G cleangat.evaluate --inputs-dir="$ROBOKOP" --checkpoint=/home/bizon/cleangat/other-models/runs/residual_layernorm/checkpoint_epoch_0012.pt --split=train --limit=100000 --device=cpu \
+    --output="$RUNS/robokop/train_ranks_gat.json" --ranks-output="$RUNS/robokop/train_ranks_gat.npz"
