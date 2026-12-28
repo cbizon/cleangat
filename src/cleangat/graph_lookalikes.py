@@ -209,6 +209,7 @@ def scores(ranks: dict, valid: Triples, chosen: np.ndarray, uniform: np.ndarray,
     reciprocal = (1.0 / ranks["ranks"]).mean(axis=1)  # one number per edge: the mean over its object rank and its subject rank
     rows = align_ranks(ranks, valid.take(chosen), num_nodes, num_relations)
     per_edge, has_twin = reciprocal[rows][uniform], overlap[uniform] >= TWIN_OVERLAP
+    nothing = overlap[uniform] == 0  # no other node has the edge at all, so there is nothing to copy from
     per_relation = {r["id"]: float(reciprocal[ranks["rel"] == r["id"]].mean()) for r in relations}
     rivals = {r["id"]: float(ranks["rivals"][ranks["rel"] == r["id"]].mean()) for r in relations}
     mrr = np.array([per_relation[r["id"]] for r in relations])
@@ -231,6 +232,8 @@ def scores(ranks: dict, valid: Triples, chosen: np.ndarray, uniform: np.ndarray,
         "sample_mrr": float(per_edge.mean()),
         "mrr_with_twin": float(per_edge[has_twin].mean()) if has_twin.any() else None,
         "mrr_without_twin": float(per_edge[~has_twin].mean()) if (~has_twin).any() else None,
+        "edges_no_stand_in": int(nothing.sum()),
+        "mrr_no_stand_in": float(per_edge[nothing].mean()) if nothing.any() else None,
         "correlation_per_edge": rank_correlation(overlap[uniform], per_edge),
         "by_overlap": by_overlap(overlap[uniform], per_edge),
     }

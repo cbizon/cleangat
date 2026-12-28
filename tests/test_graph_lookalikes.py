@@ -112,6 +112,8 @@ def test_scores_split_edges_by_overlap():
     assert out["relation_mean_mrr"] == pytest.approx((2.5 / 3 + 0.4 / 3) / 2)
     assert out["mrr_with_twin"] == pytest.approx(2.5 / 3) and out["mrr_without_twin"] == pytest.approx(0.1)
     assert out["sample_mrr"] == pytest.approx(2.7 / 5)  # the edge outside the uniform sample is left out
+    assert out["edges_no_stand_in"] == 1 and out["mrr_no_stand_in"] == pytest.approx(0.1)  # only the sampled edge with nothing to copy from
+    assert scores(ranks, valid, chosen, uniform, np.full(6, 0.3), relations, 20, 2)["mrr_no_stand_in"] is None
     assert [row["edges"] for row in out["by_overlap"]] == [1, 1, 0, 0, 0, 1, 1, 0, 0, 1]
     assert out["hits_at_1"] == pytest.approx(2 / 6) and out["hits_at_10"] == 1.0
     assert out["per_relation_rivals"]["0"] == 999.0
