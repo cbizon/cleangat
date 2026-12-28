@@ -40,7 +40,7 @@ from torch.nn import functional as F
 from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, RankingMetrics, embedding_scorer, sampled_ranking
 from cleangat.graph_data import GraphInputs, KnownTriples, MessageGraph, RelationPools, Triples, build_message_graph, load_inputs, without_nodes
 from cleangat.inference import DEFAULT_MAX_BLOCK_EDGES, full_forward
-from cleangat.model import ENCODERS, GATLinkPredictor, ModelConfig, node_features
+from cleangat.model import ENCODERS, SCORERS, GATLinkPredictor, ModelConfig, node_features
 from cleangat.sampler import sample_subgraph
 
 CHECKPOINT_NAME = "checkpoint_epoch_{epoch:04d}.pt"
@@ -75,6 +75,7 @@ class TrainConfig:
     uniform_negatives: float = 0.0
     node_vectors: bool = False  # a learned vector per node, added to the input
     features: bool = True  # read each node's text and categories
+    scorer: str = "mlp"  # or "distmult": DistMult's score over the encoder's vectors
 
     def to_dict(self) -> dict:
         out = asdict(self)
@@ -95,6 +96,7 @@ class TrainConfig:
             num_bases=self.num_bases,
             node_vectors=num_nodes if self.node_vectors else 0,
             features=self.features,
+            scorer=self.scorer,
         )
 
 
@@ -376,6 +378,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out of training and validation")
     parser.add_argument("--node-vectors", action="store_true", help="learn a vector for every node and add it to the model's input")
     parser.add_argument("--no-features", dest="features", action="store_false", help="do not read node text or categories; needs --node-vectors")
+    parser.add_argument("--scorer", choices=SCORERS, default=defaults.scorer, help="distmult scores the encoder's vectors with a diagonal bilinear form per relation")
     parser.add_argument("--uniform-negatives", type=float, default=defaults.uniform_negatives,
                         help="share of negatives corrupted with a node drawn uniformly from all nodes instead of from the relation's own")
 

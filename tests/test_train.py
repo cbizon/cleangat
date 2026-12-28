@@ -418,3 +418,38 @@ def test_a_checkpoint_from_before_node_vectors_resumes_as_a_model_without_them(i
     train_module.check_resumable(saved, config)
     with pytest.raises(ValueError, match="node_vectors"):
         train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", node_vectors=True))
+
+
+def test_the_distmult_scorer_trains_validates_resumes_and_is_evaluated(inputs_dir, tmp_path, capsys):
+    from cleangat.evaluate import evaluate_checkpoint
+
+    output = tmp_path / "run"
+    train(_config(inputs_dir, output, scorer="distmult", epochs=8, eval_every=8, eval_triples=20, eval_candidates=10))
+    rows = [json.loads(line) for line in (output / "metrics.jsonl").read_text().splitlines()]
+    assert rows[-1]["loss"] < rows[0]["loss"] and 0 < rows[-1]["valid"]["mrr"] <= 1
+    saved = torch.load(output / "checkpoint_epoch_0008.pt", weights_only=False)
+    assert saved["model_config"]["scorer"] == "distmult" and not any(name.startswith("scorer") for name in saved["model_state"])
+    result = evaluate_checkpoint(inputs_dir, output / "checkpoint_epoch_0008.pt", "test", torch.device("cpu"), num_candidates=10, seed=0, limit=None)
+    assert 0 < result["mrr"] <= 1
+    train(_config(inputs_dir, output, scorer="distmult", epochs=9, eval_every=0))
+    assert "Resuming from checkpoint_epoch_0008.pt" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="scorer"):
+        train(_config(inputs_dir, output, epochs=10))
+
+
+def test_a_checkpoint_from_before_the_scorer_option_resumes_with_the_mlp_scorer(inputs_dir, tmp_path):
+    config = _config(inputs_dir, tmp_path / "run", epochs=1)
+    train(config)
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    del saved["train_config"]["scorer"]
+    train_module.check_resumable(saved, config)
+    with pytest.raises(ValueError, match="scorer"):
+        train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", scorer="distmult"))
+
+
+def test_free_vectors_with_no_layers_under_the_distmult_scorer_are_distmult(inputs_dir, tmp_path):
+    """No features, no layers, DistMult's score: the only weights are a vector per node and one per relation."""
+    output = tmp_path / "run"
+    train(_config(inputs_dir, output, scorer="distmult", node_vectors=True, features=False, layers=0, fanouts=[], epochs=2, eval_every=2, eval_triples=20, eval_candidates=10))
+    saved = torch.load(output / "checkpoint_epoch_0002.pt", weights_only=False)
+    assert sorted(saved["model_state"]) == ["node_emb.weight", "rel_emb.weight"]

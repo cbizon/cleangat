@@ -315,7 +315,8 @@ def main(argv: list[str] | None = None) -> None:
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--checkpoint", type=Path)
     which.add_argument("--best-of", type=Path, help="a run directory: rank the checkpoint of its best epoch by logged validation MRR")
-    parser.add_argument("--split", default="test", choices=["valid", "test"])
+    parser.add_argument("--split", default="test", choices=["valid", "test", "train"],
+                        help="train ranks edges the model was fitted to (use --limit); a GNN then also reads each ranked edge as a message")
     parser.add_argument("--num-candidates", type=int, default=DEFAULT_NUM_CANDIDATES)
     parser.add_argument("--limit", type=int, default=None, help="evaluate a random sample of this many triples")
     parser.add_argument("--output", type=Path, default=None)

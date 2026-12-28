@@ -211,3 +211,29 @@ def test_a_model_with_no_layers_is_the_scorer_over_projected_inputs():
     x = torch.randn(4, 6)
     loops = torch.arange(4)
     assert torch.equal(model.encode(x, loops, loops, torch.full((4,), 6)), model.input_proj(x))
+
+
+def test_the_distmult_scorer_is_a_diagonal_bilinear_form_and_so_symmetric():
+    model = GATLinkPredictor(_config(scorer="distmult"))
+    assert model.scorer is None and model.rel_emb.weight.shape == (3, 8)
+    h_s, h_o, rel = torch.randn(5, 8), torch.randn(5, 8), torch.tensor([0, 1, 2, 0, 1])
+    expected = (h_s * model.rel_emb.weight[rel] * h_o).sum(-1)
+    assert torch.allclose(model.score(h_s, h_o, rel), expected)
+    assert torch.allclose(model.score(h_s, h_o, rel), model.score(h_o, h_s, rel))
+    assert torch.allclose(model.score_projected(*model.project_for_scoring(h_s, h_o), rel), expected)
+    # The MLP scorer tells the two directions apart; that is the difference being tested.
+    mlp = GATLinkPredictor(_config())
+    assert not torch.allclose(mlp.score(h_s, h_o, rel), mlp.score(h_o, h_s, rel))
+
+
+def test_the_distmult_scorer_starts_near_zero_and_has_no_other_weights():
+    model = GATLinkPredictor(_config(scorer="distmult", hidden=64, heads=4))
+    logits = model.score(torch.randn(200, 64), torch.randn(200, 64), torch.zeros(200, dtype=torch.long))
+    assert logits.abs().max() < 1
+    assert not any(name.startswith("scorer") for name, _ in model.named_parameters())
+    assert model.dtype == torch.float32
+
+
+def test_an_unknown_scorer_is_an_error():
+    with pytest.raises(ValueError, match="Unknown scorer"):
+        _config(scorer="bilinear")
