@@ -453,3 +453,14 @@ def test_free_vectors_with_no_layers_under_the_distmult_scorer_are_distmult(inpu
     train(_config(inputs_dir, output, scorer="distmult", node_vectors=True, features=False, layers=0, fanouts=[], epochs=2, eval_every=2, eval_triples=20, eval_candidates=10))
     saved = torch.load(output / "checkpoint_epoch_0002.pt", weights_only=False)
     assert sorted(saved["model_state"]) == ["node_emb.weight", "rel_emb.weight"]
+
+
+def test_the_start_of_the_node_vectors_is_a_recorded_setting_that_old_checkpoints_lack(inputs_dir, tmp_path):
+    config = _config(inputs_dir, tmp_path / "run", node_vectors=True, node_vector_init="xavier", epochs=1)
+    train(config)
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    assert saved["model_config"]["node_vector_init"] == "xavier"
+    with pytest.raises(ValueError, match="node_vector_init"):
+        train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", node_vectors=True))
+    del saved["train_config"]["node_vector_init"]
+    train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", node_vectors=True))

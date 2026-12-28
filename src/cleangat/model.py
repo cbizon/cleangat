@@ -51,6 +51,9 @@ from torch_geometric.utils import softmax
 
 ENCODERS = ("gat", "rgcn")
 SCORERS = ("mlp", "distmult")
+# "normal" is a standard normal draw per number, PyTorch's default for an embedding. "xavier" is what PyTorch Geometric's DistMult
+# and RotatE use: uniform within sqrt(6 / (nodes + width)), which for ROBOKOP is 400 times smaller.
+NODE_VECTOR_INITS = ("normal", "xavier")
 
 
 @dataclass(frozen=True)
@@ -69,8 +72,11 @@ class ModelConfig:
     node_vectors: int = 0  # a learned vector for each of this many nodes, added to the input; 0 for none
     features: bool = True  # whether the node's own features (text, categories) are read
     scorer: str = "mlp"  # or "distmult"
+    node_vector_init: str = "normal"  # or "xavier": how the learned node vectors start
 
     def __post_init__(self):
+        if self.node_vector_init not in NODE_VECTOR_INITS:
+            raise ValueError(f"Unknown node_vector_init {self.node_vector_init!r}; expected one of {NODE_VECTOR_INITS}")
         if self.scorer not in SCORERS:
             raise ValueError(f"Unknown scorer {self.scorer!r}; expected one of {SCORERS}")
         if self.encoder not in ENCODERS:
@@ -205,6 +211,8 @@ class GATLinkPredictor(nn.Module):
         # h_0 is the projected features, a learned vector per node, or their sum.
         self.input_proj = nn.Linear(config.in_dim, config.hidden) if config.features else None
         self.node_emb = nn.Embedding(config.node_vectors, config.hidden) if config.node_vectors else None
+        if self.node_emb is not None and config.node_vector_init == "xavier":
+            nn.init.xavier_uniform_(self.node_emb.weight)
         if config.encoder == "gat":
             layers = (TypedGATv2Conv(config.hidden, config.heads, config.num_message_types) for _ in range(config.layers))
         else:

@@ -110,3 +110,21 @@ job relations - 8 64G cleangat.distmult_probe relations --inputs-dir="$ROBOKOP" 
     rotate=$MODELS/rotate_lr0.01/valid_ranks_best.npz mlp=$MODELS/mlp_lr0.01/valid_ranks_best.npz gat=$MODELS/residual_layernorm/valid_ranks_epoch_0012.npz \
     rgcn=$MODELS/rgcn_residual_layernorm/valid_ranks_best.npz
 job direction - 16 48G cleangat.distmult_probe direction --inputs-dir="$ROBOKOP" --checkpoints $CHECKPOINTS --output="$PROBE/direction.json" --device=cpu
+
+# 6. How the free vectors start. PyTorch Geometric starts DistMult's vectors about 100 times smaller than the standard normal
+#    that the free vectors under the scorer and the GAT's node vectors start from. Each model with the other's start:
+trained fb15k237 distmult_normal "$OTHER/fb15k237" 8 16G cleangat.kge --model=distmult --node-init=normal --learning-rate=0.001 --epochs=600
+trained hetionet distmult_normal "$OTHER/hetionet" 16 24G cleangat.kge --model=distmult --node-init=normal --learning-rate=0.001 --epochs=165
+trained robokop distmult_normal "$ROBOKOP" 16 24G cleangat.kge --model=distmult --node-init=normal --learning-rate=0.001 --epochs=50
+for rate in 0.001 0.01; do
+  trained fb15k237 mlp_xavier_lr$rate "$OTHER/fb15k237" 8 16G cleangat.kge --model=mlp --node-init=xavier --learning-rate=$rate --epochs=600
+  trained robokop mlp_xavier_lr$rate "$ROBOKOP" 16 24G cleangat.kge --model=mlp --node-init=xavier --learning-rate=$rate --epochs=50
+done
+for scorer in mlp distmult; do
+  trained fb15k237 vectors_xavier_L0_$scorer "$OTHER/fb15k237" 16 16G cleangat.train --node-vectors --node-vector-init=xavier --no-features --layers=0 --fanouts --scorer=$scorer --epochs=600 --eval-every=5 --checkpoint-every=5
+  trained fb15k237 vectors_xavier_L1_$scorer "$OTHER/fb15k237" 32 24G cleangat.train --node-vectors --node-vector-init=xavier --no-features --layers=1 --fanouts 15 --scorer=$scorer --epochs=300 --eval-every=5 --checkpoint-every=5
+  trained fb15k237 vectors_xavier_L3_$scorer "$OTHER/fb15k237" 32 24G cleangat.train --node-vectors --node-vector-init=xavier --no-features --scorer=$scorer --epochs=300 --eval-every=5 --checkpoint-every=5
+  trained hetionet vectors_xavier_L3_$scorer "$OTHER/hetionet" 32 48G cleangat.train --node-vectors --node-vector-init=xavier --no-features --scorer=$scorer --epochs=30
+done
+trained robokop gat_vectors_xavier_text_distmult "$ROBOKOP" 48 64G cleangat.train --node-vectors --node-vector-init=xavier --scorer=distmult --epochs=20
+trained robokop vectors_xavier_text_L0_distmult "$ROBOKOP" 32 64G cleangat.train --node-vectors --node-vector-init=xavier --layers=0 --fanouts --scorer=distmult --epochs=50

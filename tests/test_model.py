@@ -237,3 +237,12 @@ def test_the_distmult_scorer_starts_near_zero_and_has_no_other_weights():
 def test_an_unknown_scorer_is_an_error():
     with pytest.raises(ValueError, match="Unknown scorer"):
         _config(scorer="bilinear")
+
+
+def test_learned_node_vectors_can_start_small():
+    torch.manual_seed(0)
+    usual = GATLinkPredictor(_config(node_vectors=2000))
+    small = GATLinkPredictor(_config(node_vectors=2000, node_vector_init="xavier"))
+    assert usual.node_emb.weight.std() > 0.9 and small.node_emb.weight.std() < 0.05
+    with pytest.raises(ValueError, match="Unknown node_vector_init"):
+        _config(node_vectors=5, node_vector_init="zeros")

@@ -98,3 +98,22 @@ def test_free_vectors_use_the_gats_scorer_and_every_weight_is_trained(inputs_dir
     torch.manual_seed(0)
     start = build_kge(**saved["model_config"]).state_dict()
     assert all(not torch.equal(start[name], value) for name, value in saved["model_state"].items()), "a weight was never updated"
+
+
+def test_the_start_of_the_node_vectors_can_be_set_and_is_each_models_own_by_default():
+    torch.manual_seed(0)
+    spread = lambda model, **kw: float(build_kge(model, 2000, 3, 16, 9.0, **kw).node_emb.weight.std())
+    assert spread("distmult") < 0.05 < 0.9 < spread("mlp")
+    assert spread("distmult", node_init="normal") > 0.9 and spread("mlp", node_init="xavier") < 0.05
+    rotate = build_kge("rotate", 2000, 3, 16, 9.0, node_init="normal")
+    assert float(rotate.node_emb.weight.std()) > 0.9 and float(rotate.node_emb_im.weight.std()) > 0.9
+    with pytest.raises(ValueError, match="Unknown node_init"):
+        build_kge("distmult", 10, 3, 4, 9.0, node_init="zeros")
+
+
+def test_a_chosen_start_is_saved_with_the_checkpoint_and_one_from_before_the_option_still_loads(inputs_dir, tmp_path):
+    train_kge(_config(inputs_dir, tmp_path / "run", model="distmult", node_init="normal", epochs=1))
+    saved = torch.load(next((tmp_path / "run").glob("*.pt")), weights_only=False)
+    assert saved["model_config"]["node_init"] == "normal" and json.loads((tmp_path / "run" / "config.json").read_text())["node_init"] == "normal"
+    del saved["model_config"]["node_init"]
+    assert load_kge(saved, torch.device("cpu")).node_emb.weight.shape[1] == 8
