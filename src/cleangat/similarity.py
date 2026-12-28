@@ -50,7 +50,7 @@ from pathlib import Path
 import numpy as np
 from scipy import sparse
 
-from cleangat.graph_data import SPLIT_IDS, KnownTriples, RelationPools, Triples
+from cleangat.graph_data import SPLIT_IDS, KnownTriples, RelationPools, Triples, load_excluded, triples_without_nodes
 
 GRID = (0.0, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 VARIANTS = ("any", "count", "sum", "sum_squared")
@@ -239,12 +239,16 @@ def grouped(node: np.ndarray, nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray
 
 def run_shard(triples: dict[str, Triples], num_nodes: int, num_relations: int, split: str, shard: int, num_shards: int, seed: int = 0,
               num_candidates: int = DEFAULT_NUM_CANDIDATES, limit: int | None = None, grid: tuple = GRID,
-              overlap_budget: float = 3e7, support_budget: float = 3e7, query_batch: int = 500) -> dict:
+              overlap_budget: float = 3e7, support_budget: float = 3e7, query_batch: int = 500,
+              ranked_from: dict[str, Triples] | None = None) -> dict:
     """Rank the shard's queries at every threshold, and count what the literal rule hands the shard's nodes.
 
     ``seed``, ``num_candidates`` and ``limit`` mean what they mean to
     ``cleangat.evaluate``, and reproduce its edges and candidates. The budgets
-    bound memory, not results.
+    bound memory, not results. ``ranked_from`` is the graph whose held-out
+    edges are ranked and whose training edges supply the candidates, when
+    that is not the graph the look-alikes are read from: what
+    ``cleangat.evaluate --candidates-exclude-nodes`` does for a model.
     """
     grid = np.asarray(grid, dtype=np.float64)
     bins = len(grid)
@@ -255,9 +259,10 @@ def run_shard(triples: dict[str, Triples], num_nodes: int, num_relations: int, s
     degree = np.diff(a.indptr)
     column_degree = np.diff(a_t.indptr)
     known = KnownTriples.from_triples(list(triples.values()), num_nodes, num_relations)
-    pools = RelationPools.from_train(train, num_relations)
+    ranked_from = triples if ranked_from is None else ranked_from
+    pools = RelationPools.from_train(ranked_from["train"], num_relations)
     rng = np.random.default_rng(seed)
-    ranked = triples[split]
+    ranked = ranked_from[split]
     if limit is not None and limit < len(ranked):
         ranked = ranked.take(rng.choice(len(ranked), size=limit, replace=False))
     queries = shard_queries(ranked, pools, known, rng, num_candidates, shard, num_shards)
@@ -437,6 +442,9 @@ def main(argv: list[str] | None = None) -> None:
         sub.add_argument("--num-candidates", type=int, default=DEFAULT_NUM_CANDIDATES)
         sub.add_argument("--limit", type=int, default=None, help="rank a random sample of this many triples, as cleangat.evaluate does")
         sub.add_argument("--seed", type=int, default=0, help="the seed of the evaluation whose candidates are reproduced")
+        sub.add_argument("--exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out of the graph altogether, as cleangat.train does")
+        sub.add_argument("--candidates-exclude-nodes", type=Path, default=None,
+                         help="a .npy of node indices to leave out of the ranked edges and the candidates only, as cleangat.evaluate does")
     commands.choices["run"].add_argument("--shard", type=int, required=True)
     commands.choices["merge"].add_argument("--output", type=Path, required=True, help="per-edge ranks (.npz)")
     commands.choices["merge"].add_argument("--summary", type=Path, required=True, help="the sweep (.json)")
@@ -444,10 +452,16 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     triples, num_nodes, num_relations = load_edges(args.inputs_dir)
+    if args.exclude_nodes is not None:
+        triples = triples_without_nodes(triples, load_excluded(args.exclude_nodes, num_nodes), num_nodes, num_relations)
+    ranked_from = triples
+    if args.candidates_exclude_nodes is not None:
+        ranked_from = triples_without_nodes(triples, load_excluded(args.candidates_exclude_nodes, num_nodes), num_nodes, num_relations)
     if args.command == "run":
         if not 0 <= args.shard < args.num_shards:
             raise ValueError(f"--shard must be in 0..{args.num_shards - 1}")
-        result = run_shard(triples, num_nodes, num_relations, args.split, args.shard, args.num_shards, args.seed, args.num_candidates, args.limit)
+        result = run_shard(triples, num_nodes, num_relations, args.split, args.shard, args.num_shards, args.seed, args.num_candidates, args.limit,
+                           ranked_from=ranked_from)
         args.shards_dir.mkdir(parents=True, exist_ok=True)
         np.savez(args.shards_dir / f"shard_{args.shard:04d}_of_{args.num_shards:04d}.npz", **result)
         print(f"shard {args.shard}: {len(result['edge']):,} queries", flush=True)
@@ -456,7 +470,7 @@ def main(argv: list[str] | None = None) -> None:
     for shard in range(args.num_shards):
         with np.load(args.shards_dir / f"shard_{shard:04d}_of_{args.num_shards:04d}.npz") as saved:
             shards.append({key: saved[key] for key in saved.files})
-    ranked = ranked_triples(triples, args.split, args.seed, args.limit)
+    ranked = ranked_triples(ranked_from, args.split, args.seed, args.limit)
     merged = merge(shards, len(ranked))
     names = [entry["name"] for entry in json.loads((args.inputs_dir / "edge_types.json").read_text())]
     exclude = np.array([names.index(name) for name in args.exclude_relations], dtype=np.int64)

@@ -20,7 +20,11 @@ Each batch:
 ``--exclude-nodes`` names a file of node indices to leave out: no edge that
 touches one is trained on, carries a message, supplies a candidate or is
 validated. Those edges still count as true when negatives and candidates are
-filtered, since they are.
+filtered, since they are. ``--eval-exclude-nodes`` leaves nodes out of
+validation only: they are trained on and carry messages, but no validation
+edge touches one and none is a candidate. That is how a graph with nodes
+added to it (``cleangat.graph_surgery``) is validated on the original graph's
+edges against the original graph's candidates.
 
 Checkpoints hold model, optimizer, epoch and RNG state, so a restart resumes
 where it left off. A checkpoint whose config differs from the current one is
@@ -72,6 +76,7 @@ class TrainConfig:
     device: str = "auto"
     max_batches_per_epoch: int | None = None
     exclude_nodes: Path | None = None
+    eval_exclude_nodes: Path | None = None  # further nodes left out of the validation edges and their candidates only
     uniform_negatives: float = 0.0
     node_vectors: bool = False  # a learned vector per node, added to the input
     features: bool = True  # read each node's text and categories
@@ -80,6 +85,7 @@ class TrainConfig:
         out = asdict(self)
         out["inputs_dir"], out["output_dir"] = str(self.inputs_dir), str(self.output_dir)
         out["exclude_nodes"] = None if self.exclude_nodes is None else str(self.exclude_nodes)
+        out["eval_exclude_nodes"] = None if self.eval_exclude_nodes is None else str(self.eval_exclude_nodes)
         return out
 
     def model_config(self, in_dim: int, num_relations: int, num_nodes: int) -> ModelConfig:
@@ -283,7 +289,7 @@ def latest_checkpoint(output_dir: Path) -> Path | None:
 
 IGNORED_ON_RESUME = {"epochs", "checkpoint_every", "eval_every", "device", "output_dir", "max_block_edges"}
 # Options added after the first runs, with what a run from before them did.
-BEFORE_THE_OPTION = {"exclude_nodes": None, "encoder": "gat", "num_bases": 8}
+BEFORE_THE_OPTION = {"exclude_nodes": None, "eval_exclude_nodes": None, "encoder": "gat", "num_bases": 8}
 
 
 def check_resumable(saved: dict, current: TrainConfig) -> None:
@@ -304,6 +310,9 @@ def train(config: TrainConfig) -> dict:
     inputs = without_nodes(inputs, config.exclude_nodes)
     graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
     pools = RelationPools.from_train(inputs.triples["train"], inputs.num_relations)
+    # What is validated: the graph trained on, less the nodes validation alone leaves out. The model still hears from them.
+    validated = without_nodes(inputs, config.eval_exclude_nodes)
+    valid_pools = pools if config.eval_exclude_nodes is None else RelationPools.from_train(validated.triples["train"], inputs.num_relations)
     text = torch.from_numpy(inputs.text).to(device)
     categories = torch.from_numpy(inputs.categories).to(device)
     tensors = (text, categories)
@@ -335,7 +344,7 @@ def train(config: TrainConfig) -> dict:
         summary = {"epoch": epoch, **train_epoch(model, optimizer, inputs, tensors, graph, pools, known, config, rng, device)}
         if config.eval_every and epoch % config.eval_every == 0:
             metrics = evaluate_split(
-                model, tensors, graph, inputs.triples["valid"], pools, known, config, rng, device, limit=config.eval_triples
+                model, tensors, graph, validated.triples["valid"], valid_pools, known, config, rng, device, limit=config.eval_triples
             )
             summary["valid"] = metrics.to_dict()
         with open(log_path, "a") as log:
@@ -374,6 +383,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--device", default=defaults.device)
     parser.add_argument("--max-batches-per-epoch", type=int, default=None)
     parser.add_argument("--exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out of training and validation")
+    parser.add_argument("--eval-exclude-nodes", type=Path, default=None,
+                        help="a .npy of node indices to leave out of the validation edges and their candidates; they are still trained on")
     parser.add_argument("--node-vectors", action="store_true", help="learn a vector for every node and add it to the model's input")
     parser.add_argument("--no-features", dest="features", action="store_false", help="do not read node text or categories; needs --node-vectors")
     parser.add_argument("--uniform-negatives", type=float, default=defaults.uniform_negatives,

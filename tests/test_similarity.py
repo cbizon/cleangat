@@ -400,3 +400,47 @@ def test_cli_runs_shards_and_merges_them(inputs_dir, tmp_path, capsys):
     with pytest.raises(FileNotFoundError):
         main(["merge", "--inputs-dir", str(inputs_dir), "--shards-dir", str(shards), "--num-shards", "3", "--output", str(tmp_path / "x.npz"),
               "--summary", str(tmp_path / "x.json")])
+
+
+def test_ranking_on_another_graph_takes_its_edges_and_candidates_and_keeps_the_look_alikes(inputs_dir):
+    from cleangat.graph_data import triples_without_nodes
+
+    triples, num_nodes, num_relations = load_edges(inputs_dir)
+    excluded = np.arange(0, 15)
+    thinned = triples_without_nodes(triples, excluded, num_nodes, num_relations)
+    assert 0 < len(thinned["valid"]) < len(triples["valid"])
+    same = run_shard(triples, num_nodes, num_relations, "valid", 0, 1, num_candidates=CANDIDATES, ranked_from=triples)
+    assert np.array_equal(same["rank"], run_shard(triples, num_nodes, num_relations, "valid", 0, 1, num_candidates=CANDIDATES)["rank"])
+    # look-alikes from the whole graph, ranked on the thinned graph's edges against its candidates
+    across = merge([run_shard(triples, num_nodes, num_relations, "valid", 0, 1, num_candidates=CANDIDATES, ranked_from=thinned)], len(thinned["valid"]))
+    # the thinned graph alone: the same edges and the same candidates, so the same number of rivals, but fewer look-alikes
+    alone = merge([run_shard(thinned, num_nodes, num_relations, "valid", 0, 1, num_candidates=CANDIDATES)], len(thinned["valid"]))
+    assert np.array_equal(across["rivals"], alone["rivals"])
+    assert across["true_support"][:, :, 0].sum() > alone["true_support"][:, :, 0].sum()
+    # and they are the candidates the GAT evaluation draws when it leaves the same nodes out of the ranking
+    pools = RelationPools.from_train(thinned["train"], num_relations)
+    known = KnownTriples.from_triples(list(triples.values()), num_nodes, num_relations)
+    score = lambda src, rel, dst: torch.zeros(len(src))
+    metrics = evaluate.ranking_metrics(score, thinned["valid"], pools, known, np.random.default_rng(0), num_candidates=CANDIDATES)
+    assert np.array_equal(metrics.rivals, across["rivals"])
+
+
+def test_cli_leaves_nodes_out_of_the_graph_or_of_the_ranking(inputs_dir, tmp_path):
+    from cleangat.graph_data import triples_without_nodes
+
+    np.save(tmp_path / "excluded.npy", np.arange(0, 15))
+    triples, num_nodes, num_relations = load_edges(inputs_dir)
+    thinned = triples_without_nodes(triples, np.arange(0, 15), num_nodes, num_relations)
+    saved = {}
+    for option in ("--exclude-nodes", "--candidates-exclude-nodes"):
+        common = ["--inputs-dir", str(inputs_dir), "--shards-dir", str(tmp_path / option), "--num-shards", "1", "--num-candidates", str(CANDIDATES),
+                  option, str(tmp_path / "excluded.npy")]
+        main(["run", *common, "--shard", "0"])
+        main(["merge", *common, "--output", str(tmp_path / f"{option}.npz"), "--summary", str(tmp_path / f"{option}.json")])
+        with np.load(tmp_path / f"{option}.npz") as ranks:
+            saved[option] = {key: ranks[key] for key in ("src", "dst", "rank", "rivals", "true_support")}
+        assert np.array_equal(saved[option]["src"], thinned["valid"].src) and np.array_equal(saved[option]["dst"], thinned["valid"].dst)
+    assert np.array_equal(saved["--exclude-nodes"]["rivals"], saved["--candidates-exclude-nodes"]["rivals"])
+    alone = merge([run_shard(thinned, num_nodes, num_relations, "valid", 0, 1, num_candidates=CANDIDATES)], len(thinned["valid"]))
+    assert np.array_equal(saved["--exclude-nodes"]["rank"], alone["rank"])
+    assert saved["--candidates-exclude-nodes"]["true_support"].sum() > saved["--exclude-nodes"]["true_support"].sum()
