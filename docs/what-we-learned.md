@@ -563,6 +563,22 @@ training resembles it.
 
 **What came out: how the graphs differ.**
 
+![Share of validation edges in each tenth of best stand-in overlap, one panel per graph](figures/learned-overlap-distribution.png)
+
+How close the best stand-in is, for the sampled validation edges of each
+graph (30,000; all 17,535 for FB15k-237). Each bar is a tenth of overlap.
+Darker bars are edges with a twin (overlap 0.5 or more). The dashed line is
+the median. Edges with no stand-in at all are in the first bar.
+
+- **ROBOKOP has two humps**: a third of its edges below 0.2 and a third
+  above 0.7, with few between. No other graph has this shape.
+- **Hetionet and ogbl-biokg sit in the middle.** Almost none of their edges
+  are below 0.1 or above 0.9. A third of ogbl-biokg's are between 0.6 and 0.7.
+- **FB15k-237 is nearly all below 0.5**: 93% of its edges have no twin.
+- So an overall MRR averages over very different mixes. The curves above
+  compare the graphs at the same overlap; this shows how much of each graph
+  is at each point on them.
+
 ![With and without a look-alike, and the overlap curve, in four graphs](figures/learned-graphs.png)
 
 The GAT only. Left: its MRR on held-out edges with a twin (filled) and

@@ -254,6 +254,30 @@ def figure_graph_lookup(by_graph: dict[str, dict], out: Path, min_edges: int = 5
     _save(fig, out)
 
 
+def figure_overlap_distribution(by_graph: dict[str, dict], out: Path) -> None:
+    """One panel per graph: the share of sampled validation edges in each tenth of best stand-in overlap. Twins (0.5 and up) are darker."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(GRAPH_NAMES), figsize=(3.7 * len(GRAPH_NAMES), 3.9), sharey=True)
+    for ax, (graph, title) in zip(axes, GRAPH_NAMES.items()):
+        held_out = by_graph[graph]["held_out"]
+        bins = held_out["by_overlap"]
+        shares = np.array([b["edges"] for b in bins]) / held_out["sampled"]
+        ax.bar(midpoints(bins), shares, width=0.086, color=[BLUE if b["low"] >= 0.5 - 1e-9 else "#a9c8f0" for b in bins])
+        ax.axvline(held_out["median_overlap"], color=INK, linewidth=1.2, linestyle="--")
+        ax.annotate(f"median {held_out['median_overlap']:.2f}\ntwin {held_out['with_twin']:.0%}\nno stand-in {held_out['with_no_stand_in']:.1%}",
+                    (0.97, 0.96), xycoords="axes fraction", fontsize=8.5, color=INK, ha="right", va="top")
+        ax.set_xticks(np.arange(0, 1.01, 0.2))
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 0.44)  # room for the note above the tallest bar
+        ax.set_xlabel("Best stand-in overlap", fontsize=9, color=MUTED)
+        _title(ax, title)
+        _style(ax)
+    axes[0].set_ylabel("Share of sampled validation edges", fontsize=9, color=MUTED)
+    axes[0].yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}"))
+    _save(fig, out)
+
+
 def figure_redundancy(graphs: dict[str, dict], lipids: dict, out: Path) -> None:
     """How many look-alikes nodes have: by graph, and by family of node within ROBOKOP."""
     import matplotlib.pyplot as plt
@@ -333,9 +357,10 @@ def main(argv: list[str] | None = None) -> None:
     by_graph = {graph: read("other_graphs", "models", f"{graph}.json") for graph in GRAPH_NAMES}
     figure_graph_models(by_graph, args.figures_dir / "learned-graph-models.png")
     figure_graph_lookup(by_graph, args.figures_dir / "learned-graph-lookup.png")
+    figure_overlap_distribution(by_graph, args.figures_dir / "learned-overlap-distribution.png")
     figure_redundancy(graphs, read("lipids.json"), args.figures_dir / "learned-redundancy.png")
     figure_thinning(read("no_twins_thinnings.json"), args.figures_dir / "learned-thinning.png")
-    print(f"wrote 9 figures to {args.figures_dir}", flush=True)
+    print(f"wrote 10 figures to {args.figures_dir}", flush=True)
 
 
 if __name__ == "__main__":

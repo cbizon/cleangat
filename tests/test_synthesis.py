@@ -47,12 +47,15 @@ def test_every_figure_is_written_from_the_command_line(tmp_path):
                                             {"family": "Everything else", "median_twins": 3.0}]}}
     files |= {f"other_graphs/{file}/lookalikes.json": _graph(0.4) for file in {row[0] for row in synthesis.GRAPHS.values()}}
     score = {"mrr": 0.4, "by_overlap": _curve(np.linspace(0.1, 0.9, 10))}
-    files |= {f"other_graphs/models/{graph}.json": {"scores": {key: score for key in synthesis.METHODS}} for graph in synthesis.GRAPH_NAMES}
+    files |= {f"other_graphs/models/{graph}.json": {"scores": {key: score for key in synthesis.METHODS},
+                                                    "held_out": {"sampled": 5000, "with_twin": 0.5, "with_no_stand_in": 0.01, "median_overlap": 0.45,
+                                                                 "by_overlap": [{k: b[k] for k in ("low", "high", "edges")} for b in score["by_overlap"]]}} for graph in synthesis.GRAPH_NAMES}
     for name, content in files.items():
         (data / name).parent.mkdir(parents=True, exist_ok=True)
         (data / name).write_text(json.dumps(content))
     synthesis.main(["--data-dir", str(data), "--figures-dir", str(tmp_path / "figures")])
     written = sorted(p.name for p in (tmp_path / "figures").iterdir())
-    assert written == ["learned-graph-lookup.png", "learned-graph-models.png", "learned-graphs.png", "learned-model-bars.png", "learned-model-curves.png", "learned-redundancy.png",
+    assert written == ["learned-graph-lookup.png", "learned-graph-models.png", "learned-graphs.png", "learned-model-bars.png", "learned-model-curves.png", "learned-overlap-distribution.png",
+                       "learned-redundancy.png",
                        "learned-relations.png", "learned-similarity.png", "learned-thinning.png"]
     assert all((tmp_path / "figures" / name).stat().st_size > 10_000 for name in written)
