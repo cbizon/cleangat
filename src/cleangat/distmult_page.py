@@ -213,11 +213,108 @@ def figure_relations(relations: dict, out: Path, first: str = "distmult", others
     _save(fig, out)
 
 
+# What each ROBOKOP predictor is, for the figures: key in lookalikes_robokop.json's scores, name, colour, and the run whose log says how far it got.
+# Orange: a free vector per node and no message passing. Blue: message passing. Grey: neither. Black: no model.
+ROBOKOP_LADDER = (
+    ("distmult", "DistMult (free vectors, small start, DistMult score)", ORANGE, "models/distmult_lr0.001"),
+    ("vectors_xavier_text_L0_distmult", "Free vectors + text, small start, DistMult score, no layers", ORANGE, "here/robokop/vectors_xavier_text_L0_distmult"),
+    ("vectors_text_L0_distmult", "Free vectors + text, large start, DistMult score, no layers", ORANGE, "here/robokop/vectors_text_L0_distmult"),
+    ("mlp_xavier_lr0.01", "Free vectors, small start, MLP scorer", ORANGE, "here/robokop/mlp_xavier_lr0.01"),
+    ("mlp", "Free vectors, large start, MLP scorer", ORANGE, "models/mlp_lr0.01"),
+    ("distmult_normal", "DistMult with a large start", ORANGE, "here/robokop/distmult_normal"),
+    ("gat_vectors_xavier_text_distmult", "GAT over free vectors + text, small start, DistMult score", BLUE, "here/robokop/gat_vectors_xavier_text_distmult"),
+    ("gat_vectors_text_distmult", "GAT over free vectors + text, large start, DistMult score", BLUE, "here/robokop/gat_vectors_text_distmult"),
+    ("gat_node_vectors_and_text", "GAT over free vectors + text, large start, MLP scorer", BLUE, "vectors/gat_node_vectors_and_text"),
+    ("gat_node_vectors", "GAT over free vectors, no text, large start, MLP scorer", BLUE, "vectors/gat_node_vectors"),
+    ("gat_distmult", "GAT over text, DistMult score", BLUE, "here/robokop/gat_distmult"),
+    ("gat", "GAT over text, MLP scorer (the GAT of every earlier page)", BLUE, None),
+    ("features_mlp", "Text, MLP scorer, no layers", GREY, None),
+    ("similarity", "Similarity lookup, no model", INK, None),
+)
+GRAPH_TITLES = {"fb15k237": "FB15k-237", "hetionet": "Hetionet", "robokop": "ROBOKOP"}
+
+
+def epochs_note(runs: dict, key: str | None) -> str:
+    """How far a run got, for a figure label: empty when it ran every epoch asked for."""
+    if key is None or key not in runs or not runs[key]["settings"]:
+        return ""
+    run = runs[key]
+    asked = run["settings"]["epochs"]
+    return "" if run["epochs_run"] >= asked else f" [epoch {run['ranked']['epoch'] if run['ranked'] else run['best']['epoch']}, {run['epochs_run']} of {asked} run]"
+
+
+def grid_cells(runs: dict, graph: str) -> dict[tuple[str, str, int], float]:
+    """The free-vector runs of ``cleangat.train`` on one graph, by (start of the vectors, scorer, layers)."""
+    cells = {}
+    for key, run in runs.items():
+        settings = run["settings"]
+        if key.startswith(f"here/{graph}/vectors_") and run["best"] is not None:
+            # A run from before the start could be chosen used the standard normal one.
+            cells[(settings.get("node_vector_init", "normal"), settings["scorer"], settings["layers"])] = score_of(run)
+    return cells
+
+
+def figures(data_dir: Path, out_dir: Path) -> list[str]:
+    """Draw every figure of the page from the files in ``data_dir``; returns what was left out because its run has no ranks yet."""
+    read = lambda name: json.loads((data_dir / name).read_text())
+    runs, robokop = read("runs.json"), read("lookalikes_robokop.json")["scores"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    missing = [key for key, *_ in ROBOKOP_LADDER if key not in robokop]
+    present = [row for row in ROBOKOP_LADDER if row[0] in robokop]
+
+    ladder = sorted(((name + epochs_note(runs, run), colour, robokop[key]["mrr"], robokop[key]["mrr_without_twin"]) for key, name, colour, run in present), key=lambda row: -row[2])
+    figure_ladder(ladder, "ROBOKOP: what a node's vector is made from, how it starts, and how it is scored", out_dir / "distmult-ladder.png",
+                  "Validation MRR.  Filled: every validation edge.  Hollow: sampled edges with no twin in training.")
+
+    figure_grid({GRAPH_TITLES[graph]: grid_cells(runs, graph) for graph in ("fb15k237", "hetionet")}, out_dir / "distmult-grid.png")
+
+    logs = [("DistMult", ORANGE, "-", "models/distmult_lr0.001"), ("Free vectors + text, DistMult score, no layers", ORANGE, "--", "here/robokop/vectors_xavier_text_L0_distmult"),
+            ("Free vectors, MLP scorer", ORANGE, ":", "models/mlp_lr0.01"), ("GAT over text, MLP scorer", BLUE, "-", "models/residual_layernorm"),
+            ("GAT over text, DistMult score", BLUE, "--", "here/robokop/gat_distmult"), ("GAT over free vectors + text, MLP scorer", PURPLE, "-", "vectors/gat_node_vectors_and_text"),
+            ("GAT over free vectors + text, small start, DistMult score", PURPLE, "--", "here/robokop/gat_vectors_xavier_text_distmult")]
+    missing += [key for *_, key in logs if key not in runs]
+    figure_training([(name, colour, dash, runs[key]["log"]) for name, colour, dash, key in logs if key in runs], out_dir / "distmult-training.png")
+
+    models = [("distmult", "DistMult", ORANGE, "-"), ("vectors_xavier_text_L0_distmult", "Free vectors + text, DistMult score, no layers", ORANGE, "--"),
+              ("mlp", "Free vectors, MLP scorer", ORANGE, ":"), ("gat_vectors_xavier_text_distmult", "GAT over free vectors + text, DistMult score", PURPLE, "--"),
+              ("gat_node_vectors_and_text", "GAT over free vectors + text, MLP scorer", PURPLE, "-"), ("gat_distmult", "GAT over text, DistMult score", BLUE, "--"),
+              ("gat", "GAT over text, MLP scorer", BLUE, "-"), ("similarity", "Similarity lookup", INK, "-")]
+    figure_curves(robokop, [line for line in models if line[0] in robokop], "ROBOKOP: the models by best stand-in overlap", out_dir / "distmult-curves.png")
+
+    lookups = [("distmult", "DistMult", ORANGE, "-"), ("lookup_distmult", "Lookup by DistMult's vectors", ORANGE, "--"), ("gat", "GAT", BLUE, "-"),
+               ("lookup_gat", "Lookup by the GAT's vectors", BLUE, "--"), ("similarity", "Lookup by neighbourhood overlap", INK, "-"),
+               ("lookup_svd", "Lookup by untrained factorisation (SVD) vectors", GREY, "--")]
+    missing += [key for key, *_ in lookups if key not in robokop]
+    figure_curves(robokop, [line for line in lookups if line[0] in robokop], "ROBOKOP: each model beside a lookup that uses its vectors as likeness", out_dir / "distmult-lookups.png")
+
+    figure_likeness(read("likeness.json"), [("distmult", "DistMult", ORANGE, "-"), ("gat", "GAT (final layer)", BLUE, "-"), ("mlp", "Free vectors, MLP scorer", ORANGE, ":"),
+                                            ("rotate", "RotatE", PURPLE, "-"), ("svd", "Untrained factorisation (SVD)", GREY, "--")], out_dir / "distmult-likeness.png")
+
+    sizes = {}
+    for graph, reference in (("robokop", "models/distmult_lr0.001"), ("fb15k237", "vectors/kge/fb15k237/distmult_lr0.001")):
+        scores = read(f"lookalikes_{graph}.json")["scores"]
+        by_dim = {run["settings"]["dim"]: score_of(run) for key, run in runs.items() if key.startswith(f"here/{graph}/distmult_dim") and run["best"] is not None}
+        sizes[GRAPH_TITLES[graph]] = {"sizes": by_dim | {256: score_of(runs[reference])}, "gat": scores["gat"]["mrr"], "lookup": scores["similarity"]["mrr"]}
+    figure_sizes(sizes, out_dir / "distmult-sizes.png")
+
+    figure_relations(read("relations.json"), out_dir / "distmult-relations.png")
+    return missing
+
+
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Collect the runs behind docs/pilot/distmult.md into one small file")
-    parser.add_argument("--roots", nargs="+", required=True, metavar="NAME=DIR", help="directories to search for runs (a run has config.json and metrics.jsonl)")
-    parser.add_argument("--output", type=Path, required=True)
+    parser = argparse.ArgumentParser(description="The result files and figures of docs/pilot/distmult.md")
+    commands = parser.add_subparsers(dest="command", required=True)
+    one = commands.add_parser("collect", help="every run under the given roots, into one small file")
+    one.add_argument("--roots", nargs="+", required=True, metavar="NAME=DIR", help="directories to search for runs (a run has metrics.jsonl)")
+    one.add_argument("--output", type=Path, required=True)
+    one = commands.add_parser("figures", help="draw the page's figures from the small files")
+    one.add_argument("--data-dir", type=Path, default=Path("data/distmult"))
+    one.add_argument("--output-dir", type=Path, default=Path("docs/pilot/figures"))
     args = parser.parse_args(argv)
+    if args.command == "figures":
+        missing = figures(args.data_dir, args.output_dir)
+        print(f"Left out, not ranked or collected yet: {missing}" if missing else "Every figure is complete", flush=True)
+        return
     roots = {}
     for item in args.roots:
         name, _, path = item.partition("=")

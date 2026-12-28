@@ -42,11 +42,11 @@ def test_collect_refuses_a_root_with_no_runs(tmp_path):
 
 
 def test_the_command_line_writes_the_collected_runs(roots, tmp_path, capsys):
-    page.main(["--roots", *(f"{name}={path}" for name, path in roots.items()), "--output", str(tmp_path / "out" / "runs.json")])
+    page.main(["collect", "--roots", *(f"{name}={path}" for name, path in roots.items()), "--output", str(tmp_path / "out" / "runs.json")])
     assert set(json.loads((tmp_path / "out" / "runs.json").read_text())) == {"kge/small/distmult", "gat"}
     assert "epochs_run" in capsys.readouterr().out
     with pytest.raises(ValueError, match="NAME=DIR"):
-        page.main(["--roots", "nowhere", "--output", str(tmp_path / "x.json")])
+        page.main(["collect", "--roots", "nowhere", "--output", str(tmp_path / "x.json")])
 
 
 def _scores(level):

@@ -54,4 +54,4 @@ for graph in fb15k237 hetionet; do
     gat=$C/other-graphs/ranks/${graph}_residual_layernorm_valid.npz "${more[@]}" --similarity similarity=$C/other-graphs/results/$graph/similarity/ranks.npz
 done
 
-submit collect 2 8G cleangat.distmult_page --output="$OUT/runs.json" --roots here=$ROOT/runs models=$C/other-models/runs vectors=$C/node-vectors/runs graphs=$C/other-graphs/runs
+submit collect 2 8G cleangat.distmult_page collect --output="$OUT/runs.json" --roots here=$ROOT/runs models=$C/other-models/runs vectors=$C/node-vectors/runs graphs=$C/other-graphs/runs
