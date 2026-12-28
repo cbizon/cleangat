@@ -31,7 +31,8 @@ SETTINGS = ("model", "dim", "learning_rate", "epochs", "batch_size", "num_negati
 
 def collect_run(run_dir: Path) -> dict:
     """One run: its settings, its log, its best epoch by the logged validation sample and its score on every validation edge if that was ranked."""
-    config = json.loads((run_dir / "config.json").read_text())
+    # A run copied from elsewhere with only its log and checkpoint has no settings file; its settings are then left empty.
+    config = json.loads((run_dir / "config.json").read_text()) if (run_dir / "config.json").exists() else {}
     rows = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines()]
     log = [{key: row[key] for key in LOG_KEYS} | {"valid_mrr": row["valid"]["mrr"] if "valid" in row else None} for row in rows]
     validated = [row for row in log if row["valid_mrr"] is not None]
@@ -52,8 +53,7 @@ def collect(roots: dict[str, Path]) -> dict:
         if not found:
             raise FileNotFoundError(f"No run under {root}")
         for log in found:
-            if (log.parent / "config.json").exists():
-                out[f"{name}/{log.parent.relative_to(root)}".removesuffix("/.")] = collect_run(log.parent)
+            out[f"{name}/{log.parent.relative_to(root)}".removesuffix("/.")] = collect_run(log.parent)
     return out
 
 
