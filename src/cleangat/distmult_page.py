@@ -266,7 +266,7 @@ def figures(data_dir: Path, out_dir: Path) -> list[str]:
     figure_ladder(ladder, "ROBOKOP: what a node's vector is made from, how it starts, and how it is scored", out_dir / "distmult-ladder.png",
                   "Validation MRR.  Filled: every validation edge.  Hollow: sampled edges with no twin in training.")
 
-    figure_grid({GRAPH_TITLES[graph]: grid_cells(runs, graph) for graph in ("fb15k237", "hetionet")}, out_dir / "distmult-grid.png")
+    figure_grid({GRAPH_TITLES["fb15k237"]: grid_cells(runs, "fb15k237")}, out_dir / "distmult-grid.png")
 
     logs = [("DistMult", ORANGE, "-", "models/distmult_lr0.001"), ("Free vectors + text, DistMult score, no layers", ORANGE, "--", "here/robokop/vectors_xavier_text_L0_distmult"),
             ("Free vectors, MLP scorer", ORANGE, ":", "models/mlp_lr0.01"), ("GAT over text, MLP scorer", BLUE, "-", "models/residual_layernorm"),
