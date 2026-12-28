@@ -66,7 +66,6 @@ for scorer in mlp distmult; do
   trained fb15k237 vectors_L0_$scorer "$OTHER/fb15k237" 16 16G cleangat.train --node-vectors --no-features --layers=0 --fanouts --scorer=$scorer --epochs=600 --eval-every=5 --checkpoint-every=5
   trained fb15k237 vectors_L1_$scorer "$OTHER/fb15k237" 32 24G cleangat.train --node-vectors --no-features --layers=1 --fanouts 15 --scorer=$scorer --epochs=300 --eval-every=5 --checkpoint-every=5
   trained fb15k237 vectors_L3_$scorer "$OTHER/fb15k237" 32 24G cleangat.train --node-vectors --no-features --scorer=$scorer --epochs=300 --eval-every=5 --checkpoint-every=5
-  trained hetionet vectors_L3_$scorer "$OTHER/hetionet" 32 48G cleangat.train --node-vectors --no-features --scorer=$scorer --epochs=30
 done
 trained fb15k237 features_L3_distmult "$OTHER/fb15k237" 32 24G cleangat.train --scorer=distmult --epochs=300 --eval-every=5 --checkpoint-every=5
 trained hetionet features_L3_distmult "$OTHER/hetionet" 32 48G cleangat.train --scorer=distmult --epochs=30
@@ -77,8 +76,9 @@ for rate in 0.001 0.01; do
 done
 
 # 3. The same question on ROBOKOP, where a GAT epoch is about 96 minutes on 48 cores: these are collected at whatever epoch they have reached.
+#    (The GAT over large-start vectors with this scorer, and the large-start three-layer cells on Hetionet, were started and cancelled
+#    after an epoch or so when the cluster filled up; they are not reported.)
 trained robokop gat_distmult "$ROBOKOP" 48 64G cleangat.train --scorer=distmult --epochs=20
-trained robokop gat_vectors_text_distmult "$ROBOKOP" 48 64G cleangat.train --node-vectors --scorer=distmult --epochs=20
 trained robokop vectors_text_L0_distmult "$ROBOKOP" 32 64G cleangat.train --node-vectors --layers=0 --fanouts --scorer=distmult --epochs=50
 
 # 4. Fit against generalisation: how each model ranks a sample of the edges it was trained on.
