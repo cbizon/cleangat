@@ -8,9 +8,9 @@
 # Inputs are read where earlier sessions left them and are not written to.
 #
 #   cd ~/cleangat/distmult/checkout && hatteras/distmult.sh            # everything
-#   cd ~/cleangat/distmult/checkout && hatteras/distmult.sh fb15k237   # the jobs whose name contains "fb15k237"
+#   cd ~/cleangat/distmult/checkout && hatteras/distmult.sh fb15k237   # the jobs whose name matches the regular expression "fb15k237"
 #
-# Each `job` line is: a name, the job it waits for (or -), cores, memory, then the module and its arguments.
+# Each `job` line is: a name, the jobs it waits for (comma-separated, or -), cores, memory, then the module and its arguments.
 # tests/test_distmult_jobs.py checks every line against the command line it calls.
 set -euo pipefail
 
@@ -24,14 +24,17 @@ mkdir -p "$RUNS/logs"
 SUBMITTED=""
 
 job() {
-  local name=$1 after=$2 cpus=$3 mem=$4 wait_for="" id
+  local name=$1 after=$2 cpus=$3 mem=$4 wait_for="" other id
   shift 4
-  if [[ -n $ONLY && $name != *"$ONLY"* ]]; then
+  if [[ -n $ONLY && ! $name =~ $ONLY ]]; then
     return
   fi
   if [[ $after != - ]]; then
-    for id in $SUBMITTED; do
-      [[ $id == "$after="* ]] && wait_for=":${id#*=}"
+    for other in ${after//,/ }; do
+      for id in $SUBMITTED; do
+        # a job left out by the name filter is taken to have finished already
+        [[ $id == "$other="* ]] && wait_for="$wait_for:${id#*=}"
+      done
     done
   fi
   id=$(sbatch --parsable --job-name="dm-$name" --cpus-per-task="$cpus" --mem="$mem" --time=4-00:00:00 --output="$RUNS/logs/%x-%j.out" \
@@ -83,3 +86,27 @@ job robokop-distmult-train - 16 48G cleangat.evaluate --inputs-dir="$ROBOKOP" --
     --output="$RUNS/robokop/train_ranks_distmult.json" --ranks-output="$RUNS/robokop/train_ranks_distmult.npz"
 job robokop-gat-train - 16 48G cleangat.evaluate --inputs-dir="$ROBOKOP" --checkpoint=/home/bizon/cleangat/other-models/runs/residual_layernorm/checkpoint_epoch_0012.pt --split=train --limit=100000 --device=cpu \
     --output="$RUNS/robokop/train_ranks_gat.json" --ranks-output="$RUNS/robokop/train_ranks_gat.npz"
+
+# 5. What the vectors are, on ROBOKOP. The checkpoints are the best epochs of the runs behind docs/pilot/other-models.md.
+MODELS=/home/bizon/cleangat/other-models/runs
+PROBE=$ROOT/probe
+CHECKPOINTS="distmult=$MODELS/distmult_lr0.001/checkpoint_epoch_0048.pt gat=$MODELS/residual_layernorm/checkpoint_epoch_0012.pt mlp=$MODELS/mlp_lr0.01/checkpoint_epoch_0050.pt rotate=$MODELS/rotate_lr0.01/checkpoint_epoch_0050.pt"
+VECTORS="" MADE=""
+for pair in $CHECKPOINTS; do
+  name=${pair%%=*}
+  job vectors-$name - 16 48G cleangat.distmult_probe vectors --inputs-dir="$ROBOKOP" --checkpoint="${pair#*=}" --output="$PROBE/vectors/$name.npy"
+  # Each model's ranks again with the candidates removed whose edge the other way round was trained on: what a symmetric score costs.
+  job reversed-$name - 16 48G cleangat.evaluate --inputs-dir="$ROBOKOP" --checkpoint="${pair#*=}" --split=valid --device=cpu --filter-reversed \
+      --output="$PROBE/reversed/$name.json" --ranks-output="$PROBE/reversed/$name.npz"
+  VECTORS="$VECTORS $name=$PROBE/vectors/$name.npy" MADE="$MADE,vectors-$name"
+done
+# Vectors with no training: a factorisation of the training neighbourhoods.
+job vectors-svd - 16 64G cleangat.distmult_probe svd --inputs-dir="$ROBOKOP" --dim=256 --output="$PROBE/vectors/svd.npy"
+for name in distmult gat mlp rotate svd; do
+  job lookup-$name vectors-$name 16 96G cleangat.distmult_probe lookup --inputs-dir="$ROBOKOP" --vectors="$PROBE/vectors/$name.npy" --output-dir="$PROBE/lookup/$name"
+done
+job likeness "${MADE#,},vectors-svd" 16 64G cleangat.distmult_probe likeness --inputs-dir="$ROBOKOP" --vectors $VECTORS svd=$PROBE/vectors/svd.npy --output="$PROBE/likeness.json"
+job relations - 8 64G cleangat.distmult_probe relations --inputs-dir="$ROBOKOP" --output="$PROBE/relations.json" --ranks distmult=$MODELS/distmult_lr0.001/valid_ranks_best.npz \
+    rotate=$MODELS/rotate_lr0.01/valid_ranks_best.npz mlp=$MODELS/mlp_lr0.01/valid_ranks_best.npz gat=$MODELS/residual_layernorm/valid_ranks_epoch_0012.npz \
+    rgcn=$MODELS/rgcn_residual_layernorm/valid_ranks_best.npz
+job direction - 16 48G cleangat.distmult_probe direction --inputs-dir="$ROBOKOP" --checkpoints $CHECKPOINTS --output="$PROBE/direction.json" --device=cpu
