@@ -41,8 +41,11 @@ node of each connected family of look-alikes, which at a low threshold chains
 unlike nodes together and removes far more than it needs to. Here nodes are
 taken in order of degree, best-connected first, and a node is left out only if
 it overlaps a node already kept by at least the threshold. Overlaps are those
-of the full graph, every pair compared exactly. The output is a file of node
-indices for ``--exclude-nodes``.
+of the graph as given, every pair compared exactly. Leaving nodes out changes
+the neighbourhoods of the nodes that stay, so two kept nodes can overlap more
+afterwards than they did; ``--exclude-nodes`` thins a graph that has already
+been thinned, for a second pass. The output is a file of node indices for
+``--exclude-nodes``.
 """
 
 import argparse
@@ -53,7 +56,7 @@ from pathlib import Path
 import numpy as np
 
 from cleangat.external_graphs import random_vectors
-from cleangat.graph_data import SPLIT_IDS, TRAIN, Triples
+from cleangat.graph_data import SPLIT_IDS, TRAIN, Triples, load_excluded, triples_without_nodes
 from cleangat.similarity import incidence, load_edges, overlaps, pack
 
 DEFAULT_KEEP = 0.9
@@ -183,13 +186,17 @@ def main(argv: list[str] | None = None) -> None:
     thinning.add_argument("--output", type=Path, required=True, help="node indices to leave out (.npy)")
     thinning.add_argument("--threshold", type=float, required=True)
     thinning.add_argument("--min-neighbours", type=int, default=1)
+    thinning.add_argument("--exclude-nodes", type=Path, default=None,
+                          help="nodes already left out (.npy): the graph without them is thinned, and the output lists them too")
     args = parser.parse_args(argv)
     if args.command == "clone":
         print(json.dumps(clone(args.inputs_dir, args.output_dir, args.share, args.copy, args.keep, args.seed), indent=2), flush=True)
         return
-    triples, num_nodes, _ = load_edges(args.inputs_dir)
+    triples, num_nodes, num_relations = load_edges(args.inputs_dir)
+    already = np.zeros(0, dtype=np.int64) if args.exclude_nodes is None else load_excluded(args.exclude_nodes, num_nodes)
+    thinned = triples_without_nodes(triples, already, num_nodes, num_relations)["train"]
+    excluded = np.union1d(already, greedy_thinning(thinned, num_nodes, args.threshold, args.min_neighbours))
     train = triples["train"]
-    excluded = greedy_thinning(train, num_nodes, args.threshold, args.min_neighbours)
     out = np.zeros(num_nodes, dtype=bool)
     out[excluded] = True
     lost = out[train.src] | out[train.dst]

@@ -150,3 +150,17 @@ def test_cli_clones_and_thins(source, tmp_path, capsys):
     assert "nodes left out" in capsys.readouterr().out
     # leaving out look-alikes at 0.7 removes a node of most clone and source pairs
     assert len(excluded) >= provenance["clones"] // 2
+
+
+def test_a_second_pass_thins_what_the_first_left_and_lists_both(source, tmp_path, capsys):
+    main(["clone", "--inputs-dir", str(source), "--output-dir", str(tmp_path / "cloned"), "--share", "1.0", "--copy", "train", "--keep", "1.0"])
+    first, second = tmp_path / "first.npy", tmp_path / "second.npy"
+    main(["thin", "--inputs-dir", str(tmp_path / "cloned"), "--output", str(first), "--threshold", "0.6"])
+    main(["thin", "--inputs-dir", str(tmp_path / "cloned"), "--output", str(second), "--threshold", "0.6", "--exclude-nodes", str(first)])
+    assert set(np.load(first)) <= set(np.load(second))
+    triples, n, r = load_edges(tmp_path / "cloned")
+    left = triples_without_nodes(triples, np.load(second), n, r)["train"]
+    # what the second pass leaves has nothing more to leave out: it found every pair the first pass's removals brought together
+    third = greedy_thinning(triples_without_nodes(triples, np.load(first), n, r)["train"], n, 0.6)
+    assert set(np.load(second)) == set(np.load(first)) | set(third.tolist())
+    assert len(left) < len(triples["train"])
