@@ -8,6 +8,7 @@ that were reported on different pages onto shared axes. The files, all under
   - ``other_models/test.json``, ``valid.json``    eight models on the same edges and candidates
   - ``other_models/lookup_valid.json``            the similarity lookup on the models' validation sample
   - ``other_graphs/<graph>/lookalikes.json``      the look-alike analysis of each graph
+  - ``other_graphs/models/<graph>.json``          the lookup, the GAT, DistMult and RotatE on each graph's same sampled edges
   - ``no_twins_thinnings.json``                   the GAT retrained with look-alikes thinned out
   - ``lipids.json``                               how many look-alikes each family of ROBOKOP nodes has
 """
@@ -200,23 +201,56 @@ def figure_graphs(graphs: dict[str, dict], out: Path) -> None:
     _save(fig, out)
 
 
-def figure_graph_lookup(graphs: dict[str, dict], out: Path, min_edges: int = 50) -> None:
-    """One panel per graph: the GAT and the similarity lookup against best stand-in overlap. Thin bins are left off."""
+METHODS = {  # key in a graph's scores, name, colour, line style
+    "distmult": ("DistMult", ORANGE, "-"),
+    "rotate": ("RotatE", ORANGE, ":"),
+    "gat_residual": ("GAT, residual + LayerNorm", BLUE, "-"),
+    "similarity": ("Similarity lookup (no model)", INK, "-"),
+}
+GRAPH_NAMES = {"robokop": "ROBOKOP", "hetionet": "Hetionet", "ogbl_biokg": "ogbl-biokg", "fb15k237": "FB15k-237"}
+
+
+def figure_graph_models(by_graph: dict[str, dict], out: Path) -> None:
+    """Per graph: the lookup and three models, on every validation edge."""
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, len(GRAPHS), figsize=(3.3 * len(GRAPHS), 3.9), sharey=True)
-    for ax, (file, row, name, colour) in zip(axes, GRAPHS.values()):
-        scores = graphs[file]["scores"]
-        for curve, label, line_colour, dash in ((scores[row]["by_overlap"], "GAT", colour, "-"), (scores["similarity"]["by_overlap"], "Similarity lookup", INK, "--")):
-            kept = [b for b in curve if b["edges"] >= min_edges]
-            ax.plot(midpoints(kept), [b["mrr"] for b in kept], color=line_colour, linestyle=dash, linewidth=2, marker="o", markersize=3.5, label=label)
+    fig, ax = plt.subplots(figsize=(10, 4.2))
+    names = list(GRAPH_NAMES)
+    for y, graph in enumerate(reversed(names)):
+        scores = by_graph[graph]["scores"]
+        values = [scores[key]["mrr"] for key in METHODS]
+        ax.plot([min(values), max(values)], [y, y], color=GRID, linewidth=3, zorder=1)
+        for key, (name, colour, dash) in METHODS.items():
+            hollow = dash == ":"
+            ax.scatter([scores[key]["mrr"]], [y], s=110, zorder=3, linewidth=2, edgecolor=colour if hollow else "white",
+                       facecolor="white" if hollow else colour, marker="s" if key == "similarity" else "o", label=name if y == 0 else None)
+    ax.set_yticks(range(len(names)), [GRAPH_NAMES[g] for g in reversed(names)], fontsize=10, color=INK)
+    ax.set_ylim(-0.6, len(names) - 0.4)
+    ax.set_xlim(0, 0.72)
+    ax.set_xlabel("MRR, validation edges", fontsize=9, color=MUTED)
+    ax.legend(frameon=False, fontsize=9, loc="lower center", bbox_to_anchor=(0.5, 1.08), ncol=4, columnspacing=1.2, handletextpad=0.3)
+    _title(ax, "DistMult beats the similarity lookup on every graph; the GAT does only on FB15k-237")
+    _style(ax, "x")
+    _save(fig, out)
+
+
+def figure_graph_lookup(by_graph: dict[str, dict], out: Path, min_edges: int = 50) -> None:
+    """One panel per graph: the lookup and three models against best stand-in overlap. Thin bins are left off."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(GRAPH_NAMES), figsize=(3.7 * len(GRAPH_NAMES), 4.1), sharey=True)
+    for ax, (graph, title) in zip(axes, GRAPH_NAMES.items()):
+        scores = by_graph[graph]["scores"]
+        for key, (name, colour, dash) in METHODS.items():
+            kept = [b for b in scores[key]["by_overlap"] if b["edges"] >= min_edges]
+            ax.plot(midpoints(kept), [b["mrr"] for b in kept], color=colour, linestyle=dash, linewidth=2.4 if key == "similarity" else 2, marker="o", markersize=3, label=name)
         ax.set_xticks(np.arange(0, 1.01, 0.2))
         ax.set_xlim(0, 1)
         ax.set_xlabel("Best stand-in overlap", fontsize=9, color=MUTED)
-        _title(ax, name)
+        _title(ax, title)
         _style(ax)
     axes[0].set_ylabel("MRR, validation edges", fontsize=9, color=MUTED)
-    axes[0].legend(frameon=False, fontsize=9, loc="upper left")
+    axes[0].legend(frameon=False, fontsize=8.5, loc="upper left")
     _save(fig, out)
 
 
@@ -296,10 +330,12 @@ def main(argv: list[str] | None = None) -> None:
     figure_model_bars(models, args.figures_dir / "learned-model-bars.png")
     figure_relations(models, args.figures_dir / "learned-relations.png")
     figure_graphs(graphs, args.figures_dir / "learned-graphs.png")
-    figure_graph_lookup(graphs, args.figures_dir / "learned-graph-lookup.png")
+    by_graph = {graph: read("other_graphs", "models", f"{graph}.json") for graph in GRAPH_NAMES}
+    figure_graph_models(by_graph, args.figures_dir / "learned-graph-models.png")
+    figure_graph_lookup(by_graph, args.figures_dir / "learned-graph-lookup.png")
     figure_redundancy(graphs, read("lipids.json"), args.figures_dir / "learned-redundancy.png")
     figure_thinning(read("no_twins_thinnings.json"), args.figures_dir / "learned-thinning.png")
-    print(f"wrote 8 figures to {args.figures_dir}", flush=True)
+    print(f"wrote 9 figures to {args.figures_dir}", flush=True)
 
 
 if __name__ == "__main__":

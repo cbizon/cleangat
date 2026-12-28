@@ -13,15 +13,19 @@ files the separate analyses wrote.*
   holds the same edge with a near-copy of S, or of O, in its place. How
   close that nearest copy is predicts the score better than anything else we
   measured.
-- **A lookup that does only that matches the GAT.** No model, no training:
-  MRR 0.39 against the GAT's 0.39.
+- **A lookup that does only that matches the GAT on ROBOKOP.** No model, no
+  training: MRR 0.39 against the GAT's 0.39.
 - **Depending on look-alikes is not special to the GAT.** Every kind of model
   we trained follows the same curve. The GAT is among the worse ones at using it: models that
   learn a free vector per node beat it clearly.
 - **Nor is it special to ROBOKOP, though ROBOKOP is the extreme case.** The
-  same curve appears in Hetionet, ogbl-biokg and FB15k-237. What differs is
-  how many held-out edges have a look-alike: 45% in ROBOKOP, 7% in
-  FB15k-237.
+  same curve appears in Hetionet, ogbl-biokg and FB15k-237, for every model
+  tried. What differs is how many held-out edges have a look-alike: 45% in
+  ROBOKOP, 7% in FB15k-237.
+- **Good models do much more than the simple lookup, on every graph; our GAT
+  does not.** DistMult beats the lookup by 0.17 to 0.46. It still follows
+  the same curve, so it looks like better use of likeness, not something
+  different in kind.
 - **Taking the look-alikes away does not make the models better at the
   rest.** On edges without one, every model scores between 0.10 and 0.33,
   and one of the largest relations, `regulates`, is at chance for all of
@@ -473,9 +477,10 @@ anything low. The R-GCN's best epoch was its last, so it had not levelled
 off. No test node is unseen in training, so the one thing free vectors
 cannot do is not tested.
 
-## 6. Other graphs show the same dependence, and ROBOKOP is the extreme case
+## 6. Do models do more than simple similarity, and does it depend on the graph?
 
-**What was done.** The same analysis on three graphs built by other people.
+**What was done.** The same comparison on three graphs built by other
+people, beside ROBOKOP.
 
 | Graph | What it is | Nodes | Edges | Relations |
 |---|---|---|---|---|
@@ -486,38 +491,83 @@ cannot do is not tested.
 
 - Each was converted to this project's input format. Hetionet and
   ogbl-biokg were split by node pair, 5% and 5%, as ROBOKOP was. FB15k-237
-  keeps its published split.
-- None has text like ROBOKOP's, so each node got a fixed random vector plus
-  flags for its node type where the graph has types. To keep ROBOKOP
-  comparable it is shown twice: as trained, and trained with its text
-  replaced by random vectors.
-- The residual GAT was trained on each with ROBOKOP's settings, on Hatteras
-  CPUs, until validation MRR stopped rising: 15 epochs for Hetionet, 8 for
-  ogbl-biokg, 222 for FB15k-237 (its epochs are 67 batches).
-- For each graph: every node was compared with every other to count
-  look-alikes; 30,000 held-out edges were sampled (all 17,535 for
-  FB15k-237) and each compared with every stand-in to find its closest
-  look-alike; and the similarity lookup
-  of section 2 was run with one untuned setting (summed squared overlap, no
-  threshold).
-- As a check that the GAT code is sound, the FB15k-237 model was also ranked
-  the standard way, against all 14,541 entities, and compared with published
-  results.
+  keeps its published split, which has the same property: no held-out edge
+  joins two nodes that are directly linked in training.
+- Four predictors were run on each graph, trained and scored exactly as on
+  ROBOKOP (false edges from the relation's own nodes, 999 candidates from
+  the relation's own nodes):
+  - **The similarity lookup** of section 2, with one untuned setting: summed
+    squared overlap, no threshold.
+  - **The residual + LayerNorm GAT.** These graphs have no text like
+    ROBOKOP's, so each node got a fixed random vector plus flags for its
+    node type where the graph has types. Trained on Hatteras CPUs until
+    validation MRR stopped rising: 15 epochs for Hetionet, 8 for ogbl-biokg,
+    222 for FB15k-237, whose epochs are 67 batches.
+  - **DistMult and RotatE**, which use no node inputs. Each at two learning
+    rates (0.001 and 0.01), keeping the better by validation, as on ROBOKOP.
+    Epochs were set so each graph gets about as many training batches as
+    ROBOKOP's 50 epochs: 165 for Hetionet, 80 for ogbl-biokg, and 600 for
+    FB15k-237.
+- All four were ranked on every validation edge against the same
+  candidates. Then 30,000 validation edges per graph were sampled (all
+  17,535 for FB15k-237), each compared with every stand-in to find its best
+  stand-in overlap, and every predictor binned on those same edges.
+- Separately, every node of each graph was compared with every other to
+  count its look-alikes.
+
+![The lookup and three models on four graphs](figures/learned-graph-models.png)
+
+MRR over every validation edge.
+
+![The lookup and three models against best stand-in overlap, one panel per graph](figures/learned-graph-lookup.png)
+
+The same four predictors by best stand-in overlap. Bins with fewer than 50
+edges are left off.
+
+**What came out: do models do more than the lookup?**
+
+- **DistMult does, on every graph, by a wide margin**: 0.54 against 0.37 on
+  ROBOKOP, 0.58 against 0.28 on Hetionet, 0.66 against 0.20 on ogbl-biokg,
+  0.59 against 0.26 on FB15k-237.
+- **RotatE does too, by less**: ahead of the lookup by 0.08 to 0.20.
+- **The GAT does not, on the biomedical graphs.** It is level with the
+  lookup on ROBOKOP (0.39 against 0.37), behind it on Hetionet (0.20
+  against 0.28) and just ahead on ogbl-biokg (0.24 against 0.20). On
+  FB15k-237 it is clearly ahead (0.39 against 0.26).
+- **So the answer depends on the model much more than on the graph.** The
+  ordering DistMult, RotatE, then the GAT and the lookup holds on every
+  graph except that the GAT overtakes the lookup on FB15k-237.
+
+**What came out: is the better model doing something other than similarity?**
+
+- **Every predictor rises with stand-in overlap, in every graph.** The
+  shapes are alike; the better models sit higher along the whole curve.
+- **DistMult's lead is where there is a partial stand-in.** Between about
+  0.2 and 0.8 overlap it is 0.2 to 0.5 above the lookup. It gets far more
+  out of a distant look-alike than counting shared neighbours does.
+- **With almost nothing to copy, DistMult is poor too.** Below 0.1 overlap
+  it scores 0.10 on ROBOKOP and 0.07 on Hetionet. (ogbl-biokg and FB15k-237
+  have 0.19 and 0.22 there, on 320 and 2,288 edges.)
+- **On edges with no twin, DistMult is well above the lookup everywhere**:
+  0.26 against 0.14 on ROBOKOP, 0.40 against 0.15 on Hetionet, 0.30 against
+  0.08 on ogbl-biokg, 0.57 against 0.24 on FB15k-237.
+- **A relation's MRR still follows its twin share for every predictor** on
+  the biomedical graphs (rank correlation 0.66 to 0.92). On FB15k-237 it is
+  about 0.5 for all four.
+
+Our reading: the stronger models are not escaping the dependence on
+look-alikes. They are using likeness better than a count of shared
+neighbours can, most of all when the look-alike is only partial. What they
+cannot do, any more than the lookup, is predict an edge when nothing in
+training resembles it.
+
+**What came out: how the graphs differ.**
 
 ![With and without a look-alike, and the overlap curve, in four graphs](figures/learned-graphs.png)
 
-Left: the GAT's MRR on held-out edges with a look-alike (filled) and without
-(hollow). Right: its MRR by the edges' best stand-in overlap. Here "with a
-look-alike" means the edge has a twin: a stand-in sharing at least half its
-neighbourhood with the node it replaces.
-
-![The GAT and the similarity lookup against best stand-in overlap, one panel per graph](figures/learned-graph-lookup.png)
-
-The same curve for the GAT (coloured) and for the similarity lookup (dashed
-black), one graph per panel. The lookup uses summed squared overlap with no
-threshold, the one untuned setting, and is the same in both ROBOKOP panels
-because it reads no node features. Bins with fewer than 50 edges are left
-off.
+The GAT only. Left: its MRR on held-out edges with a twin (filled) and
+without (hollow). Right: its MRR by best stand-in overlap. ROBOKOP is shown
+as trained and with its text replaced by fixed random vectors.
 
 ![How many look-alikes nodes have, by graph and by family](figures/learned-redundancy.png)
 
@@ -525,47 +575,38 @@ Left: nodes of each graph by how many look-alikes they have (other nodes
 sharing at least half their edges). Right: within ROBOKOP, the typical
 number for each family of node.
 
-**What came out.**
-
-- **The gap between edges with and without a look-alike is in every
-  graph**, and the curve rises in every graph.
-- **What differs is how many edges are on each side.** In the three
-  biomedical graphs 41 to 59% of held-out edges have a look-alike. In
-  FB15k-237 it is 7%, so 93% of its score is earned without one, against 48%
-  in ROBOKOP.
-- **Replacing ROBOKOP's text with fixed random vectors costs about 0.09
-  overall** (0.386 to 0.298). The loss is 0.10 on edges with a twin (0.627
-  to 0.528) and 0.08 on edges without (0.187 to 0.111). So text is worth a
-  similar amount on both; as a proportion it is a sixth of the first score
-  and two fifths of the second.
-- **The lookup rises with overlap in every graph too**, and tracks the GAT
-  closely: the two curves have the same shape in each panel.
-- **Which is ahead varies by graph.** Overall the lookup beats the GAT on
-  Hetionet (0.28 against 0.20) and on ROBOKOP without text (0.37 against
-  0.30), and loses on ogbl-biokg (0.20 against 0.24) and FB15k-237 (0.26
-  against 0.39).
-- **Where they differ, they differ across the whole curve.** In FB15k-237
-  the GAT is ahead at every overlap; in Hetionet the lookup is ahead from
-  about 0.3 up, and the GAT falls away at high overlap where the lookup
-  keeps rising. In ROBOKOP the GAT is ahead only at the two ends: where
-  there is almost nothing to copy, and where there is a near-copy.
+- **How many held-out edges have a twin differs a great deal**: 45% in
+  ROBOKOP, 41% in Hetionet, 59% in ogbl-biokg, 7% in FB15k-237.
+- **FB15k-237 is the odd one out.** Nearly all its score is earned on edges
+  without a twin, and every predictor does well there: even the lookup gets
+  0.24, and DistMult 0.57.
 - **ROBOKOP alone has a large mass of nodes with a thousand or more
-  look-alikes**: 16% of its nodes, under 1% elsewhere.
+  look-alikes**: 16% of its nodes, under 1% elsewhere. It is also the graph
+  where the lookup comes closest to the best model.
 - **Those are the lipid families.** A typical lipid chemical has 13,906
   look-alikes; a typical gene, disease or GO term has none.
 - **ogbl-biokg has its own version**: 21,941 Gene Ontology terms that mostly
-  link to the same root. It is also the one graph where relation size and
-  look-alike share cannot be told apart, because its large relations are the
-  redundant ones.
+  link to the same root.
+- **Replacing ROBOKOP's text with fixed random vectors costs the GAT about
+  0.09 overall** (0.386 to 0.298): 0.10 on edges with a twin (0.627 to
+  0.528) and 0.08 on edges without (0.187 to 0.111).
 
-**The FB15k-237 check.** Trained as for ROBOKOP, the model scores 0.03
-against every entity, far below published results. The cause is the
-training design: false edges are only ever made from nodes of the right kind
-for the relation, so the model never learns to push down nodes of the wrong
-kind. Trained with false edges drawn from all entities it scores 0.26, with
-0.44 of answers in the top ten, beside the published R-GCN's 0.25 and 0.42.
-So the code is sound, and this project's MRRs are not comparable with
-published ones: the two protocols measure different things.
+Caveats: one seed per run. The learning rate was chosen from two values;
+0.001 won for both models on all three new graphs. Both ogbl-biokg embedding
+runs peaked within their last four epochs, so they had not levelled off and
+are if anything low. With the lookup's threshold tuned per graph it scores
+0.39, 0.33, 0.25 and 0.27, which changes none of the comparisons with
+DistMult or RotatE and puts it level with or ahead of the GAT on all three
+biomedical graphs. Only the residual GAT was run on the other graphs, not
+the node-vector variants.
+
+**A note on comparing with published scores.** Trained as above, the
+FB15k-237 GAT scores 0.03 when ranked the standard way, against every
+entity, because its training never showed it wrong answers of the wrong
+kind. Trained with false edges drawn from all entities it scores 0.26,
+beside a published R-GCN's 0.25. So the code is sound, and the MRRs in this
+document are on an easier, type-restricted task than published ones and
+cannot be compared with them.
 
 **Not done.** PrimeKG: its only official source, Harvard Dataverse, refused
 the download for a day. The loader is written.
@@ -616,7 +657,9 @@ our labels did not reach, and a second training run uses different ones.
 edge-averaged MRR mostly measures how redundant the graph is. Two cheap
 additions make a score interpretable: the same number for a similarity
 lookup, and the score split by whether the edge has a look-alike. A model is
-only interesting where it beats the lookup.
+only interesting where it beats the lookup. DistMult does, on all four
+graphs; the GAT, the model this project set out to interpret, mostly does
+not.
 
 **For training.** Three things we tried or measured do not fix the weak
 relations: removing the redundant families, changing the encoder, and
