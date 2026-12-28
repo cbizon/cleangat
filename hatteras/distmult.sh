@@ -90,6 +90,7 @@ job robokop-gat-train - 16 48G cleangat.evaluate --inputs-dir="$ROBOKOP" --check
 # 5. What the vectors are, on ROBOKOP. The checkpoints are the best epochs of the runs behind docs/pilot/other-models.md.
 MODELS=/home/bizon/cleangat/other-models/runs
 PROBE=$ROOT/probe
+mkdir -p "$PROBE/reversed"  # cleangat.evaluate writes into a directory that exists
 CHECKPOINTS="distmult=$MODELS/distmult_lr0.001/checkpoint_epoch_0048.pt gat=$MODELS/residual_layernorm/checkpoint_epoch_0012.pt mlp=$MODELS/mlp_lr0.01/checkpoint_epoch_0050.pt rotate=$MODELS/rotate_lr0.01/checkpoint_epoch_0050.pt"
 VECTORS="" MADE=""
 for pair in $CHECKPOINTS; do
