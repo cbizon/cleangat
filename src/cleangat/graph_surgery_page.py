@@ -79,7 +79,7 @@ def figure_clone_gap(clones: dict, out: Path) -> None:
                 ax.plot([0], [other["groups"][group]["gat"]], "o", markerfacecolor="white", color=BLUE, label="GAT, second seed")
             for i in x:
                 ax.annotate(f"{gat[i] - lookup[i]:+.2f}", (i, max(gat[i], lookup[i]) + 0.025), ha="center", fontsize=9, color=INK)
-            ax.set_ylim(0, 1)
+            ax.set_ylim(0, 0.9)
             _style(ax)
             _title(ax, f"{title}\n{what}" if row == 0 else what)
             if row == 1:
@@ -87,7 +87,7 @@ def figure_clone_gap(clones: dict, out: Path) -> None:
                 ax.set_xlabel("Share of nodes cloned, and share of validation edges with a twin", fontsize=9, color=MUTED)
         axes[0, column].legend(frameon=False, fontsize=9, loc="upper left")
     for ax in axes[:, 0]:
-        ax.set_ylabel("MRR (the number above each pair is GAT minus lookup)", fontsize=9, color=MUTED)
+        ax.set_ylabel("MRR", fontsize=9, color=MUTED)
     _save(fig, out)
 
 
@@ -95,11 +95,10 @@ def _distribution(ax, shares: np.ndarray, median: float, twin: float, no_stand_i
     middle = np.arange(0.05, 1, 0.1)
     ax.bar(middle, shares, width=0.086, color=[BLUE if m >= 0.5 else LIGHT_BLUE for m in middle])
     ax.axvline(median, color=INK, linewidth=1.2, linestyle="--")
-    ax.annotate(f"median {median:.2f}\ntwin {twin:.0%}\nno stand-in {no_stand_in:.1%}", (0.97, 0.96), xycoords="axes fraction", fontsize=8, color=INK, ha="right", va="top")
     ax.set_xticks(np.arange(0, 1.01, 0.25), ["0", "", "0.5", "", "1"])
     ax.set_xlim(0, 1)
-    ax.set_ylim(0, 0.62)
-    _title(ax, title)
+    ax.set_ylim(0, 0.9)
+    ax.set_title(f"{title}\nmedian {median:.2f}, twin {twin:.0%}, none {no_stand_in:.1%}", fontsize=9, color=INK, loc="left")
     _style(ax)
 
 
@@ -120,17 +119,17 @@ def figure_distributions(clones: dict, thinned: dict[str, dict], originals: dict
     for kind, title in KINDS.items():
         cells = [(f"{'FB15k-237' if v['copy'] is None else format(v['share'], '.0%') + ' cloned'}",
                   (np.array(v["overlap_shares"]), v["median_overlap"], v["twin_share"], v["no_stand_in"])) for _, v in doses(clones, kind)]
-        rows.append((f"FB15k-237. {title}", cells + [("ROBOKOP", _held_out(originals["robokop"]))]))
+        rows.append(("FB15k-237 with twins" if kind == "all" else "FB15k-237 with bystanders", cells + [("ROBOKOP", _held_out(originals["robokop"]))]))
     cells = [("ROBOKOP", _held_out(originals["robokop"]))] + [(THINNINGS[name], _held_out(result)) for name, result in thinned.items()]
     rows.append(("ROBOKOP thinned", cells + [("FB15k-237", _held_out(originals["fb15k237"]))]))
     width = max(len(cells) for _, cells in rows)
-    fig, axes = plt.subplots(len(rows), width, figsize=(2.55 * width, 3.1 * len(rows)), sharey=True, squeeze=False)
+    fig, axes = plt.subplots(len(rows), width, figsize=(2.7 * width, 3.0 * len(rows)), sharey=True, squeeze=False)
     for axis_row, (label, cells) in zip(axes, rows):
         for ax, (title, values) in zip(axis_row, cells):
             _distribution(ax, *values, title)
         for ax in axis_row[len(cells):]:
             ax.set_visible(False)
-        axis_row[0].set_ylabel(f"{label}\nShare of validation edges", fontsize=8.5, color=MUTED)
+        axis_row[0].set_ylabel(f"{label}\nshare of validation edges", fontsize=9, color=INK)
         _percent(axis_row[0])
     for ax in axes[-1]:
         ax.set_xlabel("Best stand-in overlap", fontsize=9, color=MUTED)
