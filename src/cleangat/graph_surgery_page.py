@@ -244,7 +244,9 @@ def figure_thinned_curves(thinned: dict[str, dict], out: Path) -> None:
         _title(ax, THINNINGS[name])
         _style(ax)
     axes[0, 0].set_ylabel("MRR", fontsize=9, color=MUTED)
-    axes[0, 0].legend(frameon=False, fontsize=8, loc="upper left")
+    # the legend goes on the panel that shows the most predictors, so none is left unnamed
+    fullest = max(axes[0], key=lambda ax: len(ax.get_lines()))
+    fullest.legend(frameon=False, fontsize=8, loc="upper left")
     _save(fig, out)
 
 
