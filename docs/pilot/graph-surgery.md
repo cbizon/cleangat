@@ -357,10 +357,10 @@ dotted from the whole graph. Bins with fewer than 50 edges are left off.
 
 - **The GAT with text is ahead only below 0.2 overlap**, where the lookup
   has almost nothing to count (0.17 against 0.04 under 0.1).
-- **From 0.2 to 0.5 the lookup is ahead of both GATs**, by up to 0.1 over
-  the one with text and 0.15 to 0.2 over the one without. On FB15k-237 it
-  is the other way round across that whole range: the GAT is 0.1 to 0.2
-  above the lookup (the dark line in the right-hand panel of the curves
+- **From 0.3 to 0.5 the lookup is ahead of both GATs**: by 0.07 to 0.10
+  over the one with text, and by 0.07 to 0.15 over the one without from
+  0.2 up. On FB15k-237 it is the other way round across that whole range:
+  the GAT is 0.1 to 0.2 above the lookup (the dark line in the right-hand panel of the curves
   figure in 1A).
 - **Solid and dotted lines nearly coincide.** What a model or the lookup
   does at a given overlap does not depend on whether the look-alikes were
@@ -464,7 +464,7 @@ text.
   free vector per node, would say whether the unrelated random vector is
   the reason. Not run.
 - **What makes a partial look-alike worth more on FB15k-237.** The GAT's
-  whole lead there is between 0.2 and 0.6 overlap. The relations differ a
+  lead there is largest between 0.2 and 0.6 overlap. The relations differ a
   great deal between the two graphs (many FB15k-237 relations have a
   handful of possible answers); we did not control for that.
 - **Whether a model with free vectors behaves the same.** Only the GAT was
@@ -472,13 +472,14 @@ text.
   unchanged graphs, so its lead may survive added twins where the GAT's
   does not.
 - **Seeds.** One per run except the unchanged FB15k-237. The cloning
-  effects are 5 to 60 times the 0.006 between its two seeds. The
+  effects are 4 to 60 times the 0.006 between its two seeds. The
   ROBOKOP thinning gains (0.004 to 0.020) are not clear of the 0.01 between
   two ROBOKOP seeds.
 - **Tuning the lookup.** Its one setting is untuned throughout. With its
-  threshold tuned on each graph it scores 0.206 on ROBOKOP thinned at 0.5,
-  level with the text GAT's 0.201, and 0.903 on FB15k-237 with every node
-  cloned.
+  threshold tuned on each graph it scores 0.206 on ROBOKOP thinned at 0.5
+  and 0.169 on the harder thinning, level with the text GAT's 0.201 and
+  0.164, and 0.903 on FB15k-237 with every node cloned. So even the 0.03
+  lead of the thinned text GAT is over an untuned lookup.
 - **Whether the attention finding is harm.** It shows where the input comes
   from, not that prediction suffers for it.
 - **Removing edges instead of nodes.** Considered and not run: removing
