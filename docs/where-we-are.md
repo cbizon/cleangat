@@ -937,10 +937,10 @@ every validation edge:
 | Free vector + text, large start, product score, no layers | 0.511 |
 | Free vectors, small start, MLP scorer | 0.506 |
 | Free vectors, large start, MLP scorer | 0.484 |
-| GAT over free vectors + text, large start, MLP scorer (epoch 12 of 20) | 0.443 |
-| GAT over free vectors + text, small start, product score (epoch 2 of 20) | 0.413 |
+| GAT over free vectors + text, small start, product score (epoch 8 of 20) | 0.493 |
+| GAT over free vectors + text, large start, MLP scorer | 0.464 |
 | GAT over text, MLP scorer | 0.386 |
-| GAT over text, product score (epoch 2 of 20) | 0.382 |
+| GAT over text, product score (epoch 6; 9 of 20 run) | 0.390 |
 | DistMult from a large start | 0.382 |
 
 "Small start" is PyTorch Geometric's draw for DistMult's vectors, about 400
@@ -953,8 +953,8 @@ times smaller than PyTorch's default for an embedding table ("large").
 - **The small start and the product score work only together.** From a large
   start DistMult drops to 0.382 and the MLP scorer is the better one.
 - **Message passing over free vectors costs 0.06 to 0.09 on FB15k-237 and
-  Hetionet.** On ROBOKOP the run that tests it started ahead and was level
-  with the no-layer model by epoch 4 of 20, so it is not settled there.
+  Hetionet.** On ROBOKOP the run that tests it started ahead of the no-layer
+  model and was 0.014 behind it at epoch 8 of 20; it had not finished.
 - **Not the reason:** symmetry or our ranking (removing the candidates a
   symmetric score must get wrong moves DistMult by 0.003), training budget
   (it passes the GAT's best in its third epoch), size (32 numbers per node
@@ -963,7 +963,7 @@ times smaller than PyTorch's default for an embedding table ("large").
 - **The best model here keeps the text.** A free vector added to the node's
   text, with no layers, scores 0.562 on validation and test, and 0.49 on
   edges with no stand-in, where DistMult scores 0.16 and the GAT 0.65.
-- Limits: one seed; four ROBOKOP GAT runs were unfinished and are reported
+- Limits: one seed; two ROBOKOP GAT runs were unfinished and are reported
   at the epoch they had reached.
 
 Detail: [pilot/distmult.md](pilot/distmult.md).
