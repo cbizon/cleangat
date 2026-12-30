@@ -14,6 +14,7 @@
 #   slurm/hatteras/primekg.sh finish    # once the GAT is done: rank its best epoch, then analyse every predictor
 #   slurm/hatteras/primekg.sh reversed GRAPH...   # rank everything again without the candidates that pointing undirected edges leaves in,
 #                                                 # for any of primekg, hetionet, ogbl_biokg, fb15k237 and robokop
+#   slurm/hatteras/primekg.sh corrected GRAPH...  # once those are done: apply the change to the undirected relations only
 #
 # The GAT is given more epochs than it needs and is cancelled by hand once its validation MRR has stopped rising,
 # as for the other graphs, which is why ranking it is a stage of its own.
@@ -114,8 +115,26 @@ reversed)
            --similarity "similarity=$RANKS/reversed_${graph}_lookup.npz" --output "$RESULTS/reversed_$graph.json"
   done
   ;;
+corrected)
+  C=${C:-/home/bizon/cleangat}
+  shift
+  for graph in "$@"; do
+    inputs=$C/other-graphs/inputs/$graph new=$RANKS/reversed_${graph}_
+    gat=$C/other-graphs/ranks/${graph}_residual_layernorm_valid.npz lookup=$C/other-graphs/results/$graph/similarity/ranks.npz
+    distmult=$C/node-vectors/runs/kge/$graph/distmult_lr0.001/valid_ranks_best.npz rotate=$C/node-vectors/runs/kge/$graph/rotate_lr0.001/valid_ranks_best.npz
+    models=$new
+    if [[ $graph == primekg ]]; then
+      inputs=$INPUTS gat=$RANKS/residual_layernorm.npz lookup=$RANKS/lookup.npz distmult=$RANKS/distmult_lr0.001.npz rotate=$RANKS/rotate_lr0.001.npz
+    elif [[ $graph == robokop ]]; then
+      runs=$C/other-models/runs models=$C/distmult/probe/reversed/ lookup=$C/similarity/results/robokop-valid/ranks.npz
+      gat=$runs/residual_layernorm/valid_ranks_epoch_0012.npz distmult=$runs/distmult_lr0.001/valid_ranks_best.npz rotate=$runs/rotate_lr0.01/valid_ranks_best.npz
+    fi
+    submit "corrected-$graph" - 1 48G cleangat.undirected --graph "$graph" --inputs-dir "$inputs" --output "$RESULTS/corrected_$graph.json" \
+           --ranks "distmult=$distmult,${models}distmult.npz" "rotate=$rotate,${models}rotate.npz" "gat_residual=$gat,${models}gat.npz" "similarity=$lookup,${new}lookup.npz"
+  done
+  ;;
 *)
-  echo "usage: $0 start|finish|reversed GRAPH..." >&2
+  echo "usage: $0 start|finish|reversed GRAPH...|corrected GRAPH..." >&2
   exit 1
   ;;
 esac

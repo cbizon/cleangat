@@ -108,3 +108,14 @@ def test_reversed_on_robokop_runs_only_the_lookup_and_reads_the_earlier_ranks(tm
     for wrong in ([], ["no_such_graph"]):
         done, jobs, _ = run(tmp_path, "reversed", *wrong)
         assert done.returncode != 0 and not jobs
+
+
+def test_corrected_pairs_the_usual_ranks_with_the_reversed_ones(tmp_path):
+    done, jobs, root = run(tmp_path, "corrected", "primekg", "robokop", "fb15k237")
+    assert done.returncode == 0, done.stderr
+    assert list(jobs) == ["corrected-primekg", "corrected-robokop", "corrected-fb15k237"]
+    for graph in ("primekg", "robokop", "fb15k237"):
+        _, module, argv = jobs[f"corrected-{graph}"]
+        pairs = dict(word.split("=", 1) for word in argv if "," in word)
+        assert module == "cleangat.undirected" and set(pairs) == {"distmult", "rotate", "gat_residual", "similarity"}
+        assert all("reversed" in pair.split(",")[1] and "reversed" not in pair.split(",")[0] for pair in pairs.values())
