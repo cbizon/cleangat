@@ -240,7 +240,7 @@ def grouped(node: np.ndarray, nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray
 def run_shard(triples: dict[str, Triples], num_nodes: int, num_relations: int, split: str, shard: int, num_shards: int, seed: int = 0,
               num_candidates: int = DEFAULT_NUM_CANDIDATES, limit: int | None = None, grid: tuple = GRID,
               overlap_budget: float = 3e7, support_budget: float = 3e7, query_batch: int = 500,
-              ranked_from: dict[str, Triples] | None = None) -> dict:
+              ranked_from: dict[str, Triples] | None = None, filter_reversed: bool = False) -> dict:
     """Rank the shard's queries at every threshold, and count what the literal rule hands the shard's nodes.
 
     ``seed``, ``num_candidates`` and ``limit`` mean what they mean to
@@ -249,6 +249,8 @@ def run_shard(triples: dict[str, Triples], num_nodes: int, num_relations: int, s
     edges are ranked and whose training edges supply the candidates, when
     that is not the graph the look-alikes are read from: what
     ``cleangat.evaluate --candidates-exclude-nodes`` does for a model.
+    ``filter_reversed`` also removes a candidate whose edge the other way
+    round is a training edge, as ``cleangat.evaluate --filter-reversed`` does.
     """
     grid = np.asarray(grid, dtype=np.float64)
     bins = len(grid)
@@ -258,7 +260,8 @@ def run_shard(triples: dict[str, Triples], num_nodes: int, num_relations: int, s
     entries = a.shape[1]
     degree = np.diff(a.indptr)
     column_degree = np.diff(a_t.indptr)
-    known = KnownTriples.from_triples(list(triples.values()), num_nodes, num_relations)
+    true_edges = list(triples.values()) + ([Triples(train.dst, train.rel, train.src)] if filter_reversed else [])
+    known = KnownTriples.from_triples(true_edges, num_nodes, num_relations)
     ranked_from = triples if ranked_from is None else ranked_from
     pools = RelationPools.from_train(ranked_from["train"], num_relations)
     rng = np.random.default_rng(seed)
@@ -446,6 +449,7 @@ def main(argv: list[str] | None = None) -> None:
         sub.add_argument("--candidates-exclude-nodes", type=Path, default=None,
                          help="a .npy of node indices to leave out of the ranked edges and the candidates only, as cleangat.evaluate does")
     commands.choices["run"].add_argument("--shard", type=int, required=True)
+    commands.choices["run"].add_argument("--filter-reversed", action="store_true", help="also remove candidates whose edge the other way round is a training edge")
     commands.choices["merge"].add_argument("--output", type=Path, required=True, help="per-edge ranks (.npz)")
     commands.choices["merge"].add_argument("--summary", type=Path, required=True, help="the sweep (.json)")
     commands.choices["merge"].add_argument("--exclude-relations", nargs="*", default=[], help="relation names the 'without' averages leave out")
@@ -461,7 +465,7 @@ def main(argv: list[str] | None = None) -> None:
         if not 0 <= args.shard < args.num_shards:
             raise ValueError(f"--shard must be in 0..{args.num_shards - 1}")
         result = run_shard(triples, num_nodes, num_relations, args.split, args.shard, args.num_shards, args.seed, args.num_candidates, args.limit,
-                           ranked_from=ranked_from)
+                           ranked_from=ranked_from, filter_reversed=args.filter_reversed)
         args.shards_dir.mkdir(parents=True, exist_ok=True)
         np.savez(args.shards_dir / f"shard_{args.shard:04d}_of_{args.num_shards:04d}.npz", **result)
         print(f"shard {args.shard}: {len(result['edge']):,} queries", flush=True)
