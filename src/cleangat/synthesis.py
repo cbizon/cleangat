@@ -9,6 +9,7 @@ that were reported on different pages onto shared axes. The files, all under
   - ``other_models/lookup_valid.json``            the similarity lookup on the models' validation sample
   - ``other_graphs/<graph>/lookalikes.json``      the look-alike analysis of each graph
   - ``other_graphs/models/<graph>.json``          the lookup, the GAT, DistMult and RotatE on each graph's same sampled edges
+  - ``other_graphs/corrected/<graph>.json``       each graph's MRRs without the true edges that keeping an undirected edge once leaves among the wrong answers
   - ``no_twins_thinnings.json``                   the GAT retrained with look-alikes thinned out
   - ``lipids.json``                               how many look-alikes each family of ROBOKOP nodes has
 """
@@ -20,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
-BLUE, ORANGE, GREEN, PURPLE, GREY = "#257de0", "#f47230", "#00b894", "#7b4fd6", "#8a8a8a"
+BLUE, ORANGE, GREEN, PURPLE, PINK, GREY = "#257de0", "#f47230", "#00b894", "#7b4fd6", "#c2185b", "#8a8a8a"
 
 # name, colour, line style: message-passing models in blue, free vectors in orange, everything else grey or green
 MODELS = {
@@ -38,6 +39,7 @@ GRAPHS = {  # file, row in the scores, name, colour
     "robokop_random": ("robokop", "gat_residual_random", "ROBOKOP, no text", PURPLE),
     "hetionet": ("hetionet", "gat_residual", "Hetionet", GREEN),
     "ogbl_biokg": ("ogbl_biokg", "gat_residual", "ogbl-biokg", ORANGE),
+    "primekg": ("primekg", "gat_residual", "PrimeKG", PINK),
     "fb15k237": ("fb15k237", "gat_residual", "FB15k-237", GREY),
 }
 
@@ -56,10 +58,17 @@ def _title(ax, text: str) -> None:
     ax.set_title(text, fontsize=10.5, color=INK, loc="left")
 
 
-def _save(fig, out: Path) -> None:
+def _save(fig, out: Path, legend_from=None) -> None:
+    """Write the figure. ``legend_from`` is an axis whose legend goes in one row above all the panels, clear of the lines."""
     import matplotlib.pyplot as plt
 
-    fig.tight_layout()
+    if legend_from is None:
+        fig.tight_layout()
+    else:
+        handles, labels = legend_from.get_legend_handles_labels()
+        top = 1 - 0.35 / fig.get_figheight()
+        fig.tight_layout(rect=(0, 0, 1, top))
+        fig.legend(handles, labels, frameon=False, fontsize=10, loc="lower center", bbox_to_anchor=(0.5, top), ncol=len(handles))
     fig.savefig(out, dpi=150, facecolor="white")
     plt.close(fig)
 
@@ -196,7 +205,7 @@ def figure_graphs(graphs: dict[str, dict], out: Path) -> None:
     right.set_ylabel("GAT MRR, validation edges", fontsize=9, color=MUTED)
     right.set_xticks(np.arange(0, 1.01, 0.1))
     right.legend(frameon=False, fontsize=9, loc="upper left")
-    _title(right, "The curve rises in every graph")
+    _title(right, "The curve rises in every graph, though not always to the end")
     _style(right)
     _save(fig, out)
 
@@ -207,38 +216,39 @@ METHODS = {  # key in a graph's scores, name, colour, line style
     "gat_residual": ("GAT, residual + LayerNorm", BLUE, "-"),
     "similarity": ("Similarity lookup (no model)", INK, "-"),
 }
-GRAPH_NAMES = {"robokop": "ROBOKOP", "hetionet": "Hetionet", "ogbl_biokg": "ogbl-biokg", "fb15k237": "FB15k-237"}
+GRAPH_NAMES = {"robokop": "ROBOKOP", "hetionet": "Hetionet", "ogbl_biokg": "ogbl-biokg", "primekg": "PrimeKG", "fb15k237": "FB15k-237"}
+PANEL_WIDTH = 3.1  # inches per graph in the figures with one panel per graph
 
 
-def figure_graph_models(by_graph: dict[str, dict], out: Path) -> None:
-    """Per graph: the lookup and three models, on every validation edge."""
+def figure_graph_models(corrected: dict[str, dict], out: Path) -> None:
+    """Per graph: the lookup and three models on every validation edge, as first ranked and with the undirected relations corrected."""
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(10, 4.2))
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.4), sharey=True, sharex=True)
     names = list(GRAPH_NAMES)
-    for y, graph in enumerate(reversed(names)):
-        scores = by_graph[graph]["scores"]
-        values = [scores[key]["mrr"] for key in METHODS]
-        ax.plot([min(values), max(values)], [y, y], color=GRID, linewidth=3, zorder=1)
-        for key, (name, colour, dash) in METHODS.items():
-            hollow = dash == ":"
-            ax.scatter([scores[key]["mrr"]], [y], s=110, zorder=3, linewidth=2, edgecolor=colour if hollow else "white",
-                       facecolor="white" if hollow else colour, marker="s" if key == "similarity" else "o", label=name if y == 0 else None)
-    ax.set_yticks(range(len(names)), [GRAPH_NAMES[g] for g in reversed(names)], fontsize=10, color=INK)
-    ax.set_ylim(-0.6, len(names) - 0.4)
-    ax.set_xlim(0, 0.72)
-    ax.set_xlabel("MRR, validation edges", fontsize=9, color=MUTED)
-    ax.legend(frameon=False, fontsize=9, loc="lower center", bbox_to_anchor=(0.5, 1.08), ncol=4, columnspacing=1.2, handletextpad=0.3)
-    _title(ax, "DistMult beats the similarity lookup on every graph; the GAT does only on FB15k-237")
-    _style(ax, "x")
-    _save(fig, out)
+    for ax, value, title in ((axes[0], "mrr", "As first ranked"), (axes[1], "mrr_corrected", "Corrected: true edges stored the other way are not wrong answers")):
+        for y, graph in enumerate(reversed(names)):
+            scores = corrected[graph]["scores"]
+            values = [scores[key][value] for key in METHODS]
+            ax.plot([min(values), max(values)], [y, y], color=GRID, linewidth=3, zorder=1)
+            for key, (name, colour, dash) in METHODS.items():
+                hollow = dash == ":"
+                ax.scatter([scores[key][value]], [y], s=110, zorder=3, linewidth=2, edgecolor=colour if hollow else "white",
+                           facecolor="none" if hollow else colour, marker="s" if key == "similarity" else "o", label=name if y == 0 else None)
+        ax.set_yticks(range(len(names)), [GRAPH_NAMES[g] for g in reversed(names)], fontsize=10, color=INK)
+        ax.set_ylim(-0.6, len(names) - 0.4)
+        ax.set_xlim(0, 0.72)
+        ax.set_xlabel("MRR, validation edges", fontsize=9, color=MUTED)
+        _title(ax, title)
+        _style(ax, "x")
+    _save(fig, out, legend_from=axes[0])
 
 
 def figure_graph_lookup(by_graph: dict[str, dict], out: Path, min_edges: int = 50) -> None:
     """One panel per graph: the lookup and three models against best stand-in overlap. Thin bins are left off."""
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, len(GRAPH_NAMES), figsize=(3.7 * len(GRAPH_NAMES), 4.1), sharey=True)
+    fig, axes = plt.subplots(1, len(GRAPH_NAMES), figsize=(PANEL_WIDTH * len(GRAPH_NAMES), 4.4), sharey=True)
     for ax, (graph, title) in zip(axes, GRAPH_NAMES.items()):
         scores = by_graph[graph]["scores"]
         for key, (name, colour, dash) in METHODS.items():
@@ -250,26 +260,25 @@ def figure_graph_lookup(by_graph: dict[str, dict], out: Path, min_edges: int = 5
         _title(ax, title)
         _style(ax)
     axes[0].set_ylabel("MRR, validation edges", fontsize=9, color=MUTED)
-    axes[0].legend(frameon=False, fontsize=8.5, loc="upper left")
-    _save(fig, out)
+    _save(fig, out, legend_from=axes[0])
 
 
 def figure_overlap_distribution(by_graph: dict[str, dict], out: Path) -> None:
     """One panel per graph: the share of sampled validation edges in each tenth of best stand-in overlap. Twins (0.5 and up) are darker."""
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, len(GRAPH_NAMES), figsize=(3.7 * len(GRAPH_NAMES), 3.9), sharey=True)
+    fig, axes = plt.subplots(1, len(GRAPH_NAMES), figsize=(PANEL_WIDTH * len(GRAPH_NAMES), 3.9), sharey=True)
     for ax, (graph, title) in zip(axes, GRAPH_NAMES.items()):
         held_out = by_graph[graph]["held_out"]
         bins = held_out["by_overlap"]
         shares = np.array([b["edges"] for b in bins]) / held_out["sampled"]
         ax.bar(midpoints(bins), shares, width=0.086, color=[BLUE if b["low"] >= 0.5 - 1e-9 else "#a9c8f0" for b in bins])
-        ax.axvline(held_out["median_overlap"], color=INK, linewidth=1.2, linestyle="--")
+        ax.plot([held_out["median_overlap"]] * 2, [0, 0.4], color=INK, linewidth=1.2, linestyle="--")
         ax.annotate(f"median {held_out['median_overlap']:.2f}\ntwin {held_out['with_twin']:.0%}\nno stand-in {held_out['with_no_stand_in']:.1%}",
                     (0.97, 0.96), xycoords="axes fraction", fontsize=8.5, color=INK, ha="right", va="top")
         ax.set_xticks(np.arange(0, 1.01, 0.2))
         ax.set_xlim(0, 1)
-        ax.set_ylim(0, 0.44)  # room for the note above the tallest bar
+        ax.set_ylim(0, 0.5)  # room for the note above the tallest bar
         ax.set_xlabel("Best stand-in overlap", fontsize=9, color=MUTED)
         _title(ax, title)
         _style(ax)
@@ -295,7 +304,7 @@ def figure_degree_overlap(by_graph: dict[str, dict], out: Path, min_edges: int =
     """One panel per graph: best stand-in overlap against degree, as the median and the middle half of the edges in each degree bin."""
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, len(GRAPH_NAMES), figsize=(3.7 * len(GRAPH_NAMES), 3.9), sharey=True)
+    fig, axes = plt.subplots(1, len(GRAPH_NAMES), figsize=(PANEL_WIDTH * len(GRAPH_NAMES), 3.9), sharey=True)
     for ax, (graph, title) in zip(axes, GRAPH_NAMES.items()):
         held_out = by_graph[graph]["held_out"]
         rows, x = _degree_bins(held_out["by_degree"]["lower"], min_edges)
@@ -308,15 +317,14 @@ def figure_degree_overlap(by_graph: dict[str, dict], out: Path, min_edges: int =
         _title(ax, title)
         _style(ax)
     axes[0].set_ylabel("Best stand-in overlap", fontsize=9, color=MUTED)
-    axes[0].legend(frameon=False, fontsize=8.5, loc="upper left")
-    _save(fig, out)
+    _save(fig, out, legend_from=axes[0])
 
 
 def figure_graph_degree(by_graph: dict[str, dict], out: Path, min_edges: int = 50) -> None:
     """MRR against degree, one column per graph: every edge (top), then only edges with no twin (bottom), where overlap is low throughout."""
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(2, len(GRAPH_NAMES), figsize=(3.7 * len(GRAPH_NAMES), 7.4), sharey=True, sharex=True)
+    fig, axes = plt.subplots(2, len(GRAPH_NAMES), figsize=(PANEL_WIDTH * len(GRAPH_NAMES), 7.4), sharey=True, sharex=True)
     for column, (graph, title) in enumerate(GRAPH_NAMES.items()):
         scores = by_graph[graph]["scores"]
         for ax, value, count in ((axes[0, column], "mrr", lambda r: r["edges"]), (axes[1, column], "mrr_without_twin", lambda r: r["edges"] - r["edges_with_twin"])):
@@ -330,8 +338,7 @@ def figure_graph_degree(by_graph: dict[str, dict], out: Path, min_edges: int = 5
         axes[0, column].set_xlim(0.9, 12000)
     axes[0, 0].set_ylabel("MRR, every sampled validation edge", fontsize=9, color=MUTED)
     axes[1, 0].set_ylabel("MRR, edges with no twin", fontsize=9, color=MUTED)
-    axes[0, 0].legend(frameon=False, fontsize=8.5, loc="upper right")
-    _save(fig, out)
+    _save(fig, out, legend_from=axes[0, 0])
 
 
 def figure_redundancy(graphs: dict[str, dict], lipids: dict, out: Path) -> None:
@@ -340,7 +347,7 @@ def figure_redundancy(graphs: dict[str, dict], lipids: dict, out: Path) -> None:
 
     fig, (left, right) = plt.subplots(1, 2, figsize=(12.5, 4.6))
     shades = ["#eeeeee", "#c9dcf5", "#8fb8ee", "#4d8fe3", "#124a9c"]
-    files = [("fb15k237", "FB15k-237"), ("hetionet", "Hetionet"), ("ogbl_biokg", "ogbl-biokg"), ("robokop", "ROBOKOP")]
+    files = [("fb15k237", "FB15k-237"), ("hetionet", "Hetionet"), ("primekg", "PrimeKG"), ("ogbl_biokg", "ogbl-biokg"), ("robokop", "ROBOKOP")]
     for y, (file, name) in enumerate(files):
         start = 0.0
         for band, shade in zip(graphs[file]["node_structure"]["twin_counts"]["bands"], shades):
@@ -353,7 +360,7 @@ def figure_redundancy(graphs: dict[str, dict], lipids: dict, out: Path) -> None:
     left.set_xlim(0, 1)
     left.set_xlabel("Share of the graph's nodes", fontsize=9, color=MUTED)
     left.legend(frameon=False, fontsize=8, loc="lower center", bbox_to_anchor=(0.5, 1.08), ncol=5, handlelength=1, columnspacing=1)
-    _title(left, "Only ROBOKOP has a large mass of nodes with a thousand look-alikes")
+    _title(left, "ROBOKOP has by far the most nodes with a thousand look-alikes")
     _style(left, "x")
 
     families = sorted(((row["family"], row["median_twins"]) for row in lipids["redundancy"] if row["family"] != "Everything else"), key=lambda f: f[1])
@@ -411,7 +418,7 @@ def main(argv: list[str] | None = None) -> None:
     figure_relations(models, args.figures_dir / "learned-relations.png")
     figure_graphs(graphs, args.figures_dir / "learned-graphs.png")
     by_graph = {graph: read("other_graphs", "models", f"{graph}.json") for graph in GRAPH_NAMES}
-    figure_graph_models(by_graph, args.figures_dir / "learned-graph-models.png")
+    figure_graph_models({graph: read("other_graphs", "corrected", f"{graph}.json") for graph in GRAPH_NAMES}, args.figures_dir / "learned-graph-models.png")
     figure_graph_lookup(by_graph, args.figures_dir / "learned-graph-lookup.png")
     figure_overlap_distribution(by_graph, args.figures_dir / "learned-overlap-distribution.png")
     figure_degree_overlap(by_graph, args.figures_dir / "learned-degree-overlap.png")

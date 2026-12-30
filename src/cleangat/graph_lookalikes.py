@@ -239,12 +239,35 @@ def scores(ranks: dict, valid: Triples, chosen: np.ndarray, uniform: np.ndarray,
     }
 
 
+def overlap_ignoring_direction(train: Triples, sampled: Triples, num_nodes: int, num_relations: int, relations: np.ndarray) -> np.ndarray:
+    """Best stand-in overlap of each sampled edge when edges of ``relations`` have no direction.
+
+    A graph whose undirected edges had to be pointed some way (PrimeKG's
+    between two nodes of one type, Hetionet's gene - interacts - gene) can make
+    two nodes with the same neighbour look different, because one is the
+    subject of its edge and the other the object. Here such an edge puts the
+    neighbour in both nodes' neighbourhoods in the same way, and counts for a
+    stand-in whichever way it points.
+    """
+    undirected = np.isin(train.rel, relations)
+    # Listing an undirected edge both ways and keeping only what its subject sees leaves one entry per neighbour.
+    src, rel, dst = (np.concatenate([a, b[undirected]]) for a, b in ((train.src, train.dst), (train.rel, train.rel), (train.dst, train.src)))
+    both_ways = Triples(src, rel, dst)
+    matrix, codes = neighbourhood_matrix(both_ways, num_nodes, num_relations)
+    direction, relation = codes // num_nodes % 2, codes // num_nodes // 2
+    matrix = matrix[:, np.flatnonzero((direction == 0) | ~np.isin(relation, relations))].tocsr()
+    matrix.sort_indices()
+    return edge_twins(matrix, KnownTriples.from_triples([both_ways], num_nodes, num_relations), sampled)["best"]
+
+
 def compute(inputs_dir: Path, ranks: dict[str, Path], seed: int = 0, sample: int = 30_000, per_relation: int = 300, with_nodes: bool = True,
-            similarity: dict[str, Path] | None = None, exclude_nodes: Path | None = None) -> dict:
+            similarity: dict[str, Path] | None = None, exclude_nodes: Path | None = None, undirected: list[str] | None = None) -> dict:
     """Everything for one graph. ``ranks`` are GAT rank files by name; ``similarity`` are similarity-baseline rank files by name.
 
     ``exclude_nodes`` is a file of nodes to leave out of the graph first, with
     every edge that touches one, as ``cleangat.train --exclude-nodes`` does.
+    ``undirected`` names relations whose direction means nothing; the share of
+    edges with a twin is then also given with their direction ignored.
     """
     triples = load_triples(inputs_dir)
     nodes = load_node_table(inputs_dir)
@@ -289,6 +312,16 @@ def compute(inputs_dir: Path, ranks: dict[str, Path], seed: int = 0, sample: int
             "correlation_overlap_with_degree": {end: rank_correlation(degrees[end][uniform].astype(float), overlap[uniform]) for end in DEGREE_ENDS},
         },
     }
+    if undirected:
+        unknown = sorted(set(undirected) - set(relation_names))
+        if unknown:
+            raise ValueError(f"Not relations of this graph: {unknown}")
+        ids = np.array([relation_names.index(name) for name in undirected])
+        ignoring = overlap_ignoring_direction(train, valid.take(chosen[uniform]), n, num_relations, ids)
+        out["held_out"]["ignoring_direction"] = {
+            "relations": undirected, "share_of_train": float(np.isin(train.rel, ids).mean()),
+            "with_twin": float((ignoring >= TWIN_OVERLAP).mean()), "with_no_stand_in": float((ignoring == 0).mean()), "median_overlap": float(np.median(ignoring)),
+        }
     loaded = {name: load_ranks(path) for name, path in ranks.items()} | {name: similarity_ranks(path) for name, path in (similarity or {}).items()}
     out["scores"] = {name: scores(saved, valid, chosen, uniform, overlap, relations, n, num_relations, degrees) for name, saved in loaded.items()}
     if with_nodes:
@@ -308,6 +341,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out of the graph, with their edges")
     parser.add_argument("--skip-nodes", action="store_true", help="leave out the node-level structure, which compares every node with every other")
+    parser.add_argument("--undirected", nargs="*", default=[], metavar="RELATION",
+                        help="relations whose direction means nothing: also report how many held-out edges have a twin when it is ignored")
     args = parser.parse_args(argv)
     named = {"ranks": {}, "similarity": {}}
     for kind in named:
@@ -317,7 +352,7 @@ def main(argv: list[str] | None = None) -> None:
                 raise ValueError(f"--{kind} takes NAME=PATH, got {item!r}")
             named[kind][name] = Path(path)
     result = compute(args.inputs_dir, named["ranks"], args.seed, args.sample, args.per_relation, with_nodes=not args.skip_nodes, similarity=named["similarity"],
-                     exclude_nodes=args.exclude_nodes)
+                     exclude_nodes=args.exclude_nodes, undirected=args.undirected)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result) + "\n")
     print(json.dumps({k: v for k, v in result.items() if k in ("nodes", "relations", "edges", "held_out")}, indent=1), flush=True)

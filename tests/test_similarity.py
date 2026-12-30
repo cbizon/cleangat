@@ -444,3 +444,16 @@ def test_cli_leaves_nodes_out_of_the_graph_or_of_the_ranking(inputs_dir, tmp_pat
     alone = merge([run_shard(thinned, num_nodes, num_relations, "valid", 0, 1, num_candidates=CANDIDATES)], len(thinned["valid"]))
     assert np.array_equal(saved["--exclude-nodes"]["rank"], alone["rank"])
     assert saved["--candidates-exclude-nodes"]["true_support"].sum() > saved["--exclude-nodes"]["true_support"].sum()
+
+
+def test_filter_reversed_drops_the_candidates_the_evaluation_drops(inputs_dir):
+    triples, num_nodes, num_relations = load_edges(inputs_dir)
+    train = triples["train"]
+    usual = _run(triples, num_nodes, num_relations)
+    dropped = _run(triples, num_nodes, num_relations, filter_reversed=True)
+    pools = RelationPools.from_train(train, num_relations)
+    known = KnownTriples.from_triples([*triples.values(), Triples(train.dst, train.rel, train.src)], num_nodes, num_relations)
+    metrics = evaluate.ranking_metrics(lambda src, rel, dst: torch.zeros(len(src)), triples["valid"], pools, known, np.random.default_rng(0), num_candidates=CANDIDATES)
+    assert np.array_equal(metrics.rivals, dropped["rivals"])
+    assert (dropped["rivals"] <= usual["rivals"]).all() and dropped["rivals"].sum() < usual["rivals"].sum()
+    assert (dropped["rank"] <= usual["rank"][:, :, :, :]).all(), "removing rivals cannot make a rank worse"
