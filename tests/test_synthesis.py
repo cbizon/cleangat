@@ -54,7 +54,7 @@ def test_every_figure_is_written_from_the_command_line(tmp_path):
                                                     "held_out": {"sampled": 5000, "with_twin": 0.5, "with_no_stand_in": 0.01, "median_overlap": 0.45, "by_degree": spread,
                                                                  "correlation_overlap_with_degree": {"lower": -0.2},
                                                                  "by_overlap": [{k: b[k] for k in ("low", "high", "edges")} for b in score["by_overlap"]]}} for graph in synthesis.GRAPH_NAMES}
-    files["other_graphs/primekg/reversed_primekg.json"] = {"scores": {key: score for key in synthesis.METHODS}}
+    files |= {f"other_graphs/corrected/{graph}.json": {"scores": {key: {"mrr": 0.4, "mrr_corrected": 0.45} for key in synthesis.METHODS}} for graph in synthesis.GRAPH_NAMES}
     for name, content in files.items():
         (data / name).parent.mkdir(parents=True, exist_ok=True)
         (data / name).write_text(json.dumps(content))

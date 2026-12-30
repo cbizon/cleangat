@@ -24,9 +24,13 @@ files the separate analyses wrote.*
   ROBOKOP, 7% in FB15k-237. ROBOKOP is extreme in another way: it has the
   largest families of near-copies.
 - **Good models do much more than the simple lookup, on every graph; our GAT
-  clearly does so only on FB15k-237.** DistMult beats the lookup by 0.14 to
-  0.46. It still follows the same curve, so it looks like better use of likeness, not something
-  different in kind.
+  clearly does so only on FB15k-237.** DistMult is the best model on every
+  graph and beats the lookup by 0.17 to 0.46, once PrimeKG is ranked fairly.
+  As first ranked it was level with RotatE there, because undirected edges
+  stored one way were counted as wrong answers. That correction changes the
+  order of the models on no other graph. DistMult still follows the same
+  curve, so it looks like better use of likeness, not something different in
+  kind.
 - **Taking the look-alikes away does not make the models better at the
   rest.** On ROBOKOP edges without one, every model scores between 0.10 and 0.33,
   and one of the largest relations, `regulates`, is at chance for all of
@@ -530,15 +534,30 @@ people, beside ROBOKOP.
   count its look-alikes.
 - The same sampled edges were also binned by the degree of their nodes, to
   see whether degree explains what overlap appears to.
-- PrimeKG and Hetionet were ranked a second time with one change. When A and
-  B are linked and the edge is stored as A to B, A can still be drawn as a
-  wrong answer for B. The second ranking removes such candidates.
+- Every graph was then ranked a second time with one correction. When an
+  undirected edge between A and B is stored only as A to B, A can still be
+  drawn as a wrong answer for B. The corrected ranking removes such
+  candidates. It does so only in undirected relations, since where a relation
+  has a direction the reversed edge is not known to be true. Which relations
+  count as undirected:
+  - ROBOKOP: the 18 predicates Biolink marks as symmetric.
+  - Hetionet: the four edge types with no direction between nodes of one kind.
+  - PrimeKG: the ten relations between nodes of one type.
+  - ogbl-biokg and FB15k-237: the 46 and 27 relations that list at least half
+    of their edges both ways.
 
 ![The lookup and three models on five graphs](figures/learned-graph-models.png)
 
-MRR over every validation edge. PrimeKG is shown twice: ranked as every other
-graph was, and with true edges stored the other way removed from the wrong
-answers.
+MRR over every validation edge. Left: as first ranked, which is what every
+other figure in this section uses. Right: corrected.
+
+| Graph | Edges in undirected relations | Queries that lose a wrong answer | Lookup, first ranked | corrected | GAT, first ranked | corrected | RotatE, first ranked | corrected | DistMult, first ranked | corrected |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ROBOKOP | 25% | 8.3% | 0.374 | 0.375 | 0.386 | 0.387 | 0.455 | 0.456 | 0.543 | 0.546 |
+| Hetionet | 10% | 5.5% | 0.282 | 0.283 | 0.200 | 0.201 | 0.383 | 0.384 | 0.583 | 0.588 |
+| ogbl-biokg | 76% | 0% | 0.200 | 0.200 | 0.243 | 0.243 | 0.354 | 0.354 | 0.658 | 0.658 |
+| PrimeKG | 44% | 34.7% | 0.425 | 0.428 | 0.356 | 0.360 | 0.569 | 0.602 | 0.565 | 0.675 |
+| FB15k-237 | 14% | 1.4% | 0.263 | 0.265 | 0.388 | 0.389 | 0.466 | 0.468 | 0.594 | 0.599 |
 
 ![The lookup and three models against best stand-in overlap, one panel per graph](figures/learned-graph-lookup.png)
 
@@ -562,10 +581,13 @@ edges are left off.
 - **DistMult and RotatE are level on PrimeKG only because of how its edges
   are stored** (0.565 and 0.569). DistMult gives "A r B" and "B r A" the same
   score, so it ranks a true neighbour stored the other way high and is marked
-  wrong. With those candidates removed it scores 0.675 and RotatE 0.602. The
-  GAT and the lookup hardly change (0.360 and 0.428). On Hetionet the same
-  change moves nothing by more than 0.01, and on ROBOKOP it moved DistMult
-  from 0.543 to 0.546.
+  wrong. Corrected, it leads by 0.675 to 0.602. Nearly all of the change is in
+  `drug_drug`, where 71 wrong answers a query are removed and DistMult goes
+  from 0.33 to 0.65.
+- **Elsewhere the correction moves nothing by more than 0.006**, and it
+  changes the order of the four predictors on no other graph. ogbl-biokg does
+  not move at all: it has the most undirected edges, but lists every one both
+  ways, so the reversed edge was already known to be true.
 - **On PrimeKG the GAT was at its best after one epoch**, and at 0.29 by its
   seventh. The fall is all in `drug_drug`, a third of the edges. A second
   seed did the same. We have not looked into why. The lookup is ahead at

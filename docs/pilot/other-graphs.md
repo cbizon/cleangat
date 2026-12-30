@@ -78,7 +78,7 @@ One row per graph. Every MRR is this project's residual + LayerNorm GAT on the g
 - Its edges have no direction, and each is listed both ways. The two rows were folded into one edge, which gives 4,050,064. That is 185 fewer than half the rows, because a drug and a protein linked in two ways (target and enzyme, say) are listed once for each under one relation.
 - An edge between two types always points the same way. One between two nodes of one type points from the lower node number to the higher, which means nothing. Those are 44% of training edges. Hetionet lists its undirected edges once too, but they are 10% of its edges; ogbl-biokg lists all of its edges within a type both ways.
 - **This hardly affects which edges have a look-alike**: 78% as pointed, 80% with the direction of those relations ignored.
-- **It also leaves true neighbours among the wrong answers.** When A and B are linked and stored as A to B, A can still be drawn as a wrong answer for B. Ranking again without such candidates moves the GAT from 0.356 to 0.360 and the similarity baseline from 0.425 to 0.428. It matters more to models that are not on this page: see section 6 of [what we learned](../what-we-learned.md).
+- **It also leaves true neighbours among the wrong answers.** When A and B are linked and stored as A to B, A can still be drawn as a wrong answer for B. Ranking again without such candidates moves the GAT from 0.356 to 0.360 and the similarity baseline from 0.425 to 0.428. It matters more to DistMult: see the end of section 4.
 - **The GAT was at its best after its first epoch** (0.358 on the 20,000 edges checked after each epoch) and stood at 0.278 after 11. The fall is in `drug_drug`, from 0.40 to 0.11. A second seed did the same (0.356 after one epoch, 0.293 after four). We have not looked into why.
 
 ## 3. Look-alike structure
@@ -162,6 +162,42 @@ The GAT against the similarity baseline, which ranks a candidate by the summed s
 | ogbl-biokg | 0.243 | 0.208 | 0.200 | 0.248 (sum squared, overlap at least 0.2) | 0.74 |
 | PrimeKG | 0.356 | not run | 0.425 | 0.478 (sum squared, overlap at least 0.4) | 0.54 |
 | FB15k-237 | 0.388 | 0.276 | 0.263 | 0.271 (sum squared, overlap at least 0.1) | 0.54 |
+
+**A correction for undirected edges.** An undirected edge between A and B that is stored only as A to B leaves A among the wrong answers for B, although the two are linked in training. Every predictor was ranked again without such candidates (`--filter-reversed`), and the change applied to undirected relations only (`cleangat.undirected`): where a relation has a direction, the reversed edge is not known to be true. DistMult and RotatE, which are described in [what we learned](../what-we-learned.md), are included because the correction matters most to DistMult.
+
+| Graph | Edges in undirected relations | Validation queries that lose a wrong answer | MRR, Similarity baseline, first ranked | corrected | MRR, GAT, residual + LayerNorm, first ranked | corrected | MRR, RotatE, first ranked | corrected | MRR, DistMult, first ranked | corrected |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ROBOKOP | 25% | 8.3% | 0.374 | 0.375 | 0.386 | 0.387 | 0.455 | 0.456 | 0.543 | 0.546 |
+| Hetionet | 10% | 5.5% | 0.282 | 0.283 | 0.200 | 0.201 | 0.383 | 0.384 | 0.583 | 0.588 |
+| ogbl-biokg | 76% | 0.0% | 0.200 | 0.200 | 0.243 | 0.243 | 0.354 | 0.354 | 0.658 | 0.658 |
+| PrimeKG | 44% | 34.7% | 0.425 | 0.428 | 0.356 | 0.360 | 0.569 | 0.602 | 0.565 | 0.675 |
+| FB15k-237 | 14% | 1.4% | 0.263 | 0.265 | 0.388 | 0.389 | 0.466 | 0.468 | 0.594 | 0.599 |
+
+The relations the filter acts on, up to five per graph, by how many wrong answers it removes. Those marked as directed were left as first ranked.
+
+| Graph | Relation | Undirected | Validation edges | Wrong answers removed per query | DistMult MRR, first ranked | DistMult MRR, filtered |
+|---|---|---|---|---|---|---|
+| ROBOKOP | directly_physically_interacts_with | yes | 33,864 | 4.7 | 0.154 | 0.171 |
+| ROBOKOP | regulates | no | 13,831 | 10.5 | 0.057 | 0.058 |
+| ROBOKOP | genetically_interacts_with | yes | 7,310 | 18.4 | 0.111 | 0.142 |
+| ROBOKOP | correlated_with | yes | 3,363 | 4.7 | 0.092 | 0.108 |
+| ROBOKOP | affects:phosphorylation:increased | no | 446 | 4.0 | 0.058 | 0.060 |
+| Hetionet | Gr>G (Gene > regulates > Gene) | no | 13,221 | 10.8 | 0.137 | 0.162 |
+| Hetionet | GiG (Gene - interacts - Gene) | yes | 7,216 | 18.2 | 0.121 | 0.181 |
+| Hetionet | GcG (Gene - covaries - Gene) | yes | 3,091 | 5.4 | 0.065 | 0.099 |
+| Hetionet | CrC (Compound - resembles - Compound) | yes | 340 | 5.2 | 0.336 | 0.524 |
+| Hetionet | DrD (Disease - resembles - Disease) | yes | 26 | 25.9 | 0.217 | 0.388 |
+| ogbl-biokg | none | | | | | |
+| PrimeKG | drug_drug | yes | 67,114 | 71.2 | 0.333 | 0.653 |
+| PrimeKG | protein_protein | yes | 15,918 | 3.3 | 0.146 | 0.189 |
+| PrimeKG | disease_disease | yes | 1,650 | 0.9 | 0.242 | 0.265 |
+| PrimeKG | exposure_exposure | yes | 126 | 9.8 | 0.264 | 0.468 |
+| PrimeKG | anatomy_anatomy | yes | 687 | 0.5 | 0.321 | 0.360 |
+| FB15k-237 | /music/performance_role/track_performances./music/track_contribution/r | yes | 39 | 94.4 | 0.450 | 0.823 |
+| FB15k-237 | /influence/influence_node/influenced_by | no | 178 | 10.1 | 0.154 | 0.251 |
+| FB15k-237 | /music/performance_role/regular_performances./music/group_membership/r | yes | 16 | 67.4 | 0.269 | 0.413 |
+| FB15k-237 | /government/legislative_session/members./government/government_positio | yes | 11 | 63.2 | 0.910 | 1.000 |
+| FB15k-237 | /military/military_combatant/military_conflicts./military/military_com | yes | 15 | 44.4 | 0.468 | 0.820 |
 
 ## 5. FB15k-237 against published numbers
 

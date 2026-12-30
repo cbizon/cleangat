@@ -62,6 +62,8 @@ def load(results_dir: Path) -> dict[str, dict]:
                 entry[name] = json.loads((directory / f"{name}.json").read_text())
         for path in sorted(directory.glob("metrics_*.jsonl")):
             entry["logs"][path.stem.removeprefix("metrics_")] = [json.loads(line) for line in path.read_text().splitlines()]
+        if (results_dir / "corrected" / f"{graph}.json").exists():
+            entry["corrected"] = json.loads((results_dir / "corrected" / f"{graph}.json").read_text())
         if (directory / "every_entity.json").exists():
             entry["every_entity"] = json.loads((directory / "every_entity.json").read_text())["scores"]
         for path in sorted(directory.glob("full_ranking_test_*.json")):
@@ -286,6 +288,34 @@ def model_table(data: dict[str, dict], rows: list[dict]) -> list[str]:
     return lines
 
 
+def corrected_section(data: dict[str, dict]) -> list[str]:
+    """Every predictor's MRR as first ranked and corrected for undirected edges stored one way, and the relations that moves."""
+    shown = {graph: entry["corrected"] for graph, entry in data.items() if "corrected" in entry}
+    if not shown:
+        return []
+    titles = {"similarity": "Similarity baseline", "gat_residual": "GAT, residual + LayerNorm", "rotate": "RotatE", "distmult": "DistMult"}
+    lines = [
+        "**A correction for undirected edges.** An undirected edge between A and B that is stored only as A to B leaves A among the wrong answers for B, although the two are linked in training. "
+        "Every predictor was ranked again without such candidates (`--filter-reversed`), and the change applied to undirected relations only (`cleangat.undirected`): "
+        "where a relation has a direction, the reversed edge is not known to be true. DistMult and RotatE, which are described in [what we learned](../what-we-learned.md), are included because the correction matters most to DistMult.",
+        "",
+        "| Graph | Edges in undirected relations | Validation queries that lose a wrong answer | " + " | ".join(f"MRR, {title}, first ranked | corrected" for title in titles.values()) + " |",
+        "|---|---|---|" + "---|" * (2 * len(titles)),
+    ]
+    for graph, result in shown.items():
+        scores = result["scores"]
+        lines.append(f"| {GRAPHS[graph]} | {result['undirected_share_of_edges']:.0%} | {scores['distmult']['queries_affected']:.1%} | "
+                     + " | ".join(f"{scores[m]['mrr']:.3f} | {scores[m]['mrr_corrected']:.3f}" for m in titles) + " |")
+    lines += ["", "The relations the filter acts on, up to five per graph, by how many wrong answers it removes. Those marked as directed were left as first ranked.", "",
+              "| Graph | Relation | Undirected | Validation edges | Wrong answers removed per query | DistMult MRR, first ranked | DistMult MRR, filtered |", "|---|---|---|---|---|---|---|"]
+    for graph, result in shown.items():
+        relations = result["scores"]["distmult"]["relations"]
+        lines += [f"| {GRAPHS[graph]} | {r['name'][:70]} | {'yes' if r['undirected'] else 'no'} | {r['edges']:,} | {r['removed_per_query']:.1f} | {r['mrr']:.3f} | {r['mrr_filtered']:.3f} |" for r in relations[:5]]
+        if not relations:
+            lines.append(f"| {GRAPHS[graph]} | none | | | | | |")
+    return [*lines, ""]
+
+
 def training_table(data: dict[str, dict]) -> list[str]:
     lines = ["| Graph | Model | Epochs run | Batches per epoch | Best epoch | Validation MRR at the best epoch | At the last epoch | Seconds per epoch |", "|---|---|---|---|---|---|---|---|"]
     for graph, entry in data.items():
@@ -377,8 +407,7 @@ def primekg_handling(data: dict[str, dict]) -> list[str]:
         f"Those are {ignoring['share_of_train']:.0%} of training edges. Hetionet lists its undirected edges once too, but they are 10% of its edges; ogbl-biokg lists all of its edges within a type both ways.",
         f"- **This hardly affects which edges have a look-alike**: {look['held_out']['with_twin']:.0%} as pointed, {ignoring['with_twin']:.0%} with the direction of those relations ignored.",
         "- **It also leaves true neighbours among the wrong answers.** When A and B are linked and stored as A to B, A can still be drawn as a wrong answer for B. "
-        f"Ranking again without such candidates moves the GAT from {pair('gat_residual')} and the similarity baseline from {pair('similarity')}. It matters more to models that are not on this page: see section 6 of "
-        "[what we learned](../what-we-learned.md).",
+        f"Ranking again without such candidates moves the GAT from {pair('gat_residual')} and the similarity baseline from {pair('similarity')}. It matters more to DistMult: see the end of section 4.",
         f"- **The GAT was at its best after its first epoch** ({top['valid']['mrr']:.3f} on the 20,000 edges checked after each epoch) and stood at {last['valid']['mrr']:.3f} after {last['epoch']}. The fall is in `drug_drug`, "
         f"from {top['valid']['per_relation_mrr'][drug]:.2f} to {last['valid']['per_relation_mrr'][drug]:.2f}. A second seed did the same (0.356 after one epoch, 0.293 after four). We have not looked into why.",
     ]
@@ -537,6 +566,7 @@ def page(data: dict[str, dict]) -> str:
         "",
         *model_table(data, rows),
         "",
+        *corrected_section(data),
     ]
     if "fb15k237" in data and data["fb15k237"]["full_ranking"]:
         lines += [

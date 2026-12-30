@@ -9,7 +9,7 @@ that were reported on different pages onto shared axes. The files, all under
   - ``other_models/lookup_valid.json``            the similarity lookup on the models' validation sample
   - ``other_graphs/<graph>/lookalikes.json``      the look-alike analysis of each graph
   - ``other_graphs/models/<graph>.json``          the lookup, the GAT, DistMult and RotatE on each graph's same sampled edges
-  - ``other_graphs/primekg/reversed_primekg.json``  the same for PrimeKG, ranked without the candidates that keeping an undirected edge once leaves in
+  - ``other_graphs/corrected/<graph>.json``       each graph's MRRs without the true edges that keeping an undirected edge once leaves among the wrong answers
   - ``no_twins_thinnings.json``                   the GAT retrained with look-alikes thinned out
   - ``lipids.json``                               how many look-alikes each family of ROBOKOP nodes has
 """
@@ -220,32 +220,28 @@ GRAPH_NAMES = {"robokop": "ROBOKOP", "hetionet": "Hetionet", "ogbl_biokg": "ogbl
 PANEL_WIDTH = 3.1  # inches per graph in the figures with one panel per graph
 
 
-def figure_graph_models(by_graph: dict[str, dict], primekg_reversed: dict, out: Path) -> None:
-    """Per graph: the lookup and three models, on every validation edge; PrimeKG also without the candidates its folded edges leave in."""
+def figure_graph_models(corrected: dict[str, dict], out: Path) -> None:
+    """Per graph: the lookup and three models on every validation edge, as first ranked and with the undirected relations corrected."""
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(10, 4.8))
-    rows = []
-    for graph, title in GRAPH_NAMES.items():
-        rows.append((title, by_graph[graph]["scores"]))
-        if graph == "primekg":
-            rows.append(("PrimeKG, true edges stored\nthe other way removed", primekg_reversed["scores"]))
-    rows.reverse()
-    for y, (_, scores) in enumerate(rows):
-        values = [scores[key]["mrr"] for key in METHODS]
-        ax.plot([min(values), max(values)], [y, y], color=GRID, linewidth=3, zorder=1)
-        for key, (name, colour, dash) in METHODS.items():
-            hollow = dash == ":"
-            ax.scatter([scores[key]["mrr"]], [y], s=110, zorder=3, linewidth=2, edgecolor=colour if hollow else "white",
-                       facecolor="white" if hollow else colour, marker="s" if key == "similarity" else "o", label=name if y == 0 else None)
-    ax.set_yticks(range(len(rows)), [title for title, _ in rows], fontsize=10, color=INK)
-    ax.set_ylim(-0.6, len(rows) - 0.4)
-    ax.set_xlim(0, 0.72)
-    ax.set_xlabel("MRR, validation edges", fontsize=9, color=MUTED)
-    ax.legend(frameon=False, fontsize=9, loc="lower center", bbox_to_anchor=(0.5, 1.08), ncol=4, columnspacing=1.2, handletextpad=0.3)
-    _title(ax, "DistMult beats the similarity lookup on every graph; the GAT clearly does only on FB15k-237")
-    _style(ax, "x")
-    _save(fig, out)
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.4), sharey=True, sharex=True)
+    names = list(GRAPH_NAMES)
+    for ax, value, title in ((axes[0], "mrr", "As first ranked"), (axes[1], "mrr_corrected", "Corrected: true edges stored the other way are not wrong answers")):
+        for y, graph in enumerate(reversed(names)):
+            scores = corrected[graph]["scores"]
+            values = [scores[key][value] for key in METHODS]
+            ax.plot([min(values), max(values)], [y, y], color=GRID, linewidth=3, zorder=1)
+            for key, (name, colour, dash) in METHODS.items():
+                hollow = dash == ":"
+                ax.scatter([scores[key][value]], [y], s=110, zorder=3, linewidth=2, edgecolor=colour if hollow else "white",
+                           facecolor="none" if hollow else colour, marker="s" if key == "similarity" else "o", label=name if y == 0 else None)
+        ax.set_yticks(range(len(names)), [GRAPH_NAMES[g] for g in reversed(names)], fontsize=10, color=INK)
+        ax.set_ylim(-0.6, len(names) - 0.4)
+        ax.set_xlim(0, 0.72)
+        ax.set_xlabel("MRR, validation edges", fontsize=9, color=MUTED)
+        _title(ax, title)
+        _style(ax, "x")
+    _save(fig, out, legend_from=axes[0])
 
 
 def figure_graph_lookup(by_graph: dict[str, dict], out: Path, min_edges: int = 50) -> None:
@@ -422,7 +418,7 @@ def main(argv: list[str] | None = None) -> None:
     figure_relations(models, args.figures_dir / "learned-relations.png")
     figure_graphs(graphs, args.figures_dir / "learned-graphs.png")
     by_graph = {graph: read("other_graphs", "models", f"{graph}.json") for graph in GRAPH_NAMES}
-    figure_graph_models(by_graph, read("other_graphs", "primekg", "reversed_primekg.json"), args.figures_dir / "learned-graph-models.png")
+    figure_graph_models({graph: read("other_graphs", "corrected", f"{graph}.json") for graph in GRAPH_NAMES}, args.figures_dir / "learned-graph-models.png")
     figure_graph_lookup(by_graph, args.figures_dir / "learned-graph-lookup.png")
     figure_overlap_distribution(by_graph, args.figures_dir / "learned-overlap-distribution.png")
     figure_degree_overlap(by_graph, args.figures_dir / "learned-degree-overlap.png")

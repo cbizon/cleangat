@@ -979,7 +979,8 @@ free-vector model behaves the same.
 DistMult beats the GAT and the similarity lookup on all five graphs, and
 RotatE on all but PrimeKG, where the two are level (0.565 and 0.569). That tie
 comes from storing PrimeKG's undirected edges one way: with true edges stored
-the other way removed from the wrong answers it is 0.675 against 0.602
+the other way removed from the wrong answers it is 0.675 against 0.602. The
+same correction moves no score on the other four graphs by more than 0.006
 ([what we learned](what-we-learned.md), section 6).
 What our DistMult is: one free vector of 256 numbers per node and per
 relation, scored by `sum of e_s * w_r * e_o`, trained with the GAT's loss and

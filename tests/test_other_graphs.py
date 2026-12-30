@@ -133,3 +133,15 @@ def test_primekg_findings_come_from_its_results(results_dir):
     assert "**PrimeKG is mostly two relations.**" in text and "at least half of the held-out edges have a look-alike" in text
     assert "8,100,498 rows" in text and "44% of training edges" in text and "81% with the direction" in text and "from 0.41 to 0.13" in text
     assert "not finished: it could not be downloaded yet" in text, "OptimusKG is still reported as missing"
+
+
+def test_corrected_section_shows_both_rankings_and_the_relations_moved(results_dir):
+    assert other_graphs.corrected_section(load(results_dir)) == []
+    moved = [{"name": "drug_drug", "undirected": True, "edges": 1200, "removed_per_query": 7.25, "mrr": 0.3, "mrr_filtered": 0.6}]
+    (results_dir / "corrected").mkdir()
+    for graph, relations in (("robokop", []), ("fb15k237", moved)):
+        scores = {m: {"mrr": 0.5, "mrr_corrected": 0.625, "queries_affected": 0.125, "relations": relations} for m in ("similarity", "gat_residual", "rotate", "distmult")}
+        (results_dir / "corrected" / f"{graph}.json").write_text(json.dumps({"undirected_share_of_edges": 0.4, "scores": scores}))
+    text = page(load(results_dir))
+    assert "| FB15k-237 | 40% | 12.5% | 0.500 | 0.625 |" in text
+    assert "| FB15k-237 | drug_drug | yes | 1,200 | 7.2 | 0.300 | 0.600 |" in text and "| ROBOKOP | none |" in text
