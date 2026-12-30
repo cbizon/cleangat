@@ -934,27 +934,34 @@ every validation edge:
 |---|---|
 | Free vector + text per node, small start, product score, no layers | 0.562 |
 | DistMult (free vector, small start, product score) | 0.543 |
+| GAT over free vectors + text, small start, product score | 0.531 |
 | Free vector + text, large start, product score, no layers | 0.511 |
 | Free vectors, small start, MLP scorer | 0.506 |
 | Free vectors, large start, MLP scorer | 0.484 |
-| GAT over free vectors + text, small start, product score (epoch 8 of 20) | 0.493 |
 | GAT over free vectors + text, large start, MLP scorer | 0.464 |
+| GAT over text, product score | 0.390 |
 | GAT over text, MLP scorer | 0.386 |
-| GAT over text, product score (epoch 6; 9 of 20 run) | 0.390 |
 | DistMult from a large start | 0.382 |
 
 "Small start" is PyTorch Geometric's draw for DistMult's vectors, about 400
-times smaller than PyTorch's default for an embedding table ("large").
+times smaller than PyTorch's default for an embedding table ("large"). Runs
+with no layers had 50 epochs and the GATs 20; each is at its best epoch.
 
-- **A free vector that reaches the score directly is the main thing.** The
+- **A free vector per node is the main thing.** Started small and scored by
+  the product, it takes the GAT from 0.386 to 0.531 with its layers in place.
+  The plain
   GAT does not fit its training edges: ranked like held-out edges they score
   0.40, against 0.78 for DistMult. Models order the same way on training
   edges as on held-out ones.
 - **The small start and the product score work only together.** From a large
   start DistMult drops to 0.382 and the MLP scorer is the better one.
-- **Message passing over free vectors costs 0.06 to 0.09 on FB15k-237 and
-  Hetionet.** On ROBOKOP the run that tests it started ahead of the no-layer
-  model and was 0.014 behind it at epoch 8 of 20; it had not finished.
+- **Message passing over free vectors does not help on any of the three
+  graphs tested.** It costs 0.06 to 0.09 on FB15k-237 and Hetionet. On
+  ROBOKOP it is 0.531 against 0.562 without layers, but the no-layer model
+  had 50 epochs and the layered one 20; at epoch 20 the no-layer model was at
+  0.545 on the validation sample against the layered one's best of 0.530, so
+  about half the gap is training length and the rest is close to seed noise.
+  Layers do help on the 2% of edges with no stand-in (0.60 against 0.49).
 - **Not the reason:** symmetry or our ranking (removing the candidates a
   symmetric score must get wrong moves DistMult by 0.003), training budget
   (it passes the GAT's best in its third epoch), size (32 numbers per node
@@ -963,8 +970,7 @@ times smaller than PyTorch's default for an embedding table ("large").
 - **The best model here keeps the text.** A free vector added to the node's
   text, with no layers, scores 0.562 on validation and test, and 0.49 on
   edges with no stand-in, where DistMult scores 0.16 and the GAT 0.65.
-- Limits: one seed; two ROBOKOP GAT runs were unfinished and are reported
-  at the epoch they had reached.
+- Limits: one seed per run; two GAT seeds differ by about 0.01.
 
 Detail: [pilot/distmult.md](pilot/distmult.md).
 

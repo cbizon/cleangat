@@ -13,23 +13,23 @@ DistMult beats everything else we trained, on all four graphs. In order of how
 much each thing was measured to matter on ROBOKOP (validation MRR, the GAT is
 0.386 and DistMult 0.543):
 
-1. **Each node has its own free vector, and nothing sits between that vector
-   and the score.** Every model built that way scores 0.48 to 0.56 (one
-   exception, next item), and every model whose node vector is computed from
-   inputs scores 0.33 to 0.39. The free-vector models fit their training
-   edges and the GAT does not: ranked like held-out edges, training edges
-   score 0.78 for DistMult and 0.40 for the GAT. Models order the same way on
-   training edges as on held-out ones.
+1. **Each node has its own free vector.** Without one, no model scores above
+   0.39. With one, all but two score 0.46 to 0.56. The two are DistMult from
+   a large start (0.382, next item) and the GAT over large-start free vectors
+   with no text (0.361). The free-vector models fit their training edges and
+   the GAT does not: ranked like held-out edges, training edges score 0.78
+   for DistMult and 0.40 for the GAT.
 2. **The vectors start very small and are scored by a product.** These two
    work only together. DistMult started from large vectors falls from 0.543
    to 0.382. With a small start, the product score beats the MLP scorer by
    0.04 (0.543 against 0.506); with a large start it loses to it by 0.10.
-3. **Message passing over the free vectors costs on FB15k-237 and Hetionet.
-   On ROBOKOP it is not settled.** On FB15k-237 the same model with zero, one
-   and three GAT layers scores 0.591, 0.507 and 0.533. On ROBOKOP the model
-   with layers needs 32 hours and had run 8 of 20 epochs. It started ahead of
-   the model without, fell behind at epoch 5, and was 0.014 behind at epoch 8
-   (section 5).
+3. **Message passing over the free vectors does not help on any of the three
+   graphs tested, and the cost on ROBOKOP is small.** FB15k-237: 0.591 with
+   no GAT layers, 0.507 with one, 0.533 with three. ROBOKOP: 0.562 with none
+   after 50 epochs, 0.531 with three after 20. At epoch 20 the model with no
+   layers was at 0.545 on the validation sample, against a best of 0.530 for
+   the model with layers, so about half of the 0.03 gap is the longer
+   training (section 5).
 4. **Size helps but is not the reason.** DistMult keeps improving up to 512
    numbers per node (0.585), yet with 32 numbers per node it already
    matches the GAT's 256 (0.407 against 0.386).
@@ -46,12 +46,9 @@ Things that were measured and are **not** the reason:
   GAT's own vectors to find look-alikes scores 0.416, above the GAT itself.
 
 On the guess that not doing message passing is a big part of it: it is the
-smaller part. What matters most is that the node's vector is free and that it
-is started and scored the way DistMult does. A GAT given free vectors as
-input improves (0.386 to 0.464), and stays short of the
-same kind of free vectors with no GAT on top (0.484). Whether layers on top
-of a well-started, product-scored free vector help or hurt on ROBOKOP is the
-one comparison this page could not finish.
+smaller part. Giving the GAT a free vector per node, started small and scored
+by the product, takes it from 0.386 to 0.531 with its layers still in place.
+Taking the layers away as well gives 0.562.
 
 The best model in this page is not DistMult. It is a free vector per node
 added to a projection of the node's text and categories, started small,
@@ -166,14 +163,15 @@ All runs are on Hatteras CPUs. `hatteras/distmult.sh` lists them.
   only the named things differ: free vectors with a small or a large start;
   zero, one or three GAT layers over them; the MLP scorer or DistMult's
   product. Zero layers with the product is DistMult itself. The three-layer
-  cells with a small start were repeated on Hetionet, 30 epochs, of which 22
-  (product) and 15 (MLP) had run.
+  cells with a small start were repeated on Hetionet, 30 epochs.
 - **Three ROBOKOP models from the same trainer**, each a free vector added to
   a linear projection of the node's text and categories, scored by the
   product: with no layers and a small start, with no layers and a large
   start (50 epochs each), and with the GAT's three layers and a small start
-  (8 of 20 epochs run). And the GAT over text alone with the product in place
-  of its MLP (9 of 20 epochs run, best epoch 6).
+  (20 epochs, best 19). And the GAT over text alone with the product in place
+  of its MLP (20 epochs, best 6). **The no-layer runs had 50 epochs and the
+  layered runs 20**, because a layered epoch takes 96 minutes on 48 cores
+  and a no-layer one 3 minutes on 32.
 - **DistMult at 16, 32, 64, 128 and 512** numbers per node on ROBOKOP and
   FB15k-237.
 - **Measurements on the trained models** (`cleangat.distmult_probe`):
@@ -192,14 +190,18 @@ stand-in overlap is below 0.5.
 
 Validation MRR on ROBOKOP. Filled dots: every validation edge. Hollow dots:
 sampled edges with no twin. Orange: a free vector per node and no message
-passing. Blue: message passing. Grey: neither. Black: no model. A bracket
-gives the epoch a run is reported at when it had not finished.
+passing. Blue: message passing. Grey: neither. Black: no model. Every run
+is at its best epoch by validation: of 50 for the orange rows, of 20 for the
+blue and grey ones.
 
 **What came out.**
 
-- **The split is by whether the node has a free vector that reaches the
-  score directly.** All the orange rows but one are above every blue row.
-- **The exception is DistMult with a large start: 0.382**, level with the GAT. The
+- **Free vectors with no layers fill the top, with one GAT among them.** The
+  GAT over small-start free vectors and text, scored by the product, reaches
+  0.531: above free vectors under the MLP, below DistMult. The GATs without
+  free vectors are at 0.386 and 0.390.
+- **The orange row far below the others is DistMult with a large start:
+  0.382**, level with the GAT. The
   only change from the 0.543 run is how the vectors are drawn before
   training. Its training loss ends at 0.151 against 0.038, and its best
   epoch was its last, so it was still improving. Whether it would catch up
@@ -237,21 +239,23 @@ gives the epoch a run is reported at when it had not finished.
 Left: validation MRR against best stand-in overlap, 30,000 sampled edges,
 the same edges for every line. Right: the same against the number of
 training edges of the edge's less connected node, on edges with no twin only.
-Bins with fewer than 50 edges are left off. The GAT over free vectors with
-the product score is at epoch 8 of 20 and the GAT over text with the product
-score at epoch 6.
+Bins with fewer than 50 edges are left off.
 
 - **DistMult's lead over the GAT is between 0.2 and 0.8 overlap**, as the
   synthesis found. The free-vector-plus-text model lies on DistMult's curve
   there and above it below 0.2 (0.20 against 0.10 in the first tenth).
 - **Giving the GAT free vectors lifts the middle of its curve** (0.49 against
-  0.32 at 0.5 to 0.6 overlap) without reaching the models that have no
-  layers (0.69).
+  0.32 at 0.5 to 0.6 overlap), and a small start with the product lifts it
+  further (0.61). The same model with no layers is at 0.68 there.
+- **Between 0.2 and 0.8 overlap the layers cost 0.05 to 0.09; where nothing
+  can be copied they help.** On edges with no stand-in the model with layers
+  scores 0.60 and the same model without 0.49. Those are 2% of edges.
 - **By degree, on edges with no twin, the models split in two.** The ones
   that read text score 0.5 to 0.65 on nodes with under 8 edges and fall to
-  0.1 to 0.15 above 32. DistMult is flat at 0.2 to 0.3. The free-vector-
-  plus-text model with no layers follows the text models at low degree and
-  DistMult at high degree.
+  0.1 to 0.15 above 32. DistMult is flat at 0.2 to 0.3. The two models with
+  small-start free vectors and text follow the text models at low degree and
+  come near DistMult at high degree (above 32: 0.24 to 0.27 with no layers,
+  0.20 to 0.24 with layers).
 
 **The same on FB15k-237**, with the GAT's trainer for every cell:
 
@@ -274,8 +278,8 @@ edges.
 - **From a large start the scorer makes no difference** (0.483 against
   0.467 with no layers, 0.473 against 0.476 with three).
 - **The embedding trainer agrees.** Free vectors under the MLP there score
-  0.490 from a large start and 0.513 from a small one, and DistMult from a
-  large start 0.482 (these three had run 396, 507 and 563 of 600 epochs). On
+  0.493 from a large start and 0.513 from a small one, and DistMult from a
+  large start 0.482. On
   Hetionet DistMult from a large start scores 0.493 against 0.583.
 
 ## 5. Does message passing hurt once a free vector is there?
@@ -286,56 +290,58 @@ layers.
 - FB15k-237: the grid above, read left to right.
 - ROBOKOP: free vectors (small start) added to the text, scored by the
   product, with no layers and with the usual three GAT layers. Same trainer,
-  batches, learning rate and seed. The three-layer run takes 96 minutes an
-  epoch, so the two are compared epoch by epoch as far as it had got.
+  batches, learning rate and seed, but not the same length: 50 epochs with
+  no layers and 20 with three. So the two are compared both at their best
+  epochs and at equal epochs.
 
 ![Training loss and validation MRR by epoch for the ROBOKOP models](figures/distmult-training.png)
 
 Left: training loss, on a log scale. Right: MRR on 20,000 sampled validation
-edges after each epoch. The GAT runs on CPUs stop where they had got to.
+edges after each epoch. The GAT runs are 20 epochs long, the others 50.
 
 **What came out.**
 
-- **On FB15k-237 and Hetionet, layers cost the product-scored model.** The
-  table also holds ROBOKOP's first eight epochs, where the model with layers
-  starts ahead and then falls behind.
+- **Layers never beat no layers once training is under way.**
 
   | Graph | Compared at | No layers | One layer | Three layers |
   |---|---|---|---|---|
-  | FB15k-237 | each run's best epoch | 0.591 | 0.507 | 0.533 |
-  | Hetionet | epoch 22 | 0.558 | | 0.465 |
+  | FB15k-237 | best epoch (of 600; of 300 with layers) | 0.591 | 0.507 | 0.533 |
+  | Hetionet | epoch 30 | 0.567 | | 0.481 |
   | ROBOKOP (free vector + text) | epoch 1 | 0.343 | | 0.393 |
-  | ROBOKOP (free vector + text) | epoch 2 | 0.390 | | 0.412 |
-  | ROBOKOP (free vector + text) | epoch 3 | 0.419 | | 0.436 |
-  | ROBOKOP (free vector + text) | epoch 4 | 0.445 | | 0.447 |
   | ROBOKOP (free vector + text) | epoch 5 | 0.464 | | 0.463 |
-  | ROBOKOP (free vector + text) | epoch 6 | 0.476 | | 0.476 |
-  | ROBOKOP (free vector + text) | epoch 7 | 0.487 | | 0.486 |
-  | ROBOKOP (free vector + text) | epoch 8 | 0.503 | | 0.489 |
+  | ROBOKOP (free vector + text) | epoch 10 | 0.514 | | 0.500 |
+  | ROBOKOP (free vector + text) | epoch 15 | 0.531 | | 0.526 |
+  | ROBOKOP (free vector + text) | epoch 20 | 0.545 | | 0.523 |
+  | ROBOKOP (free vector + text) | best epoch (of 50; of 20 with layers) | 0.562 | | 0.531 |
 
   Validation MRR of free vectors with a small start scored by the product.
-  FB15k-237: all validation edges. Hetionet and ROBOKOP: the 20,000 edges
-  sampled after each epoch. Hetionet's no-layer column is DistMult from the
-  embedding trainer, which FB15k-237 shows to be the same model.
+  Rows at the best epoch: all validation edges. Rows at a numbered epoch: the
+  20,000 edges sampled after each epoch. Hetionet's no-layer column is
+  DistMult from the embedding trainer, which FB15k-237 shows to be the same
+  model.
 
 - **With the MLP scorer the layers change little** on FB15k-237: 0.510,
   0.504 and 0.497 from a small start.
-- **On ROBOKOP the model with layers starts ahead, is level from epoch 4 to
-  7, and is 0.014 behind at epoch 8.** Its lead was 0.050 after one epoch.
-  The model without layers reaches 0.562 at epoch 50, and an epoch of it
-  takes 3 minutes against 96. The layered run has 12 epochs left, so where
-  it ends is not known; nothing so far suggests the layers add anything
-  beyond a faster start. At epoch 8 it scores 0.493 on all validation edges
-  and 0.64 on edges with no stand-in, where the model without layers ends
-  at 0.49: the layers do carry text to where nothing can be copied.
+- **On ROBOKOP the layers cost 0.031 as run, and about 0.015 at equal
+  length.** The first is 0.562 against 0.531, each at its best epoch, on all
+  validation edges (the same on test). The second is the best of the first 20
+  epochs of each on the validation sample: 0.545 against 0.530. One seed
+  each, and two GAT seeds differ by about 0.01, so the equal-length gap is
+  not much more than noise. What can be said firmly is that the layers do not
+  help overall.
+- **The model with layers was close to flat at the end**: 0.523 to 0.530 over
+  its last six epochs. The model without gained 0.020 between epochs 20 and
+  50. Whether the layered one would also gain from 30 more was not run.
+- **What the layers do add is on edges with no stand-in**: 0.60 against 0.49.
 - **The earlier session's GATs with free vectors** (large start, MLP
   scorer), finished: 0.464 with text and 0.361 without (the same on test),
   against 0.386 for the GAT with text alone and 0.298 for the GAT with fixed
   random vectors. So a free vector adds 0.06 to 0.08 to a GAT. Both are
   below free vectors under the same scorer with no GAT (0.484).
-- **Start and scorer matter inside the GAT too.** At epoch 8, the GAT over
-  free vectors and text scores 0.489 with a small start and the product, and
-  0.426 with a large start and the MLP, whose best in 20 epochs is 0.464.
+- **Start and scorer matter inside the GAT too, given free vectors.** The
+  GAT over free vectors and text scores 0.531 with a small start and the
+  product, and 0.464 with a large start and the MLP. For the GAT over text
+  alone the scorer makes no difference: 0.390 against 0.386.
 - **Fit.** How each model ranks 100,000 sampled edges *it was trained on*,
   against the usual 999 candidates:
 
@@ -374,7 +380,7 @@ vector. Dashed: the GAT with 256 channels. Dotted: the similarity lookup.
 
 - **It grows with size and has not levelled off at 512**: ROBOKOP 0.350,
   0.407, 0.460, 0.503, 0.543, 0.585 from 16 to 512; FB15k-237 0.383, 0.441,
-  0.498, 0.547, 0.594, 0.621 (the last after 586 of 600 epochs).
+  0.498, 0.547, 0.594, 0.621.
 - **It does not need the size to beat the GAT.** At 32 numbers per node
   (10 million weights) it is ahead of the GAT on ROBOKOP, and at 16 it
   matches the GAT on FB15k-237 (0.383 against 0.388).
@@ -532,18 +538,14 @@ Only what the measurements above support. Each item says what supports it.
   here (0.562), and it keeps most of the text's advantage on edges with
   nothing to copy (0.49). It is the baseline any GNN on this task now has to
   beat, and it trains in two and a half hours on 32 CPU cores.
-- **Finish the one run that tests message passing on top of it.** The GAT
-  over those inputs (`runs/robokop/gat_vectors_xavier_text_distmult` on
-  Hatteras) started ahead of the no-layer model, was behind it by epoch 8,
-  and is still training. On FB15k-237 and Hetionet, which have no text, the
-  layers cost 0.06 to 0.09. If it ends below 0.562 on ROBOKOP, message passing is not
-  earning its place on this task as we set it up.
-- **Swapping the MLP scorer for the product in the GAT as it is: a small
-  gain at best.** On ROBOKOP it is ahead early (0.370 against 0.336 after one
-  epoch, 0.385 against 0.363 after two) and then flat: 0.382 to 0.389 over
-  epochs 3 to 9, against the MLP version's best of 0.389 in 20 epochs. On FB15k-237 it scores
-  0.413 against 0.388. On Hetionet it is worse (0.172 against 0.199). It
-  gets there faster; nothing here shows it getting further.
+- **Do not add GAT layers on top of it expecting a higher score.** They cost
+  0.03 on ROBOKOP as run (0.015 at equal length), 0.06 to 0.08 on FB15k-237
+  and 0.09 on Hetionet, and an epoch takes 32 times as long. The one place
+  they help is edges with no stand-in (0.60 against 0.49), which are 2% of
+  ROBOKOP's.
+- **Swapping the MLP scorer for the product changes nothing in a GAT without
+  free vectors.** ROBOKOP 0.390 against 0.386, FB15k-237 0.413 against
+  0.388, Hetionet 0.172 against 0.200.
 - **Start free vectors small.** It is worth 0.16 to DistMult and 0.05 to the
   free-vector-plus-text model on ROBOKOP, and 0.11 on FB15k-237. PyTorch's
   default for an embedding table is the large start.
@@ -571,7 +573,7 @@ Conjecture or not checked:
 - **Why a small start matters so much to the product score.** Not checked.
   A large start gives random scores of order 1 before training, where a small
   start gives zeros; that this is the cause is a guess.
-- **Why layers over free vectors cost on FB15k-237.** Not checked. The GAT's
+- **Why layers over free vectors cost.** Not checked. The GAT's
   training samples neighbours and hides the edges being scored, either of
   which could be it.
 - **Why the GAT does not fit its training edges.** Not isolated.
@@ -582,16 +584,8 @@ Conjecture or not checked:
 Limits:
 
 - One seed per run. Two GAT seeds differ by about 0.01.
-- **Unfinished runs.** On ROBOKOP: the GAT over text with the product
-  score and the GAT over free vectors and text with a small start and the
-  product (9 and 8 of 20 epochs) were still running when this was last
-  updated, on 29 December. Everything else has finished; the numbers quoted
-  for Hetionet's three-layer cell (epoch 22) and for four FB15k-237 runs in
-  section 4 are from before they finished, and their final scores are within
-  0.003 of those (Hetionet: 0.482 at epoch 30, against DistMult's 0.567 at
-  the same epoch). `hatteras/distmult-lookalikes.sh` followed by
-  `python -m cleangat.distmult_page figures` redraws everything from whatever
-  has finished.
+- **Unequal lengths on ROBOKOP.** No-layer runs had 50 epochs and layered
+  runs 20 (section 5 gives both comparisons).
 - Three runs were cancelled after about an epoch when the cluster filled up
   and are not reported: the large-start three-layer cells on Hetionet, and a
   ROBOKOP GAT over large-start vectors with the product score.
