@@ -17,6 +17,15 @@ Each batch:
      a signal that a pair is negative.
   4. Score with the final-layer embeddings and take binary cross-entropy.
 
+``--exclude-nodes`` names a file of node indices to leave out: no edge that
+touches one is trained on, carries a message, supplies a candidate or is
+validated. Those edges still count as true when negatives and candidates are
+filtered, since they are. ``--eval-exclude-nodes`` leaves nodes out of
+validation only: they are trained on and carry messages, but no validation
+edge touches one and none is a candidate. That is how a graph with nodes
+added to it (``cleangat.graph_surgery``) is validated on the original graph's
+edges against the original graph's candidates.
+
 Checkpoints hold model, optimizer, epoch and RNG state, so a restart resumes
 where it left off. A checkpoint whose config differs from the current one is
 an error rather than something to work around.
@@ -32,10 +41,10 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, RankingMetrics, ranking_metrics
-from cleangat.graph_data import GraphInputs, KnownTriples, MessageGraph, RelationPools, Triples, build_message_graph, load_inputs
+from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, RankingMetrics, embedding_scorer, sampled_ranking
+from cleangat.graph_data import GraphInputs, KnownTriples, MessageGraph, RelationPools, Triples, build_message_graph, load_inputs, without_nodes
 from cleangat.inference import DEFAULT_MAX_BLOCK_EDGES, full_forward
-from cleangat.model import GATLinkPredictor, ModelConfig, node_features
+from cleangat.model import ENCODERS, NODE_VECTOR_INITS, SCORERS, GATLinkPredictor, ModelConfig, node_features
 from cleangat.sampler import sample_subgraph
 
 CHECKPOINT_NAME = "checkpoint_epoch_{epoch:04d}.pt"
@@ -54,6 +63,8 @@ class TrainConfig:
     layers: int = 3
     residual: bool = True
     layernorm: bool = True
+    encoder: str = "gat"
+    num_bases: int = 8
     learning_rate: float = 1e-3
     weight_decay: float = 0.0
     checkpoint_every: int = 1
@@ -64,13 +75,22 @@ class TrainConfig:
     seed: int = 0
     device: str = "auto"
     max_batches_per_epoch: int | None = None
+    exclude_nodes: Path | None = None
+    eval_exclude_nodes: Path | None = None  # further nodes left out of the validation edges and their candidates only
+    uniform_negatives: float = 0.0
+    node_vectors: bool = False  # a learned vector per node, added to the input
+    features: bool = True  # read each node's text and categories
+    scorer: str = "mlp"  # or "distmult": DistMult's score over the encoder's vectors
+    node_vector_init: str = "normal"  # or "xavier": the much smaller start PyTorch Geometric gives DistMult's vectors
 
     def to_dict(self) -> dict:
         out = asdict(self)
         out["inputs_dir"], out["output_dir"] = str(self.inputs_dir), str(self.output_dir)
+        out["exclude_nodes"] = None if self.exclude_nodes is None else str(self.exclude_nodes)
+        out["eval_exclude_nodes"] = None if self.eval_exclude_nodes is None else str(self.eval_exclude_nodes)
         return out
 
-    def model_config(self, in_dim: int, num_relations: int) -> ModelConfig:
+    def model_config(self, in_dim: int, num_relations: int, num_nodes: int) -> ModelConfig:
         return ModelConfig(
             in_dim=in_dim,
             num_relations=num_relations,
@@ -79,6 +99,12 @@ class TrainConfig:
             layers=self.layers,
             residual=self.residual,
             layernorm=self.layernorm,
+            encoder=self.encoder,
+            num_bases=self.num_bases,
+            node_vectors=num_nodes if self.node_vectors else 0,
+            features=self.features,
+            scorer=self.scorer,
+            node_vector_init=self.node_vector_init,
         )
 
 
@@ -102,6 +128,7 @@ def sample_negatives(
     num_negatives: int,
     rng: np.random.Generator,
     max_rounds: int = DEFAULT_MAX_ROUNDS,
+    uniform_share: float = 0.0,
 ) -> tuple[Triples, np.ndarray]:
     """Corrupt each positive ``num_negatives`` times; returns the negatives and which are still true.
 
@@ -111,14 +138,22 @@ def sample_negatives(
     rare or absent there: 83% of draws for ``affects:transport:increased``
     land on a real edge. The caller drops the ones still true from the loss
     rather than training on a wrong label, and the count is reported.
+
+    ``uniform_share`` of the negatives are corrupted with a node drawn
+    uniformly from all nodes instead. That is what benchmark protocols that
+    rank against every entity assume; with the default of 0 nothing changes,
+    including the random stream.
     """
     src = np.repeat(positives.src, num_negatives)
     rel = np.repeat(positives.rel, num_negatives)
     dst = np.repeat(positives.dst, num_negatives)
     side = (rng.random(len(src)) < 0.5).astype(np.int64)  # 0 corrupts the subject, 1 the object
     todo = np.arange(len(src))
+    uniform = rng.random(len(src)) < uniform_share if uniform_share > 0 else None
     for _ in range(max_rounds):
         drawn = pools.draw(rel[todo], side[todo], rng)
+        if uniform is not None:
+            drawn = np.where(uniform[todo], rng.integers(0, known.num_nodes, size=len(todo)), drawn)
         corrupt_subject = side[todo] == 0
         src[todo] = np.where(corrupt_subject, drawn, src[todo])
         dst[todo] = np.where(corrupt_subject, dst[todo], drawn)
@@ -146,12 +181,13 @@ def encode_batch(
     exclude = np.stack([scored.src, scored.dst])
     subgraph = sample_subgraph(graph, seeds, fanouts, rng, exclude_pairs=exclude)
     nodes = torch.as_tensor(subgraph.nodes, device=device)
-    x = node_features(text, categories, index=nodes, dtype=model.input_proj.weight.dtype)
+    x = node_features(text, categories, index=nodes, dtype=model.dtype) if model.config.features else None
     h = model.encode(
         x,
         torch.as_tensor(subgraph.src, device=device),
         torch.as_tensor(subgraph.dst, device=device),
         torch.as_tensor(subgraph.edge_type, device=device),
+        node_ids=nodes,
     )
     local_src = torch.as_tensor(np.searchsorted(seeds, scored.src), device=device)
     local_dst = torch.as_tensor(np.searchsorted(seeds, scored.dst), device=device)
@@ -183,7 +219,7 @@ def train_epoch(
     total_loss, total_examples, dropped, started = 0.0, 0, 0, time.time()
     for start in batches:
         positives = train.take(order[start : start + config.batch_size])
-        negatives, unusable = sample_negatives(positives, pools, known, config.num_negatives, rng)
+        negatives, unusable = sample_negatives(positives, pools, known, config.num_negatives, rng, uniform_share=config.uniform_negatives)
         dropped += int(unusable.sum())
         scored = Triples(
             np.concatenate([positives.src, negatives.src]),
@@ -228,12 +264,11 @@ def evaluate_split(
     device: torch.device,
     limit: int | None = None,
 ) -> RankingMetrics:
-    """Full-neighborhood embeddings, then sampled filtered ranking."""
+    """Full-neighborhood embeddings, then sampled filtered ranking (``evaluate.sampled_ranking``)."""
     text, categories = tensors
     embeddings = full_forward(model, text, categories, graph, device, max_block_edges=config.max_block_edges)
-    if limit is not None and limit < len(triples):
-        triples = triples.take(rng.choice(len(triples), size=limit, replace=False))
-    return ranking_metrics(model, embeddings, triples, pools, known, rng, num_candidates=config.eval_candidates)
+    score = embedding_scorer(model, embeddings)
+    return sampled_ranking(score, triples, pools, known, rng, graph.num_relations, limit, config.eval_candidates, device)[1]
 
 
 def save_checkpoint(path: Path, model: GATLinkPredictor, optimizer: torch.optim.Optimizer, epoch: int, config: TrainConfig, rng: np.random.Generator) -> None:
@@ -257,15 +292,16 @@ def latest_checkpoint(output_dir: Path) -> Path | None:
 
 
 IGNORED_ON_RESUME = {"epochs", "checkpoint_every", "eval_every", "device", "output_dir", "max_block_edges"}
+# Options added after the first runs, with what a run from before them did.
+BEFORE_THE_OPTION = {"exclude_nodes": None, "eval_exclude_nodes": None, "encoder": "gat", "num_bases": 8}
 
 
 def check_resumable(saved: dict, current: TrainConfig) -> None:
     """Stop if the saved run differs from this one in anything that changes the model or data."""
-    differences = {
-        key: (value, saved["train_config"].get(key))
-        for key, value in current.to_dict().items()
-        if key not in IGNORED_ON_RESUME and saved["train_config"].get(key) != value
-    }
+    # A setting the saved run predates: what a run from before it did where that is recorded, else the setting's default.
+    defaults = TrainConfig(inputs_dir=Path("."), output_dir=Path(".")).to_dict()
+    then = defaults | BEFORE_THE_OPTION | saved["train_config"]
+    differences = {key: (value, then.get(key)) for key, value in current.to_dict().items() if key not in IGNORED_ON_RESUME and then.get(key) != value}
     if differences:
         raise ValueError(f"Checkpoint config does not match this run (current, saved): {differences}")
 
@@ -274,15 +310,19 @@ def train(config: TrainConfig) -> dict:
     device = pick_device(config.device)
     config.output_dir.mkdir(parents=True, exist_ok=True)
     inputs = load_inputs(config.inputs_dir)
+    known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
+    inputs = without_nodes(inputs, config.exclude_nodes)
     graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
     pools = RelationPools.from_train(inputs.triples["train"], inputs.num_relations)
-    known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
+    # What is validated: the graph trained on, less the nodes validation alone leaves out. The model still hears from them.
+    validated = without_nodes(inputs, config.eval_exclude_nodes)
+    valid_pools = pools if config.eval_exclude_nodes is None else RelationPools.from_train(validated.triples["train"], inputs.num_relations)
     text = torch.from_numpy(inputs.text).to(device)
     categories = torch.from_numpy(inputs.categories).to(device)
     tensors = (text, categories)
 
     torch.manual_seed(config.seed)
-    model = GATLinkPredictor(config.model_config(inputs.feature_dim, inputs.num_relations)).to(device)
+    model = GATLinkPredictor(config.model_config(inputs.feature_dim, inputs.num_relations, inputs.num_nodes)).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
     rng = np.random.default_rng(config.seed)
 
@@ -308,12 +348,14 @@ def train(config: TrainConfig) -> dict:
         summary = {"epoch": epoch, **train_epoch(model, optimizer, inputs, tensors, graph, pools, known, config, rng, device)}
         if config.eval_every and epoch % config.eval_every == 0:
             metrics = evaluate_split(
-                model, tensors, graph, inputs.triples["valid"], pools, known, config, rng, device, limit=config.eval_triples
+                model, tensors, graph, validated.triples["valid"], valid_pools, known, config, rng, device, limit=config.eval_triples
             )
             summary["valid"] = metrics.to_dict()
         with open(log_path, "a") as log:
             log.write(json.dumps(summary) + "\n")
-        print(json.dumps({k: v for k, v in summary.items() if k != "valid"} | {"valid_mrr": summary.get("valid", {}).get("mrr")}), flush=True)
+        valid = summary.get("valid", {})
+        shown = {"valid_mrr": valid.get("mrr"), "valid_relation_mean_mrr": valid.get("relation_mean_mrr")}
+        print(json.dumps({k: v for k, v in summary.items() if k != "valid"} | shown), flush=True)
         if config.checkpoint_every and epoch % config.checkpoint_every == 0:
             save_checkpoint(config.output_dir / CHECKPOINT_NAME.format(epoch=epoch), model, optimizer, epoch, config, rng)
     return summary
@@ -326,12 +368,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--epochs", type=int, default=defaults.epochs)
     parser.add_argument("--batch-size", type=int, default=defaults.batch_size)
     parser.add_argument("--num-negatives", type=int, default=defaults.num_negatives)
-    parser.add_argument("--fanouts", type=int, nargs="+", default=defaults.fanouts)
+    parser.add_argument("--fanouts", type=int, nargs="*", default=defaults.fanouts, help="one per layer; none with --layers=0")
     parser.add_argument("--hidden", type=int, default=defaults.hidden)
     parser.add_argument("--heads", type=int, default=defaults.heads)
     parser.add_argument("--layers", type=int, default=defaults.layers)
     parser.add_argument("--no-residual", dest="residual", action="store_false")
     parser.add_argument("--no-layernorm", dest="layernorm", action="store_false")
+    parser.add_argument("--encoder", choices=ENCODERS, default=defaults.encoder)
+    parser.add_argument("--num-bases", type=int, default=defaults.num_bases, help="shared matrices per layer of the rgcn encoder")
     parser.add_argument("--learning-rate", type=float, default=defaults.learning_rate)
     parser.add_argument("--weight-decay", type=float, default=defaults.weight_decay)
     parser.add_argument("--checkpoint-every", type=int, default=defaults.checkpoint_every)
@@ -342,6 +386,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=int, default=defaults.seed)
     parser.add_argument("--device", default=defaults.device)
     parser.add_argument("--max-batches-per-epoch", type=int, default=None)
+    parser.add_argument("--exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out of training and validation")
+    parser.add_argument("--eval-exclude-nodes", type=Path, default=None,
+                        help="a .npy of node indices to leave out of the validation edges and their candidates; they are still trained on")
+    parser.add_argument("--node-vectors", action="store_true", help="learn a vector for every node and add it to the model's input")
+    parser.add_argument("--no-features", dest="features", action="store_false", help="do not read node text or categories; needs --node-vectors")
+    parser.add_argument("--node-vector-init", choices=NODE_VECTOR_INITS, default=defaults.node_vector_init, help="how the vectors of --node-vectors start")
+    parser.add_argument("--scorer", choices=SCORERS, default=defaults.scorer, help="distmult scores the encoder's vectors with a diagonal bilinear form per relation")
+    parser.add_argument("--uniform-negatives", type=float, default=defaults.uniform_negatives,
+                        help="share of negatives corrupted with a node drawn uniformly from all nodes instead of from the relation's own")
 
 
 def main(argv: list[str] | None = None) -> None:

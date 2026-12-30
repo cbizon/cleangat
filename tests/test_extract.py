@@ -10,18 +10,6 @@ from cleangat.inference import full_forward
 from cleangat.train import TrainConfig, train
 
 
-@pytest.fixture
-def checkpoint(inputs_dir, tmp_path):
-    output = tmp_path / "run"
-    train(
-        TrainConfig(
-            inputs_dir=inputs_dir, output_dir=output, epochs=1, batch_size=64, hidden=8, heads=2, layers=3,
-            fanouts=[3, 2, 2], eval_every=0, max_block_edges=50, device="cpu",
-        )
-    )
-    return output / "checkpoint_epoch_0001.pt"
-
-
 def test_file_digest_changes_with_the_file(tmp_path):
     path = tmp_path / "f.txt"
     path.write_text("a")
@@ -183,3 +171,26 @@ def test_code_version_is_none_without_a_staged_commit():
 def test_manifest_records_the_code_commit(inputs_dir, checkpoint, tmp_path):
     manifest = extract(inputs_dir, checkpoint, tmp_path / "acts", torch.device("cpu"), top_k=2, max_block_edges=50)
     assert "code_commit" in manifest
+
+
+def test_random_init_differs_from_the_checkpoint_and_is_reproducible(inputs_dir, checkpoint, tmp_path):
+    cpu = torch.device("cpu")
+    trained = extract(inputs_dir, checkpoint, tmp_path / "trained", cpu, top_k=2, max_block_edges=50)
+    first = extract(inputs_dir, checkpoint, tmp_path / "a", cpu, top_k=2, max_block_edges=50, random_init_seed=7)
+    extract(inputs_dir, checkpoint, tmp_path / "b", cpu, top_k=2, max_block_edges=50, random_init_seed=7)
+    extract(inputs_dir, checkpoint, tmp_path / "c", cpu, top_k=2, max_block_edges=50, random_init_seed=8)
+    assert trained["weights"] == "trained" and first["weights"] == "random initialisation, seed 7"
+    assert first["epoch"] is None and first["model_config"] == trained["model_config"]
+    layer = {name: np.load(tmp_path / name / "layer_2.npy") for name in ("trained", "a", "b", "c")}
+    assert np.array_equal(layer["a"], layer["b"])
+    assert not np.allclose(layer["a"], layer["c"]) and not np.allclose(layer["a"], layer["trained"])
+
+
+def test_random_init_cli_names_its_directory_and_takes_one_checkpoint(inputs_dir, checkpoint, tmp_path, capsys):
+    out = tmp_path / "acts"
+    common = ["--inputs-dir", str(inputs_dir), "--output-dir", str(out), "--top-k", "3", "--max-block-edges", "50",
+              "--device", "cpu", "--random-init-seed", "3"]
+    main(common + ["--checkpoint", str(checkpoint)])
+    assert (out / "random_init_seed_3" / "layer_1.npy").exists()
+    with pytest.raises(SystemExit, match="one checkpoint"):
+        main(common + ["--checkpoint", str(checkpoint), str(checkpoint)])

@@ -1,0 +1,45 @@
+# Score every label of the plain run (best checkpoint, epoch 0005): held-out fit
+# against node type, and replacement of each labelled unit, and of each
+# layer's labelled units together, by its label and by node type.
+# Needs the labels staged under labels/plain/labels and, beside the inputs,
+# categories.json and edge_types.json, which rules name.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-score-ablation
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.score
+        - --inputs-dir=/workspace/data/inputs
+        - --checkpoint=/workspace/data/runs/plain/checkpoint_epoch_0005.pt
+        - --activations-dir=/workspace/data/activations/plain/checkpoint_epoch_0005
+        - --labels-dir=/workspace/data/labels/plain/labels
+        - --output=/workspace/data/labels/plain/scores.json
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '2'}
+        resources:
+          requests: {cpu: '2', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '2', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

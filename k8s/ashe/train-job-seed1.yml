@@ -1,0 +1,52 @@
+# A second training run of the residual + LayerNorm model, from seed 1.
+#
+# Everything but the seed is train-job.yml. The seed sets the initial weights
+# and the order and sampling of batches. The point is to see what two runs
+# share: if the layers span the same subspace but the channels do not match
+# one to one, the channel basis is an accident of the initialisation.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-train-seed1
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.train
+        - --inputs-dir=/workspace/data/inputs
+        - --output-dir=/workspace/data/runs/residual_layernorm_seed1
+        - --epochs=20
+        - --batch-size=4096
+        - --fanouts
+        - "15"
+        - "10"
+        - "5"
+        - --checkpoint-every=1
+        - --eval-every=1
+        - --seed=1
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '3'}
+        resources:
+          requests: {cpu: '3', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '3', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

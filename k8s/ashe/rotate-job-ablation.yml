@@ -1,0 +1,39 @@
+# Rotation test on the plain run's best checkpoint (epoch 0005). See rotate-job.yml.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-rotate-ablation
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.rotate
+        - --inputs-dir=/workspace/data/inputs
+        - --checkpoint=/workspace/data/runs/plain/checkpoint_epoch_0005.pt
+        - --output=/workspace/data/rotation/plain/checkpoint_epoch_0005.json
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '2'}
+        resources:
+          requests: {cpu: '2', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '2', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

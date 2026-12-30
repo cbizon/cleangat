@@ -222,6 +222,44 @@ run, 20 batches in, `affects:transport:increased` already showed MRR 0.78
 against about 0.03 for most relations, and it is the same relation where 83%
 of corruptions land on a real edge. That is the metric, not the model.
 
+### Replacement tests
+
+`replace-units` is how unit explanations get scored. It overwrites a unit's
+values `z` at every node, runs the rest of the network on them, and measures
+the loss on a fixed set of validation edges. A written explanation enters as
+a rule that computes one number per node; the harness only needs the numbers.
+
+```bash
+uv run replace-units \
+  --inputs-dir data/gat_inputs_mf1_subclass_reduced \
+  --checkpoint data/runs/residual_layernorm/checkpoint_epoch_0012.pt \
+  --output-dir data/replacement/residual_layernorm/checkpoint_epoch_0012 \
+  --whole-layers --weak-fractions 0.5 0.9 0.922 0.99 --units 3:173 2
+```
+
+- **Paired.** Every intervention is scored on identical positives, negatives
+  (drawn as in training), ranking candidates and tie-breaks: 20,000 loss
+  positives and 5,000 ranking triples by default. Differences between
+  interventions are not sampling noise, and each loss delta carries its
+  standard error.
+- **Read against ablation.** `recovered = (loss_mean - loss_x) / (loss_mean -
+  loss_original)`: 1 keeps everything the unit contributes, 0 is no better
+  than a constant. Where ablating a unit barely moves the loss, the ratio is
+  noise; `loss_delta_se` says when.
+- **Baselines.** `mean` (a constant) and `category` (the unit's mean for each
+  node's Biolink category set). An explanation should beat `category` when it
+  claims more than node type. Baseline values are fitted on a fixed half of
+  the nodes and applied to all.
+- **Whole layers** (`--whole-layers`) replace all 256 channels of a layer at
+  once; **weak activations** (`--weak-fractions`) flatten each channel's
+  values nearest its median to the median, keeping only the strongest
+  activations on both poles. 0.922 is the fraction Goodfire ablated.
+- A change at layer k reruns only the layers after it, from the cached clean
+  pass, so a layer-3 replacement costs one rescoring. `units.jsonl` is
+  appended per unit, and a rerun skips units already there.
+- `k8s/ashe/replace-job.yml` and `replace-job-ablation.yml` run every unit of
+  each run's best checkpoint.
+
 ## Running on ASHE
 
 Manifests are in `k8s/ashe/`, modeled on `protoroborotor`'s. See the vault

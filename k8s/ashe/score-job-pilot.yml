@@ -1,0 +1,50 @@
+# Score the pilot's labels against the residual_layernorm model. The labels are of a blind
+# store, so this reads its key: every unit is scored on held-out fit, precision,
+# the source split and the text reference, and the residual_layernorm model's real channels
+# are also replaced in the model. Null units, the other model's channels and
+# duplicates are scored but not replaced. Run once per model; the parts that
+# need no model come out the same in both.
+# Needs labels/pilot/blind, labels/pilot/labels and labels/pilot-key/key.json staged.
+# Add --thresholds once they are set from the pilot; without it no verdict is computed.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-score-pilot
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.score
+        - --inputs-dir=/workspace/data/inputs
+        - --checkpoint=/workspace/data/runs/residual_layernorm/checkpoint_epoch_0012.pt
+        - --activations-dir=/workspace/data/labels/pilot/blind
+        - --labels-dir=/workspace/data/labels/pilot/labels
+        - --key=/workspace/data/labels/pilot-key/key.json
+        - --model=residual_layernorm
+        - --output=/workspace/data/labels/pilot/scores_residual_layernorm.json
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '2'}
+        resources:
+          requests: {cpu: '2', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '2', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

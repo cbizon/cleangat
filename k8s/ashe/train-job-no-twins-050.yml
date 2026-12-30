@@ -1,0 +1,50 @@
+# As train-job-no-twins.yml, with twin families formed at 50% overlap, not 80%
+# (python -m cleangat.twins --threshold 0.5 --rows 2). That leaves out 96,694
+# nodes (31%) and 43% of training edges. 50% is where a held-out edge is
+# counted as having a twin, so this is the run the 80% one was meant to be.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-train-no-twins-050
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.train
+        - --inputs-dir=/workspace/data/inputs
+        - --output-dir=/workspace/data/runs/residual_layernorm_no_twins_050
+        - --epochs=20
+        - --batch-size=4096
+        - --fanouts
+        - "15"
+        - "10"
+        - "5"
+        - --checkpoint-every=1
+        - --eval-every=1
+        - --exclude-nodes=/workspace/data/twins/excluded_nodes_050.npy
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '3'}
+        resources:
+          requests: {cpu: '3', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '3', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

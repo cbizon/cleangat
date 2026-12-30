@@ -1,0 +1,56 @@
+# The residual + LayerNorm model trained with one node of each twin family.
+#
+# Everything but --exclude-nodes is train-job.yml. The file lists 63,308 nodes
+# (python -m cleangat.twins): every member but one of each group of nodes whose
+# training neighbourhoods overlap by 80% or more. Edges touching them are not
+# trained on, carry no messages, supply no candidates and are not validated.
+# The question is whether the relations with no twins do better once the model
+# cannot score by likeness to a near-identical node. Its own validation log is
+# on fewer edges and other candidates than train-job.yml's, so compare the two
+# with evaluate-job-twins-*.yml, not from the logs.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-train-no-twins
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.train
+        - --inputs-dir=/workspace/data/inputs
+        - --output-dir=/workspace/data/runs/residual_layernorm_no_twins
+        - --epochs=20
+        - --batch-size=4096
+        - --fanouts
+        - "15"
+        - "10"
+        - "5"
+        - --checkpoint-every=1
+        - --eval-every=1
+        - --exclude-nodes=/workspace/data/twins/excluded_nodes.npy
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '3'}
+        resources:
+          requests: {cpu: '3', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '3', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

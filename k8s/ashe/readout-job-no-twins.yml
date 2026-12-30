@@ -1,0 +1,43 @@
+# Effective directions and the ends of the largest directions for the first
+# run and the no-twins run, both read over the nodes the no-twins run kept.
+# Uses no GPU; it asks for one because the queue is a GPU queue.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleangat-readout-no-twins
+  labels:
+    kueue.x-k8s.io/queue-name: h100-userqueue
+spec:
+  suspend: true
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: pyg
+        image: nvcr.io/nvidia/pyg:24.05-py3
+        workingDir: /workspace/data
+        command:
+        - python
+        - -u
+        - -m
+        - cleangat.readout
+        - --activations
+        - /workspace/data/activations/residual_layernorm/checkpoint_epoch_0012
+        - /workspace/data/activations/residual_layernorm_no_twins/checkpoint_epoch_0012
+        - --exclude-nodes=/workspace/data/twins/excluded_nodes.npy
+        - --output=/workspace/data/twins/readout_epoch_0012.json
+        env:
+        - {name: PYTHONPATH, value: /workspace/data/cleangat/src}
+        - {name: HOME, value: /tmp}
+        - {name: OMP_NUM_THREADS, value: '2'}
+        resources:
+          requests: {cpu: '2', memory: 6Gi, ephemeral-storage: 500Mi, nvidia.com/gpu: 1}
+          limits: {cpu: '2', memory: 6Gi, ephemeral-storage: 2Gi, nvidia.com/gpu: 1}
+        volumeMounts:
+        - mountPath: /workspace/data
+          name: storage
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: cleangat-storage

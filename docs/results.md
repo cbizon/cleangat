@@ -408,6 +408,11 @@ as common a negative as it is a positive, so popularity alone cannot carry
 the score. The design note's worry about degree and popularity shortcuts is
 exactly what this is meant to keep visible.
 
+It keeps type out of the negatives for most relations but not all: 5.1% of
+negatives can still be rejected on type alone, nearly all of them in
+`subclass_of`, `has_part` and `related_to`, whose roles span many types
+(measured in §8).
+
 A corruption that lands on a real edge is redrawn, up to 16 times. Some
 relations are nearly complete between the nodes they connect — 83% of draws
 for `affects:transport:increased` hit a true edge — so about **1.7% of
@@ -534,7 +539,8 @@ Reading it:
   relations are dense enough that the field is largely cleared.
 - The strongest **honest** results are structural: `related_to` 0.808 against
   891 rivals, `subclass_of` 0.639 against 992. The model learned ontology
-  shape.
+  shape. Part of that is node type, measured below: against candidates of a
+  compatible type, `subclass_of` is 0.513.
 - Against a nearly full field, it is **at or near chance on the predicates
   anyone would want to predict**. `regulates` 0.020 from 271k training edges.
   `has_adverse_event` 0.077. `treats` 0.061. Directional regulation, up or
@@ -552,6 +558,75 @@ the labelling finds exactly that, the behaviour agrees.
 It also narrows what step 3 of the design can ask. An attribution graph for a
 `treats` prediction would be tracing a prediction the model cannot make. The
 TracIn comparison should target relations where it demonstrably works.
+
+### How much of this is node type
+
+Negatives and ranking candidates are drawn from the nodes seen in a
+relation's role (§5.2), which is meant to keep them the right type. For a
+relation whose roles span many types, that is not enough: corrupting one end
+of a `subclass_of` edge can pair a disease with a chemical. Two checks
+measure how often that happens and what it is worth.
+
+**Negatives that type alone rejects.** One epoch of negatives was drawn with
+the training sampler (26.2M kept). A negative is *type-impossible* if its
+(subject category set, relation, object category set) never occurs among
+training positives, using the 33 category sets. The last column is the loss
+of the best predictor that sees only those three things; knowing nothing
+scores 0.50.
+
+| relation | train edges | type-impossible negatives | best type-only loss |
+|---|---|---|---|
+| subclass_of | 261,281 | 67.9% | 0.276 |
+| has_part | 154,862 | 22.7% | 0.407 |
+| related_to | 520,832 | 17.5% | 0.437 |
+| regulates:activity_or_abundance:up/downregulated | ~125,000 each | 3.7% | 0.489 |
+| located_in | 217,663 | 1.4% | 0.493 |
+| every other relation over 100,000 edges | | under 1% | 0.49–0.51 |
+
+Over all relations, 5.1% of negatives are type-impossible, and three
+relations hold 92% of them. The best type-only predictor scores 0.483 against
+0.504 for the base rate and a training loss of 0.22, so type accounts for
+about 7% of what the model learns to do with the loss. For `treats`,
+`regulates`, `has_phenotype`, `catalyzes` and the interaction relations the
+share is zero: there the sampler does what §5.2 says.
+
+**Ranking against candidates of a compatible type.** 3,000 test triples per
+relation were re-ranked three ways from one stream of draws: the standard 999
+candidates; the first 999 whose type combination occurs in training; and the
+first 999 with the true node's own category set. Known true triples are
+filtered from all three.
+
+| relation | run | standard | type-compatible | same category set |
+|---|---|---|---|---|
+| subclass_of | residual + LayerNorm | 0.641 | 0.513 | 0.492 |
+| subclass_of | plain | 0.544 | 0.429 | 0.409 |
+| has_part | residual + LayerNorm | 0.468 | 0.432 | 0.412 |
+| has_part | plain | 0.328 | 0.293 | 0.284 |
+| related_to | residual + LayerNorm | 0.815 | 0.793 | 0.782 |
+| related_to | plain | 0.768 | 0.746 | 0.739 |
+
+Reading it:
+
+- The standard column agrees with the full-test figures above, so the
+  re-ranking matches the evaluation.
+- Type-compatible fields keep 877–977 rivals, so the drop is not a thinner
+  field. Same-category-set fields keep 772–899, because more candidates of
+  the true node's type are themselves true edges; read that column as a rough
+  lower bound.
+- `subclass_of` loses a fifth of its MRR and stays far above chance. The
+  model's ontology knowledge is mostly not type matching.
+- `regulates`, `actively_involved_in` and `has_participant`, run as controls,
+  do not move under the type-compatible filter.
+- The two runs lose about the same amount. In ranking, the plain model does
+  not lean on type harder than the residual one, which bears on how its
+  type-pure units are read (§9).
+
+This is not a reason to retrain. If the sampler changes for another reason,
+drawing the corrupted endpoint within the true node's category set for these
+three relations would remove the type-easy negatives.
+
+Both checks were one-off scripts run against the local inputs and the two
+best checkpoints; they are not yet part of the package.
 
 ---
 

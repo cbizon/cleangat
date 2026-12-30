@@ -6,7 +6,7 @@ import torch
 
 from cleangat import train as train_module
 from cleangat.graph_data import KnownTriples, RelationPools, Triples, build_message_graph, load_inputs, pair_keys
-from cleangat.model import GATLinkPredictor
+from cleangat.model import GATLinkPredictor, ModelConfig
 from cleangat.train import (
     TrainConfig,
     check_resumable,
@@ -81,7 +81,7 @@ def test_encode_batch_hides_every_scored_pair(inputs_dir, monkeypatch):
     """Positives and negatives alike lose their edges, so neither presence nor absence leaks the label."""
     inputs = load_inputs(inputs_dir)
     graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
-    model = GATLinkPredictor(_config(inputs_dir, inputs_dir).model_config(inputs.feature_dim, inputs.num_relations))
+    model = GATLinkPredictor(_config(inputs_dir, inputs_dir).model_config(inputs.feature_dim, inputs.num_relations, inputs.num_nodes))
     scored = inputs.triples["train"].take(np.arange(16))
 
     captured = {}
@@ -106,7 +106,7 @@ def test_encode_batch_returns_rows_for_each_scored_triple(inputs_dir):
     inputs = load_inputs(inputs_dir)
     graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
     config = _config(inputs_dir, inputs_dir)
-    model = GATLinkPredictor(config.model_config(inputs.feature_dim, inputs.num_relations))
+    model = GATLinkPredictor(config.model_config(inputs.feature_dim, inputs.num_relations, inputs.num_nodes))
     scored = inputs.triples["train"].take(np.arange(12))
     h_src, h_dst, rel = encode_batch(
         model, torch.from_numpy(inputs.text), torch.from_numpy(inputs.categories), graph, scored,
@@ -210,7 +210,7 @@ def test_negatives_that_are_really_edges_never_reach_the_loss(inputs_dir, tmp_pa
     monkeypatch.setattr(
         train_module,
         "sample_negatives",
-        lambda positives, pools, known, num_negatives, rng: (
+        lambda positives, pools, known, num_negatives, rng, **_: (
             Triples(
                 np.repeat(positives.src, num_negatives),
                 np.repeat(positives.rel, num_negatives),
@@ -229,3 +229,273 @@ def test_peak_gpu_memory_is_reported_only_on_cuda(inputs_dir, tmp_path):
     train(_config(inputs_dir, tmp_path / "run", batch_size=16, max_batches_per_epoch=1))
     row = json.loads((tmp_path / "run" / "metrics.jsonl").read_text().splitlines()[0])
     assert ("peak_gpu_gb" in row) == (pick_device("auto").type == "cuda")
+
+
+def test_validation_logs_a_relation_average_over_supported_relations(inputs_dir, tmp_path, monkeypatch):
+    """Too few validation triples here for any relation to count, and the log says so instead of averaging noise."""
+    train(_config(inputs_dir, tmp_path / "run", epochs=1, eval_every=1))
+    valid = json.loads((tmp_path / "run" / "metrics.jsonl").read_text().splitlines()[0])["valid"]
+    assert valid["relation_mean_mrr"] is None and valid["relations_averaged"] == 0
+    assert sum(valid["per_relation_triples"].values()) == valid["num_triples"]
+
+    monkeypatch.setattr("cleangat.evaluate.MIN_RELATION_TRIPLES", 1)
+    monkeypatch.setattr("cleangat.evaluate.supported_relations", lambda counts, limit: np.flatnonzero(counts > 0))
+    train(_config(inputs_dir, tmp_path / "other", epochs=1, eval_every=1))
+    valid = json.loads((tmp_path / "other" / "metrics.jsonl").read_text().splitlines()[0])["valid"]
+    assert valid["relations_averaged"] > 0 and 0 < valid["relation_mean_mrr"] <= 1
+
+
+def test_excluded_nodes_are_never_trained_on_messaged_or_validated(inputs_dir, tmp_path, monkeypatch):
+    excluded = np.arange(0, 20)
+    np.save(tmp_path / "excluded.npy", excluded)
+    seen = []
+    real = train_module.encode_batch
+
+    def spy(model, text, categories, graph, scored, fanouts, rng, device):
+        seen.append((graph, scored))
+        return real(model, text, categories, graph, scored, fanouts, rng, device)
+
+    monkeypatch.setattr(train_module, "encode_batch", spy)
+    config = _config(inputs_dir, tmp_path / "run", epochs=1, eval_every=1, exclude_nodes=tmp_path / "excluded.npy")
+    train(config)
+    for graph, scored in seen:
+        positives = len(scored) // (1 + config.num_negatives)
+        assert not np.isin(scored.src[:positives], excluded).any() and not np.isin(scored.dst[:positives], excluded).any()
+        assert not np.isin(graph.src, excluded).any()
+        assert (np.diff(graph.indptr)[excluded] == 0).all()
+        # negatives are drawn from the remaining training edges, so they avoid the excluded nodes too
+        assert not np.isin(scored.src, excluded).any() and not np.isin(scored.dst, excluded).any()
+    inputs = load_inputs(inputs_dir)
+    valid = inputs.triples["valid"]
+    untouched = int((~(np.isin(valid.src, excluded) | np.isin(valid.dst, excluded))).sum())
+    row = json.loads((tmp_path / "run" / "metrics.jsonl").read_text().splitlines()[0])
+    assert row["valid"]["num_triples"] == min(untouched, config.eval_triples)
+    assert json.loads((tmp_path / "run" / "config.json").read_text())["exclude_nodes"] == str(tmp_path / "excluded.npy")
+
+
+def test_a_run_without_exclusions_records_none_and_resumes_old_checkpoints(inputs_dir, tmp_path):
+    config = _config(inputs_dir, tmp_path / "run", epochs=1)
+    train(config)
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    assert saved["train_config"]["exclude_nodes"] is None
+    del saved["train_config"]["exclude_nodes"]  # a checkpoint written before the option existed
+    train_module.check_resumable(saved, config)
+
+
+def test_uniform_negatives_come_from_all_nodes_and_the_default_stream_is_unchanged():
+    num_nodes, num_relations = 200, 1
+    # the relation only ever links nodes 0..9, so its own pool cannot produce a node above 9
+    train = Triples(np.arange(5), np.zeros(5, dtype=np.int64), np.arange(5, 10))
+    pools = RelationPools.from_train(train, num_relations)
+    known = KnownTriples.from_triples([train], num_nodes, num_relations)
+    positives = train.take(np.tile(np.arange(5), 40))
+
+    own, _ = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0))
+    assert max(own.src.max(), own.dst.max()) <= 9
+    again, _ = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0), uniform_share=0.0)
+    assert np.array_equal(own.src, again.src) and np.array_equal(own.dst, again.dst)
+
+    mixed, unusable = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0), uniform_share=0.5)
+    outside = (mixed.src > 9) | (mixed.dst > 9)
+    assert 0.35 < outside.mean() < 0.6  # about half are uniform, and nearly all of those land outside 0..9
+    assert not known.contains(mixed.src[~unusable], mixed.rel[~unusable], mixed.dst[~unusable]).any()
+    everywhere, _ = sample_negatives(positives, pools, known, num_negatives=4, rng=np.random.default_rng(0), uniform_share=1.0)
+    assert ((everywhere.src > 9) | (everywhere.dst > 9)).mean() > 0.9
+
+
+def test_uniform_negatives_are_a_recorded_setting_that_old_checkpoints_lack(inputs_dir, tmp_path):
+    base = dict(inputs_dir=inputs_dir, epochs=1, batch_size=64, hidden=8, heads=2, layers=2, fanouts=[3, 2], eval_every=0, max_block_edges=50, device="cpu")
+    train(TrainConfig(output_dir=tmp_path / "run", uniform_negatives=0.5, **base))
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    assert saved["train_config"]["uniform_negatives"] == 0.5
+    with pytest.raises(ValueError, match="uniform_negatives"):
+        check_resumable(saved, TrainConfig(output_dir=tmp_path / "run", **base))
+    # a checkpoint written before the setting existed was trained without it
+    del saved["train_config"]["uniform_negatives"]
+    check_resumable(saved, TrainConfig(output_dir=tmp_path / "run", **base))
+    with pytest.raises(ValueError, match="uniform_negatives"):
+        check_resumable(saved, TrainConfig(output_dir=tmp_path / "run", uniform_negatives=0.5, **base))
+
+
+def test_the_rgcn_encoder_trains_validates_and_resumes(inputs_dir, tmp_path, capsys):
+    """Full-graph validation and the checkpoint both have to carry the encoder, or a resumed or evaluated run is a GAT."""
+    from cleangat.evaluate import evaluate_checkpoint
+    from cleangat.model import TypedRGCNConv
+
+    output = tmp_path / "run"
+    main([
+        "--inputs-dir", str(inputs_dir), "--output-dir", str(output), "--encoder", "rgcn", "--num-bases", "2", "--epochs", "1", "--batch-size", "64",
+        "--hidden", "8", "--heads", "2", "--layers", "2", "--fanouts", "3", "2", "--eval-triples", "20", "--eval-candidates", "10", "--max-block-edges", "50", "--device", "cpu",
+    ])
+    saved = torch.load(output / "checkpoint_epoch_0001.pt", weights_only=False)
+    assert saved["model_config"]["encoder"] == "rgcn" and saved["model_config"]["num_bases"] == 2
+    assert 0 < json.loads((output / "metrics.jsonl").read_text())["valid"]["mrr"] <= 1
+    train(_config(inputs_dir, output, encoder="rgcn", num_bases=2, epochs=2))
+    assert "Resuming from checkpoint_epoch_0001.pt" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="does not match"):
+        train(_config(inputs_dir, output, epochs=3))
+    result = evaluate_checkpoint(inputs_dir, output / "checkpoint_epoch_0002.pt", "test", torch.device("cpu"), num_candidates=10, seed=0, limit=None)
+    assert 0 < result["mrr"] <= 1
+    from cleangat.extract import load_model
+
+    assert all(isinstance(conv, TypedRGCNConv) for conv in load_model(output / "checkpoint_epoch_0002.pt", torch.device("cpu"))[0].convs)
+
+
+def test_rgcn_training_reduces_the_loss(inputs_dir, tmp_path):
+    train(_config(inputs_dir, tmp_path / "run", encoder="rgcn", num_bases=2, epochs=8, eval_every=0))
+    rows = [json.loads(line) for line in (tmp_path / "run" / "metrics.jsonl").read_text().splitlines()]
+    assert rows[-1]["loss"] < rows[0]["loss"]
+
+
+def test_a_run_with_no_layers_trains_the_scorer_on_each_nodes_own_inputs(inputs_dir, tmp_path):
+    """--fanouts with nothing after it: no layers means no neighbours to sample."""
+    output = tmp_path / "run"
+    main([
+        "--inputs-dir", str(inputs_dir), "--output-dir", str(output), "--layers", "0", "--fanouts", "--epochs", "6", "--batch-size", "64",
+        "--hidden", "8", "--heads", "2", "--eval-triples", "20", "--eval-candidates", "10", "--device", "cpu",
+    ])
+    rows = [json.loads(line) for line in (output / "metrics.jsonl").read_text().splitlines()]
+    assert rows[-1]["loss"] < rows[0]["loss"] and 0 < rows[-1]["valid"]["mrr"] <= 1
+    saved = torch.load(output / "checkpoint_epoch_0006.pt", weights_only=False)
+    assert saved["model_config"]["layers"] == 0 and not any(key.startswith("convs.") for key in saved["model_state"])
+
+
+def test_a_checkpoint_from_before_the_encoder_option_resumes_as_a_gat_and_not_as_anything_else(inputs_dir, tmp_path):
+    config = _config(inputs_dir, tmp_path / "run", epochs=1)
+    train(config)
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    del saved["train_config"]["encoder"], saved["train_config"]["num_bases"]
+    train_module.check_resumable(saved, config)
+    with pytest.raises(ValueError, match="encoder"):
+        train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", encoder="rgcn"))
+
+
+@pytest.mark.parametrize("features", [True, False])
+def test_a_learned_vector_per_node_trains_validates_resumes_and_is_evaluated(inputs_dir, tmp_path, capsys, features):
+    """The vector has to reach training batches, full-graph validation, the checkpoint and a later evaluation alike."""
+    from cleangat.evaluate import evaluate_checkpoint
+    from cleangat.extract import load_model
+
+    output = tmp_path / "run"
+    config = _config(inputs_dir, output, node_vectors=True, features=features, epochs=8, eval_every=8, eval_triples=20, eval_candidates=10)
+    train(config)
+    rows = [json.loads(line) for line in (output / "metrics.jsonl").read_text().splitlines()]
+    assert rows[-1]["loss"] < rows[0]["loss"] and 0 < rows[-1]["valid"]["mrr"] <= 1
+    saved = torch.load(output / "checkpoint_epoch_0008.pt", weights_only=False)
+    inputs = load_inputs(inputs_dir)
+    assert saved["model_config"]["node_vectors"] == inputs.num_nodes and saved["model_config"]["features"] is features
+    assert ("input_proj.weight" in saved["model_state"]) is features
+    model = load_model(output / "checkpoint_epoch_0008.pt", torch.device("cpu"))[0]
+    start = GATLinkPredictor(model.config)
+    assert not torch.equal(model.node_emb.weight, start.node_emb.weight) and model.node_emb.weight.shape == (inputs.num_nodes, 8)
+    result = evaluate_checkpoint(inputs_dir, output / "checkpoint_epoch_0008.pt", "test", torch.device("cpu"), num_candidates=10, seed=0, limit=None)
+    assert 0 < result["mrr"] <= 1
+    train(_config(inputs_dir, output, node_vectors=True, features=features, epochs=9, eval_every=0))
+    assert "Resuming from checkpoint_epoch_0008.pt" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="node_vectors"):
+        train(_config(inputs_dir, output, epochs=10, features=features) if features else _config(inputs_dir, output, epochs=10, node_vectors=False, features=True))
+
+
+def test_a_model_needs_some_input_and_a_learned_vector_needs_the_node_ids():
+    with pytest.raises(ValueError, match="needs node features"):
+        ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2, features=False)
+    model = GATLinkPredictor(ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2, node_vectors=5))
+    x, ids = torch.randn(3, 6), torch.tensor([4, 0, 2])
+    with pytest.raises(ValueError, match="pass node_ids"):
+        model.initial_state(x)
+    assert torch.allclose(model.initial_state(x, ids), model.input_proj(x) + model.node_emb.weight[ids])
+    alone = GATLinkPredictor(ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2, node_vectors=5, features=False))
+    assert alone.input_proj is None and torch.equal(alone.initial_state(None, ids), alone.node_emb.weight[ids])
+    plain = GATLinkPredictor(ModelConfig(in_dim=6, num_relations=3, hidden=8, heads=2))
+    assert plain.node_emb is None and torch.equal(plain.initial_state(x), plain.input_proj(x))
+
+
+def test_a_checkpoint_from_before_node_vectors_resumes_as_a_model_without_them(inputs_dir, tmp_path):
+    config = _config(inputs_dir, tmp_path / "run", epochs=1)
+    train(config)
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    del saved["train_config"]["node_vectors"], saved["train_config"]["features"]
+    train_module.check_resumable(saved, config)
+    with pytest.raises(ValueError, match="node_vectors"):
+        train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", node_vectors=True))
+
+
+def test_nodes_left_out_of_validation_only_are_still_trained_on(inputs_dir, tmp_path, monkeypatch):
+    excluded = np.arange(0, 20)
+    np.save(tmp_path / "excluded.npy", excluded)
+    scored, validated = [], []
+    real_encode, real_evaluate = train_module.encode_batch, train_module.evaluate_split
+
+    def spy_encode(model, text, categories, graph, batch, fanouts, rng, device):
+        scored.append(batch)
+        return real_encode(model, text, categories, graph, batch, fanouts, rng, device)
+
+    def spy_evaluate(model, tensors, graph, triples, pools, known, config, rng, device, limit=None):
+        validated.append((graph, triples, pools))
+        return real_evaluate(model, tensors, graph, triples, pools, known, config, rng, device, limit=limit)
+
+    monkeypatch.setattr(train_module, "encode_batch", spy_encode)
+    monkeypatch.setattr(train_module, "evaluate_split", spy_evaluate)
+    config = _config(inputs_dir, tmp_path / "run", epochs=1, eval_every=1, eval_triples=10_000, eval_exclude_nodes=tmp_path / "excluded.npy")
+    train(config)
+    assert any(np.isin(batch.src, excluded).any() for batch in scored)
+    (graph, triples, pools), = validated
+    inputs = load_inputs(inputs_dir)
+    valid = inputs.triples["valid"]
+    untouched = ~(np.isin(valid.src, excluded) | np.isin(valid.dst, excluded))
+    assert np.array_equal(triples.src, valid.src[untouched]) and np.array_equal(triples.dst, valid.dst[untouched])
+    assert not np.isin(pools.heads, excluded).any() and not np.isin(pools.tails, excluded).any()
+    # the model still hears from the nodes validation leaves out
+    assert np.isin(graph.src, excluded).any()
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    assert saved["train_config"]["eval_exclude_nodes"] == str(tmp_path / "excluded.npy")
+    del saved["train_config"]["eval_exclude_nodes"]  # a checkpoint written before the option existed
+    with pytest.raises(ValueError, match="eval_exclude_nodes"):
+        train_module.check_resumable(saved, config)
+    train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", epochs=1, eval_every=1, eval_triples=10_000))
+
+
+def test_the_distmult_scorer_trains_validates_resumes_and_is_evaluated(inputs_dir, tmp_path, capsys):
+    from cleangat.evaluate import evaluate_checkpoint
+
+    output = tmp_path / "run"
+    train(_config(inputs_dir, output, scorer="distmult", epochs=8, eval_every=8, eval_triples=20, eval_candidates=10))
+    rows = [json.loads(line) for line in (output / "metrics.jsonl").read_text().splitlines()]
+    assert rows[-1]["loss"] < rows[0]["loss"] and 0 < rows[-1]["valid"]["mrr"] <= 1
+    saved = torch.load(output / "checkpoint_epoch_0008.pt", weights_only=False)
+    assert saved["model_config"]["scorer"] == "distmult" and not any(name.startswith("scorer") for name in saved["model_state"])
+    result = evaluate_checkpoint(inputs_dir, output / "checkpoint_epoch_0008.pt", "test", torch.device("cpu"), num_candidates=10, seed=0, limit=None)
+    assert 0 < result["mrr"] <= 1
+    train(_config(inputs_dir, output, scorer="distmult", epochs=9, eval_every=0))
+    assert "Resuming from checkpoint_epoch_0008.pt" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="scorer"):
+        train(_config(inputs_dir, output, epochs=10))
+
+
+def test_a_checkpoint_from_before_the_scorer_option_resumes_with_the_mlp_scorer(inputs_dir, tmp_path):
+    config = _config(inputs_dir, tmp_path / "run", epochs=1)
+    train(config)
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    del saved["train_config"]["scorer"]
+    train_module.check_resumable(saved, config)
+    with pytest.raises(ValueError, match="scorer"):
+        train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", scorer="distmult"))
+
+
+def test_free_vectors_with_no_layers_under_the_distmult_scorer_are_distmult(inputs_dir, tmp_path):
+    """No features, no layers, DistMult's score: the only weights are a vector per node and one per relation."""
+    output = tmp_path / "run"
+    train(_config(inputs_dir, output, scorer="distmult", node_vectors=True, features=False, layers=0, fanouts=[], epochs=2, eval_every=2, eval_triples=20, eval_candidates=10))
+    saved = torch.load(output / "checkpoint_epoch_0002.pt", weights_only=False)
+    assert sorted(saved["model_state"]) == ["node_emb.weight", "rel_emb.weight"]
+
+
+def test_the_start_of_the_node_vectors_is_a_recorded_setting_that_old_checkpoints_lack(inputs_dir, tmp_path):
+    config = _config(inputs_dir, tmp_path / "run", node_vectors=True, node_vector_init="xavier", epochs=1)
+    train(config)
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    assert saved["model_config"]["node_vector_init"] == "xavier"
+    with pytest.raises(ValueError, match="node_vector_init"):
+        train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", node_vectors=True))
+    del saved["train_config"]["node_vector_init"]
+    train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", node_vectors=True))
