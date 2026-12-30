@@ -215,19 +215,23 @@ def figure_relations(relations: dict, out: Path, first: str = "distmult", others
 
 # What each ROBOKOP predictor is, for the figures: key in lookalikes_robokop.json's scores, name, colour, and the run whose log says how far it got.
 # Orange: a free vector per node and no message passing. Blue: message passing. Grey: neither. Black: no model.
+# The learning rate is in every name: free vectors alone were trained at two rates, everything else at 0.001 only.
 ROBOKOP_LADDER = (
-    ("distmult", "DistMult (free vectors, small start, DistMult score)", ORANGE, "models/distmult_lr0.001"),
-    ("vectors_xavier_text_L0_distmult", "Free vectors + text, small start, DistMult score, no layers", ORANGE, "here/robokop/vectors_xavier_text_L0_distmult"),
-    ("vectors_text_L0_distmult", "Free vectors + text, large start, DistMult score, no layers", ORANGE, "here/robokop/vectors_text_L0_distmult"),
-    ("mlp_xavier_lr0.01", "Free vectors, small start, MLP scorer", ORANGE, "here/robokop/mlp_xavier_lr0.01"),
-    ("mlp", "Free vectors, large start, MLP scorer", ORANGE, "models/mlp_lr0.01"),
-    ("distmult_normal", "DistMult with a large start", ORANGE, "here/robokop/distmult_normal"),
-    ("gat_vectors_xavier_text_distmult", "GAT over free vectors + text, small start, DistMult score", BLUE, "here/robokop/gat_vectors_xavier_text_distmult"),
-    ("gat_node_vectors_and_text", "GAT over free vectors + text, large start, MLP scorer", BLUE, "vectors/gat_node_vectors_and_text"),
-    ("gat_node_vectors", "GAT over free vectors, no text, large start, MLP scorer", BLUE, "vectors/gat_node_vectors"),
-    ("gat_distmult", "GAT over text, DistMult score", BLUE, "here/robokop/gat_distmult"),
-    ("gat", "GAT over text, MLP scorer (the GAT of every earlier page)", BLUE, None),
-    ("features_mlp", "Text, MLP scorer, no layers", GREY, None),
+    ("vectors_xavier_text_L0_distmult", "Free + text, small start, product, no layers, 0.001", ORANGE, "here/robokop/vectors_xavier_text_L0_distmult"),
+    ("vectors_text_L0_distmult", "Free + text, large start, product, no layers, 0.001", ORANGE, "here/robokop/vectors_text_L0_distmult"),
+    ("distmult", "Free, small start, product, 0.001 (DistMult)", ORANGE, "models/distmult_lr0.001"),
+    ("distmult_lr0.01", "Free, small start, product, 0.01", ORANGE, "models/distmult_lr0.01"),
+    ("distmult_normal", "Free, large start, product, 0.001", ORANGE, "here/robokop/distmult_normal"),
+    ("mlp_xavier_lr0.001", "Free, small start, MLP, 0.001", ORANGE, "here/robokop/mlp_xavier_lr0.001"),
+    ("mlp_xavier_lr0.01", "Free, small start, MLP, 0.01", ORANGE, "here/robokop/mlp_xavier_lr0.01"),
+    ("mlp_lr0.001", "Free, large start, MLP, 0.001", ORANGE, "models/mlp_lr0.001"),
+    ("mlp", "Free, large start, MLP, 0.01", ORANGE, "models/mlp_lr0.01"),
+    ("gat_vectors_xavier_text_distmult", "GAT over free + text, small start, product, 0.001", BLUE, "here/robokop/gat_vectors_xavier_text_distmult"),
+    ("gat_node_vectors_and_text", "GAT over free + text, large start, MLP, 0.001", BLUE, "vectors/gat_node_vectors_and_text"),
+    ("gat_node_vectors", "GAT over free, large start, MLP, 0.001", BLUE, "vectors/gat_node_vectors"),
+    ("gat_distmult", "GAT over text, product, 0.001", BLUE, "here/robokop/gat_distmult"),
+    ("gat", "GAT over text, MLP, 0.001 (the GAT of every earlier page)", BLUE, None),
+    ("features_mlp", "Text, MLP, no layers, 0.001", GREY, None),
     ("similarity", "Similarity lookup, no model", INK, None),
 )
 GRAPH_TITLES = {"fb15k237": "FB15k-237", "hetionet": "Hetionet", "robokop": "ROBOKOP"}
@@ -268,20 +272,20 @@ def figures(data_dir: Path, out_dir: Path) -> list[str]:
     present = [row for row in ROBOKOP_LADDER if row[0] in robokop]
 
     ladder = sorted(((name + epochs_note(runs, run, interim), colour, robokop[key]["mrr"], robokop[key]["mrr_without_twin"]) for key, name, colour, run in present), key=lambda row: -row[2])
-    figure_ladder(ladder, "ROBOKOP: every model of this page", out_dir / "distmult-ladder.png",
+    figure_ladder(ladder, "ROBOKOP: vector, start, score and learning rate", out_dir / "distmult-ladder.png",
                   "Validation MRR.  Filled: every edge.  Hollow: sampled edges with no twin.")
 
     figure_grid({GRAPH_TITLES["fb15k237"]: grid_cells(runs, "fb15k237")}, out_dir / "distmult-grid.png")
 
     logs = [("DistMult", ORANGE, "-", "models/distmult_lr0.001"), ("Free vectors + text, DistMult score, no layers", ORANGE, "--", "here/robokop/vectors_xavier_text_L0_distmult"),
-            ("Free vectors, MLP scorer", ORANGE, ":", "models/mlp_lr0.01"), ("GAT over text, MLP scorer", BLUE, "-", "models/residual_layernorm"),
+            ("Free vectors, MLP scorer (rate 0.01)", ORANGE, ":", "models/mlp_lr0.01"), ("GAT over text, MLP scorer", BLUE, "-", "models/residual_layernorm"),
             ("GAT over text, DistMult score", BLUE, "--", "here/robokop/gat_distmult"), ("GAT over free vectors + text, MLP scorer", PURPLE, "-", "vectors/gat_node_vectors_and_text"),
             ("GAT over free vectors + text, small start, DistMult score", PURPLE, "--", "here/robokop/gat_vectors_xavier_text_distmult")]
     missing += [key for *_, key in logs if key not in runs]
     figure_training([(name, colour, dash, runs[key]["log"]) for name, colour, dash, key in logs if key in runs], out_dir / "distmult-training.png")
 
     models = [("distmult", "DistMult", ORANGE, "-"), ("vectors_xavier_text_L0_distmult", "Free vectors + text, DistMult score, no layers", ORANGE, "--"),
-              ("mlp", "Free vectors, MLP scorer", ORANGE, ":"), ("gat_vectors_xavier_text_distmult", "GAT over free vectors + text, DistMult score", PURPLE, "--"),
+              ("mlp", "Free vectors, MLP scorer (rate 0.01)", ORANGE, ":"), ("gat_vectors_xavier_text_distmult", "GAT over free vectors + text, DistMult score", PURPLE, "--"),
               ("gat_node_vectors_and_text", "GAT over free vectors + text, MLP scorer", PURPLE, "-"), ("gat_distmult", "GAT over text, DistMult score", BLUE, "--"),
               ("gat", "GAT over text, MLP scorer", BLUE, "-"), ("similarity", "Similarity lookup", INK, "-")]
     figure_curves(robokop, [line for line in models if line[0] in robokop], "ROBOKOP: the models by best stand-in overlap", out_dir / "distmult-curves.png")
@@ -292,7 +296,7 @@ def figures(data_dir: Path, out_dir: Path) -> list[str]:
     missing += [key for key, *_ in lookups if key not in robokop]
     figure_curves(robokop, [line for line in lookups if line[0] in robokop], "ROBOKOP: each model beside a lookup that uses its vectors as likeness", out_dir / "distmult-lookups.png")
 
-    figure_likeness(read("likeness.json"), [("distmult", "DistMult", ORANGE, "-"), ("gat", "GAT (final layer)", BLUE, "-"), ("mlp", "Free vectors, MLP scorer", ORANGE, ":"),
+    figure_likeness(read("likeness.json"), [("distmult", "DistMult", ORANGE, "-"), ("gat", "GAT (final layer)", BLUE, "-"), ("mlp", "Free vectors, MLP scorer (rate 0.01)", ORANGE, ":"),
                                             ("rotate", "RotatE", PURPLE, "-"), ("svd", "Untrained factorisation (SVD)", GREY, "--")], out_dir / "distmult-likeness.png")
 
     sizes = {}

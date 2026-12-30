@@ -30,6 +30,7 @@ ranked() {
 # ROBOKOP: the models of docs/pilot/other-models.md, the node-vector GATs, this page's runs and the vector lookups at their best setting.
 robokop=(distmult=$C/other-models/runs/distmult_lr0.001/valid_ranks_best.npz gat=$C/other-models/runs/residual_layernorm/valid_ranks_epoch_0012.npz
          mlp=$C/other-models/runs/mlp_lr0.01/valid_ranks_best.npz rotate=$C/other-models/runs/rotate_lr0.01/valid_ranks_best.npz
+         mlp_lr0.001=$C/other-models/runs/mlp_lr0.001/valid_ranks_best.npz distmult_lr0.01=$C/other-models/runs/distmult_lr0.01/valid_ranks_best.npz
          features_mlp=$C/other-models/runs/features_mlp/valid_ranks_best.npz)
 for summary in "$ROOT"/probe/lookup/*/summary.json; do
   [[ -e $summary ]] || continue
