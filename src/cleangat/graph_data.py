@@ -99,28 +99,42 @@ def load_inputs(inputs_dir: Path) -> GraphInputs:
     return GraphInputs(text=text, categories=categories, triples=triples, num_relations=num_relations)
 
 
-def without_nodes(inputs: GraphInputs, excluded: Path | None) -> GraphInputs:
-    """``inputs`` with every edge that touches a node listed in the ``excluded`` file left out, in every split.
-
-    The nodes keep their rows, so indices and features are unchanged; they
-    are simply connected to nothing and never scored. Held-out edges of a
-    relation that is left with no training edge go too. With no file the
-    inputs come back as they are.
-    """
-    if excluded is None:
-        return inputs
+def load_excluded(excluded: Path, num_nodes: int) -> np.ndarray:
+    """The node indices listed in an ``--exclude-nodes`` file."""
     nodes = np.load(excluded)
-    if nodes.ndim != 1 or not np.issubdtype(nodes.dtype, np.integer) or (len(nodes) and (nodes.min() < 0 or nodes.max() >= inputs.num_nodes)):
-        raise ValueError(f"{excluded} must hold a 1-D array of node indices below {inputs.num_nodes}")
-    out = np.zeros(inputs.num_nodes, dtype=bool)
+    if nodes.ndim != 1 or not np.issubdtype(nodes.dtype, np.integer) or (len(nodes) and (nodes.min() < 0 or nodes.max() >= num_nodes)):
+        raise ValueError(f"{excluded} must hold a 1-D array of node indices below {num_nodes}")
+    return nodes
+
+
+def triples_without_nodes(triples: dict[str, Triples], nodes: np.ndarray, num_nodes: int, num_relations: int) -> dict[str, Triples]:
+    """Every split with the edges that touch one of ``nodes`` left out, in the order they had.
+
+    Held-out edges of a relation that is left with no training edge go too:
+    such a relation has nothing to draw negatives or candidates from, so it
+    cannot be scored.
+    """
+    out = np.zeros(num_nodes, dtype=bool)
     out[nodes] = True
-    kept = {name: t.take(np.flatnonzero(~(out[t.src] | out[t.dst]))) for name, t in inputs.triples.items()}
-    # A relation left with no training edge has nothing to draw negatives or candidates from, so it cannot be scored.
-    trained = np.bincount(kept["train"].rel, minlength=inputs.num_relations) > 0
+    kept = {name: t.take(np.flatnonzero(~(out[t.src] | out[t.dst]))) for name, t in triples.items()}
+    trained = np.bincount(kept["train"].rel, minlength=num_relations) > 0
     for name in kept:
         if not trained[kept[name].rel].all():
             print(f"{name}: dropping {int((~trained[kept[name].rel]).sum())} edges of relations left with no training edge", flush=True)
             kept[name] = kept[name].take(np.flatnonzero(trained[kept[name].rel]))
+    return kept
+
+
+def without_nodes(inputs: GraphInputs, excluded: Path | None) -> GraphInputs:
+    """``inputs`` with every edge that touches a node listed in the ``excluded`` file left out, in every split.
+
+    The nodes keep their rows, so indices and features are unchanged; they
+    are simply connected to nothing and never scored. With no file the inputs
+    come back as they are.
+    """
+    if excluded is None:
+        return inputs
+    kept = triples_without_nodes(inputs.triples, load_excluded(excluded, inputs.num_nodes), inputs.num_nodes, inputs.num_relations)
     return GraphInputs(text=inputs.text, categories=inputs.categories, triples=kept, num_relations=inputs.num_relations)
 
 

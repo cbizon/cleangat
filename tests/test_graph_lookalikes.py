@@ -190,3 +190,16 @@ def test_similarity_ranks_reads_one_variant_and_threshold(inputs_dir, tmp_path):
     assert result["scores"]["similarity"]["mrr"] == pytest.approx(1 / 7)
     main(["--inputs-dir", str(inputs_dir), "--output", str(tmp_path / "o.json"), "--skip-nodes", "--similarity", f"sim={tmp_path / 'sim.npz'}"])
     assert json.loads((tmp_path / "o.json").read_text())["scores"]["sim"]["hits_at_10"] == 1.0
+
+
+def test_compute_leaves_nodes_out_of_the_graph(inputs_dir, tmp_path):
+    from cleangat.graph_data import triples_without_nodes
+
+    np.save(tmp_path / "excluded.npy", np.arange(0, 15))
+    triples = load_triples(inputs_dir)
+    thinned = triples_without_nodes(triples, np.arange(0, 15), 60, 4)
+    result = compute(inputs_dir, {}, sample=1000, with_nodes=False, exclude_nodes=tmp_path / "excluded.npy")
+    assert result["edges"] == {name: len(t) for name, t in thinned.items()}
+    assert result["held_out"]["sampled"] == len(thinned["valid"]) < len(triples["valid"])
+    main(["--inputs-dir", str(inputs_dir), "--output", str(tmp_path / "thinned.json"), "--skip-nodes", "--exclude-nodes", str(tmp_path / "excluded.npy")])
+    assert json.loads((tmp_path / "thinned.json").read_text())["edges"] == result["edges"]

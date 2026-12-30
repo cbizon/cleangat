@@ -59,6 +59,7 @@ def full_forward(
     max_block_edges: int = DEFAULT_MAX_BLOCK_EDGES,
     start_layer: int = 0,
     h: torch.Tensor | None = None,
+    on_attention: Callable[[int, torch.Tensor, torch.Tensor, torch.Tensor], None] | None = None,
 ) -> torch.Tensor:
     """Final-layer embeddings for every node.
 
@@ -71,6 +72,10 @@ def full_forward(
     Replacement tests use this: an intervention at layer k sets ``h_k`` and
     the rest of the stack runs from there, so ``text`` and ``categories`` are
     not read.
+
+    ``on_attention(layer, dst, src, alpha)`` is called for each block of each
+    GAT layer (0-based) with the block's message edges, self-loops included,
+    as global node indices, and each edge's attention weight per head.
     """
     if not 0 <= start_layer <= len(model.convs):
         raise ValueError(f"start_layer must be in 0..{len(model.convs)}, got {start_layer}")
@@ -100,7 +105,11 @@ def full_forward(
             src = torch.cat([src_all[lo:hi], loops])
             dst = torch.cat([dst_local, loops - start])
             edge_type = torch.cat([type_all[lo:hi], torch.full((width,), graph.self_loop_type, device=device)])
-            out = conv(h, h[start:stop], src, dst, edge_type, src_projected=src_projected)
+            if on_attention is None:
+                out = conv(h, h[start:stop], src, dst, edge_type, src_projected=src_projected)
+            else:
+                out, alpha = conv(h, h[start:stop], src, dst, edge_type, src_projected=src_projected, return_attention=True)
+                on_attention(layer, dst + start, src, alpha)
             z[start:stop] = model.pre_activation(layer, out)
         if on_layer is not None:
             on_layer(layer + 1, z)

@@ -37,7 +37,7 @@ from pathlib import Path
 import numpy as np
 
 from cleangat.features import NodeTable, load_node_table, load_relation_names
-from cleangat.graph_data import SPLIT_IDS, KnownTriples, Triples
+from cleangat.graph_data import SPLIT_IDS, KnownTriples, Triples, load_excluded, triples_without_nodes
 from cleangat.lipids import TWIN_BINS, TWIN_OVERLAP, duplicate_classes, edge_twins, neighbourhood_matrix, twins
 from cleangat.no_twins import by_overlap, load_ranks
 from cleangat.relation_scores import rank_correlation
@@ -237,12 +237,18 @@ def scores(ranks: dict, valid: Triples, chosen: np.ndarray, uniform: np.ndarray,
 
 
 def compute(inputs_dir: Path, ranks: dict[str, Path], seed: int = 0, sample: int = 30_000, per_relation: int = 300, with_nodes: bool = True,
-            similarity: dict[str, Path] | None = None) -> dict:
-    """Everything for one graph. ``ranks`` are GAT rank files by name; ``similarity`` are similarity-baseline rank files by name."""
+            similarity: dict[str, Path] | None = None, exclude_nodes: Path | None = None) -> dict:
+    """Everything for one graph. ``ranks`` are GAT rank files by name; ``similarity`` are similarity-baseline rank files by name.
+
+    ``exclude_nodes`` is a file of nodes to leave out of the graph first, with
+    every edge that touches one, as ``cleangat.train --exclude-nodes`` does.
+    """
     triples = load_triples(inputs_dir)
     nodes = load_node_table(inputs_dir)
     relation_names = load_relation_names(inputs_dir)
     n, num_relations = nodes.num_nodes, len(relation_names)
+    if exclude_nodes is not None:
+        triples = triples_without_nodes(triples, load_excluded(exclude_nodes, n), n, num_relations)
     train, valid = triples["train"], triples["valid"]
     rng = np.random.default_rng(seed)
 
@@ -297,6 +303,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--sample", type=int, default=30_000, help="validation edges in the uniform sample")
     parser.add_argument("--per-relation", type=int, default=300, help="further validation edges compared per relation")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out of the graph, with their edges")
     parser.add_argument("--skip-nodes", action="store_true", help="leave out the node-level structure, which compares every node with every other")
     args = parser.parse_args(argv)
     named = {"ranks": {}, "similarity": {}}
@@ -306,7 +313,8 @@ def main(argv: list[str] | None = None) -> None:
             if not name or not path:
                 raise ValueError(f"--{kind} takes NAME=PATH, got {item!r}")
             named[kind][name] = Path(path)
-    result = compute(args.inputs_dir, named["ranks"], args.seed, args.sample, args.per_relation, with_nodes=not args.skip_nodes, similarity=named["similarity"])
+    result = compute(args.inputs_dir, named["ranks"], args.seed, args.sample, args.per_relation, with_nodes=not args.skip_nodes, similarity=named["similarity"],
+                     exclude_nodes=args.exclude_nodes)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result) + "\n")
     print(json.dumps({k: v for k, v in result.items() if k in ("nodes", "relations", "edges", "held_out")}, indent=1), flush=True)

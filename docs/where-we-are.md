@@ -922,6 +922,54 @@ the same candidates. Test MRR, one seed each:
 
 Detail: [pilot/other-models.md](pilot/other-models.md).
 
+### 9.10 Is it the look-alike structure? For the lookup yes; for the GAT only a little.
+
+Full page: [pilot/graph-surgery.md](pilot/graph-surgery.md).
+
+**What was run.** Two graphs were each changed to look like the other, and
+the GAT's lead over the similarity lookup measured on the same edges each
+time.
+
+- FB15k-237 with near-copies of nodes added (each carrying 90% of its
+  source's edges), at four doses and in two kinds: copies that also get the
+  source's held-out edges as training edges ("twins"), and copies that get
+  training edges only ("bystanders").
+- ROBOKOP with look-alikes thinned out until it has fewer twins than
+  FB15k-237, with the lookup run on the thinned graphs for the first time.
+- In the trained ROBOKOP GAT, how much of a node's two-step attention
+  lands on its own twins.
+
+![GAT and lookup MRR against the share of FB15k-237 nodes cloned](pilot/figures/graph-surgery-clone-gap.png)
+
+Left: twins. Right: bystanders. Top: all 17,535 original validation edges.
+Bottom: edges with no twin in that variant. The number above each pair is
+GAT minus lookup.
+
+**What came out.**
+
+- **Twins added to FB15k-237 erase the GAT's lead.** At ROBOKOP's share of
+  twins (45% of validation edges) it is 0.387 against 0.398, from 0.390
+  against 0.263.
+- **The lookup does the moving** (0.26 to 0.75 across the doses). The GAT
+  does not use the added twins and slips from 0.390 to 0.354.
+- **Copies hurt the GAT where they cannot help.** Bystanders leave the
+  lookup at 0.26 and take the GAT from 0.390 to 0.299. The loss is on edges
+  with a partial look-alike.
+- **Thinning ROBOKOP opens no such gap.** With 4.7% of edges left with a
+  twin, the GAT with text leads the lookup by 0.028, and 0.020 of that was
+  there on those edges before thinning. With fixed random vectors, as on
+  FB15k-237, the GAT is 0.028 behind.
+- **Thinning helps the GAT a little**: about 0.02 on the same edges without
+  text, under 0.01 with.
+- **Nodes in the big families hear mostly from their copies**: 58% of
+  two-step attention for nodes with 1,000 or more twins, 50% from the graph
+  alone.
+
+So the twins explain why the lookup matches the GAT on ROBOKOP. They do not
+explain why the GAT is weak on the rest of ROBOKOP. Not checked: why
+bystander copies hurt, why the GAT cannot use a clone twin, and whether a
+free-vector model behaves the same.
+
 ## 10. Where this leaves the project, and what needs deciding
 
 **What now looks settled:**

@@ -418,3 +418,38 @@ def test_a_checkpoint_from_before_node_vectors_resumes_as_a_model_without_them(i
     train_module.check_resumable(saved, config)
     with pytest.raises(ValueError, match="node_vectors"):
         train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", node_vectors=True))
+
+
+def test_nodes_left_out_of_validation_only_are_still_trained_on(inputs_dir, tmp_path, monkeypatch):
+    excluded = np.arange(0, 20)
+    np.save(tmp_path / "excluded.npy", excluded)
+    scored, validated = [], []
+    real_encode, real_evaluate = train_module.encode_batch, train_module.evaluate_split
+
+    def spy_encode(model, text, categories, graph, batch, fanouts, rng, device):
+        scored.append(batch)
+        return real_encode(model, text, categories, graph, batch, fanouts, rng, device)
+
+    def spy_evaluate(model, tensors, graph, triples, pools, known, config, rng, device, limit=None):
+        validated.append((graph, triples, pools))
+        return real_evaluate(model, tensors, graph, triples, pools, known, config, rng, device, limit=limit)
+
+    monkeypatch.setattr(train_module, "encode_batch", spy_encode)
+    monkeypatch.setattr(train_module, "evaluate_split", spy_evaluate)
+    config = _config(inputs_dir, tmp_path / "run", epochs=1, eval_every=1, eval_triples=10_000, eval_exclude_nodes=tmp_path / "excluded.npy")
+    train(config)
+    assert any(np.isin(batch.src, excluded).any() for batch in scored)
+    (graph, triples, pools), = validated
+    inputs = load_inputs(inputs_dir)
+    valid = inputs.triples["valid"]
+    untouched = ~(np.isin(valid.src, excluded) | np.isin(valid.dst, excluded))
+    assert np.array_equal(triples.src, valid.src[untouched]) and np.array_equal(triples.dst, valid.dst[untouched])
+    assert not np.isin(pools.heads, excluded).any() and not np.isin(pools.tails, excluded).any()
+    # the model still hears from the nodes validation leaves out
+    assert np.isin(graph.src, excluded).any()
+    saved = torch.load(tmp_path / "run" / "checkpoint_epoch_0001.pt", weights_only=False)
+    assert saved["train_config"]["eval_exclude_nodes"] == str(tmp_path / "excluded.npy")
+    del saved["train_config"]["eval_exclude_nodes"]  # a checkpoint written before the option existed
+    with pytest.raises(ValueError, match="eval_exclude_nodes"):
+        train_module.check_resumable(saved, config)
+    train_module.check_resumable(saved, _config(inputs_dir, tmp_path / "run", epochs=1, eval_every=1, eval_triples=10_000))
