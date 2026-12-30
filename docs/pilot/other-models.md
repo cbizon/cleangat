@@ -38,6 +38,9 @@ This page trains other kinds of model on the same edges and reads them the same 
   above the GAT (0.385 and 0.199) with the same scorer, and below DistMult (0.543 and 0.329). So most of the gap between the GAT and DistMult
   is in where the node vectors come from. A vector the model is free to place does better than one computed from the node's text and neighbours,
   on a split where every test node was seen in training. DistMult's product adds something on top.
+  *Corrected 30 December 2026: this pair differs in learning rate, 0.01 for the free vectors and 0.001 for the GAT. At 0.001 the free vectors
+  score 0.360 on validation, below the GAT's 0.386, unless they start very small (0.490). The scorer finding stands on a direct test: DistMult's
+  product in place of the GAT's scorer moves it only from 0.386 to 0.390. See [why the GAT falls short](../why-the-gat-falls-short.md).*
 - **Free vectors have to be trained on the task.** node2vec vectors, frozen, under the same scorer score 0.258, below the scorer on text (0.328),
   and follow twin share most closely of all (0.89).
 

@@ -437,10 +437,15 @@ twin.
   message passing and worse than a learned vector.
 - **Attention is not the reason the GAT trails.** The R-GCN, which has none,
   scores 0.37 against the GAT's 0.38.
-- **Nor is the scorer.** Free vectors under the same scorer design beat the
-  GAT by 0.10. The shortfall is in where the node vectors come from:
-  building them from text and neighbours does worse than learning them
-  freely.
+- **Nor is the scorer.** Giving the GAT DistMult's score in place of its own
+  moves it only from 0.386 to 0.390 on validation edges.
+- **Where the node vectors come from matters, but so does how they are
+  trained.** Free vectors under the same scorer design beat the GAT by 0.10
+  when trained at a learning rate of 0.01. The GAT was only trained at
+  0.001, and at that rate they score 0.360, below its 0.386. They pull ahead
+  at 0.001 if they start very small (0.490). *Corrected 30 December 2026:
+  this first read as a like-for-like comparison. See
+  [why the GAT falls short](why-the-gat-falls-short.md).*
 - **Reading the graph adds little over not reading it.** Text and
   categories under the scorer, with no graph at all, scores 0.33, the same
   as the plain GAT.
@@ -755,8 +760,9 @@ the node it replaces, where everything we trained is poor.
 ## What we do not know
 
 - **Why the GAT uses likeness worse than free vectors.** We know it is not
-  attention and not the scorer. The natural next test is a GAT whose input
-  is a free vector per node; it has not been run.
+  attention and not the scorer. A GAT whose input includes a
+  free vector per node has since been run, and does better; see
+  [why the GAT falls short](why-the-gat-falls-short.md).
 - **Whether anything can predict the edges without a look-alike.**
   `regulates` is at chance for every model. Either the graph does not hold
   the information, or none of these models can use it.

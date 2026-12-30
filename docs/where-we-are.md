@@ -900,9 +900,14 @@ the same candidates. Test MRR, one seed each:
 - **Plain embedding models beat both GATs**, overall and on edges without a
   twin. Their lead is on edges with a partial look-alike (20 to 50% overlap).
   Where an edge has next to none, every model is at 0.09 to 0.19.
-- **The shortfall is in where the GAT's node vectors come from, not in its
-  layer or its scorer.** An R-GCN layer in place of the GAT layer gives about
-  the same score. Free vectors under the GAT's own scorer beat the GAT by 0.10.
+- **The shortfall is not in the kind of layer or the scorer.** An R-GCN layer
+  in place of the GAT layer gives about the same score, and so does
+  DistMult's score in place of the GAT's own (0.390 against 0.386,
+  validation).
+- **Free vectors under the GAT's scorer beat it by 0.10 only at a higher
+  learning rate** (0.01; the GAT had 0.001). At 0.001 they score 0.360 on
+  validation, below the GAT's 0.386, unless they start very small (0.490).
+  Corrected 30 December 2026; section 9.11 has the details.
 - **Some large relations the GAT cannot do, DistMult can**: `has_adverse_event`
   0.51 against 0.08, `causes` 0.49 against 0.10, `expressed_in` 0.84 against
   0.23. The GAT is ahead on hierarchy-like relations such as `subclass_of`
