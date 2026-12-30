@@ -13,10 +13,11 @@ DistMult beats everything else we trained, on all four graphs. In order of how
 much each thing was measured to matter on ROBOKOP (validation MRR, the GAT is
 0.386 and DistMult 0.543):
 
-1. **Each node has its own free vector.** Without one, no model scores above
-   0.39. With one, all but two score 0.46 to 0.56. The two are DistMult from
-   a large start (0.382, next item) and the GAT over large-start free vectors
-   with no text (0.361). The free-vector models fit their training edges and
+1. **Each node has its own free vector.** Of the models compared in section
+   4, all with 256 numbers per node, none without one scores above 0.39. With
+   one, all but two score 0.46 to 0.56. The two are DistMult from a large
+   start (0.382, next item) and the GAT over large-start free vectors with no
+   text (0.361). The free-vector models fit their training edges and
    the GAT does not: ranked like held-out edges, training edges score 0.78
    for DistMult and 0.40 for the GAT.
 2. **The vectors start very small and are scored by a product.** These two
