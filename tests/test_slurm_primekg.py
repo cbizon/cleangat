@@ -78,3 +78,18 @@ def test_finish_stops_when_a_rank_file_is_missing_and_a_stage_must_be_named(tmp_
     assert done.returncode != 0 and "look-models" not in jobs
     done, jobs, _ = run(tmp_path)
     assert done.returncode != 0 and "usage" in done.stderr and not jobs
+
+
+def test_reversed_ranks_every_predictor_without_the_reversed_candidates(tmp_path):
+    done, jobs, root = run(tmp_path, "reversed")
+    assert done.returncode == 0, done.stderr
+    assert len(jobs) == 2 * (3 + 16 + 1 + 1)
+    for graph in ("primekg", "hetionet"):
+        ranked = [f"reversed-{graph}-{model}" for model in ("gat", "distmult", "rotate")]
+        lookups = [f"reversed-{graph}-lookup-{shard}" for shard in range(16)]
+        assert all("--filter-reversed" in jobs[name][2] for name in ranked + lookups)
+        assert jobs[f"reversed-{graph}-merge"][0] == lookups
+        after, module, argv = jobs[f"reversed-{graph}-look"]
+        assert after == [*ranked, f"reversed-{graph}-merge"] and module == "cleangat.graph_lookalikes"
+        written = {word.removeprefix("--ranks-output=") for name in ranked for word in jobs[name][2] if word.startswith("--ranks-output=")}
+        assert {word.split("=", 1)[1] for word in argv if word.endswith(".npz")} == written | {f"{root}/ranks/reversed_{graph}_lookup.npz"}
