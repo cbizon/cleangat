@@ -930,31 +930,37 @@ ranking candidates are sampled; it has not been run on the unfiltered graph
 Each explanation was tested by changing one thing. ROBOKOP validation MRR,
 every validation edge:
 
-| Model | MRR |
-|---|---|
-| Free vector + text per node, small start, product score, no layers | 0.562 |
-| DistMult (free vector, small start, product score) | 0.543 |
-| GAT over free vectors + text, small start, product score | 0.531 |
-| Free vector + text, large start, product score, no layers | 0.511 |
-| Free vectors, small start, MLP scorer | 0.506 |
-| Free vectors, large start, MLP scorer | 0.484 |
-| GAT over free vectors + text, large start, MLP scorer | 0.464 |
-| GAT over text, product score | 0.390 |
-| GAT over text, MLP scorer | 0.386 |
-| DistMult from a large start | 0.382 |
+| Model | Learning rate 0.001 | 0.01 |
+|---|---|---|
+| Free vector + text per node, small start, product score, no layers | 0.562 | |
+| DistMult (free vector, small start, product score) | 0.543 | 0.520 |
+| GAT over free vectors + text, small start, product score | 0.531 | |
+| Free vector + text, large start, product score, no layers | 0.511 | |
+| Free vectors, small start, MLP scorer | 0.490 | 0.506 |
+| GAT over free vectors + text, large start, MLP scorer | 0.464 | |
+| GAT over text, product score | 0.390 | |
+| GAT over text, MLP scorer | 0.386 | |
+| DistMult from a large start | 0.382 | |
+| GAT over free vectors, no text, large start, MLP scorer | 0.361 | |
+| Free vectors, large start, MLP scorer | 0.360 | 0.484 |
+
+Blank: not run. No GAT was tried at a second rate.
 
 "Small start" is PyTorch Geometric's draw for DistMult's vectors, about 400
 times smaller than PyTorch's default for an embedding table ("large"). Runs
 with no layers had 50 epochs and the GATs 20; each is at its best epoch.
 
-- **A free vector per node is the main thing.** Started small and scored by
+- **A free vector per node, started small, is the main thing.** Scored by
   the product, it takes the GAT from 0.386 to 0.531 with its layers in place.
-  The plain
-  GAT does not fit its training edges: ranked like held-out edges they score
+  The plain GAT does not fit its training edges: ranked like held-out edges they score
   0.40, against 0.78 for DistMult. Models order the same way on training
   edges as on held-out ones.
-- **The small start and the product score work only together.** From a large
-  start DistMult drops to 0.382 and the MLP scorer is the better one.
+- **The start matters as much as the vector.** At a rate of 0.001 a small
+  start is worth 0.16 under the product and 0.13 under the MLP, and from a
+  large start neither beats the plain GAT. A rate of 0.01 makes up most of it
+  for the MLP.
+- **The product score beats the MLP by 0.05 at the same rate** from a small
+  start (0.04 with each at its better rate), and by 0.02 from a large one.
 - **Message passing over free vectors does not help on any of the three
   graphs tested.** It costs 0.06 to 0.09 on FB15k-237 and Hetionet. On
   ROBOKOP it is 0.531 against 0.562 without layers, but the no-layer model
@@ -970,7 +976,8 @@ with no layers had 50 epochs and the GATs 20; each is at its best epoch.
 - **The best model here keeps the text.** A free vector added to the node's
   text, with no layers, scores 0.562 on validation and test, and 0.49 on
   edges with no stand-in, where DistMult scores 0.16 and the GAT 0.65.
-- Limits: one seed per run; two GAT seeds differ by about 0.01.
+- Limits: one seed per run; two GAT seeds differ by about 0.01. The GATs had
+  one learning rate and the free-vector models two.
 
 Detail: [pilot/distmult.md](pilot/distmult.md).
 
