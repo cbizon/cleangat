@@ -18,8 +18,8 @@ messages between them.
 
 ## How the test works
 
-- 5% of a graph's edges are hidden for validation and another 5% for testing.
-  Models learn from the other 90%.
+- About 5% of a graph's edges are hidden for validation and another 5% for
+  testing. Models learn from the rest.
 - For each hidden edge, such as "gene G is expressed in spleen", one end is
   removed. The model ranks the right answer against up to 999 plausible wrong
   ones. The same is done for the other end.
@@ -45,11 +45,12 @@ messages between them.
 Left to right in each panel: hidden edges with little to copy from, up to
 those with a near-identical node to copy from.
 
-- Scores climb with overlap for every model on every graph. PrimeKG dips at
-  the far right, because one hard relation dominates there.
+- Every model on every graph scores much better at high overlap than at low.
+  The climb is not always smooth: PrimeKG dips at the far right, where one
+  hard relation dominates, and the GAT falls back on Hetionet.
 - On ROBOKOP, DistMult scores 0.88 on edges with a twin and 0.26 on the rest.
 - How well a relation is predicted on ROBOKOP follows how many of its edges
-  have a twin, not how much data it has.
+  have a twin, more closely than how much data it has.
 
 ### 2. Biomedical graphs are full of near-copies
 
