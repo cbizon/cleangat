@@ -37,11 +37,7 @@ MAIN_MODEL = "gat_residual"
 CHANCE = 0.0075  # mean reciprocal rank of a random order among 1,000
 NOT_FINISHED: dict[str, str] = {
     "optimuskg": "it could not be downloaded yet. OptimusKG is PrimeKG's successor; its client (`pip install optimuskg`) fetches from the same Harvard Dataverse "
-                 "server, which answered it with the same 403. Harvard expects Dataverse back by 4 January 2027. The loader and its tests are in place",
-    "primekg": "it could not be downloaded. Its only published source is one file on Harvard Dataverse, which the PrimeKG README, Therapeutics Data Commons "
-               "and PyKEEN all point to. On 26 December 2026 every Dataverse address tried (the file by number, the file by DOI, the dataset's file list) "
-               "redirected to a status page that answers 403, from the cluster and from the laptop, over about ten hours. No unofficial copy was used. "
-               "The loader and its tests are in place",
+                 "server that refused PrimeKG on 26 December 2026, and answered it with the same 403. Harvard expects Dataverse back by 4 January 2027. The loader and its tests are in place",
 }
 # Scores of the main model by the node features it was trained on. Only ROBOKOP has a run with text.
 FEATURE_RUNS = {"gat_residual": None, "gat_residual_random": "random vectors"}
@@ -61,7 +57,7 @@ def load(results_dir: Path) -> dict[str, dict]:
         if not (directory / "lookalikes.json").exists():
             continue
         entry = {"lookalikes": json.loads((directory / "lookalikes.json").read_text()), "logs": {}, "full_ranking": {}}
-        for name in ("provenance", "similarity_summary"):
+        for name in ("provenance", "similarity_summary", f"direction_{graph}", f"reversed_{graph}"):
             if (directory / f"{name}.json").exists():
                 entry[name] = json.loads((directory / f"{name}.json").read_text())
         for path in sorted(directory.glob("metrics_*.jsonl")):
@@ -192,11 +188,11 @@ def figure_relations(data: dict[str, dict], out: Path, model: str = MAIN_MODEL) 
     axes[0].set_ylabel("validation MRR of the relation", fontsize=9, color=MUTED)
     axes[0].set_title("Relation size", fontsize=10, color=INK, loc="left")
     axes[1].set_title("Look-alike share", fontsize=10, color=INK, loc="left")
-    axes[0].legend(frameon=False, fontsize=9, loc="upper left")
+    fig.legend(*axes[0].get_legend_handles_labels(), frameon=False, fontsize=9, loc="upper left", bbox_to_anchor=(0.03, 0.95), ncol=len(data))
     for ax in axes:
         _style(ax, "both")
     fig.suptitle(f"One point per relation with at least 50 validation edges. {MODELS[model]}.", fontsize=11, color=MUTED, x=0.03, ha="left")
-    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
     fig.savefig(out, dpi=150, facecolor="white")
     plt.close(fig)
 
@@ -340,6 +336,54 @@ def biokg_finding(data: dict[str, dict]) -> list[str]:
     ]
 
 
+def primekg_finding(data: dict[str, dict]) -> list[str]:
+    """What PrimeKG adds: most held-out edges have a look-alike, two relations hold most edges, and the GAT leaves the rest unused."""
+    if "primekg" not in data or MAIN_MODEL not in data["primekg"]["lookalikes"]["scores"]:
+        return []
+    look = data["primekg"]["lookalikes"]
+    relations, scored, baseline = look["relations_reported"], look["scores"][MAIN_MODEL], look["scores"]["similarity"]
+    by_name = {r["name"]: r for r in relations}
+    two = [by_name["anatomy_protein_present"], by_name["drug_drug"]]
+    rest = [r for r in relations if r not in two]
+    mrr = lambda group, model: sum(model["per_relation_mrr"][str(r["id"])] * r["valid_edges"] for r in group) / sum(r["valid_edges"] for r in group)
+    unused = [r for r in rest if r["twin_share"] >= 0.5]
+    scores = [scored["per_relation_mrr"][str(r["id"])] for r in unused]
+    return [
+        f"- **PrimeKG is mostly two relations.** `anatomy_protein_present` and `drug_drug` hold {sum(r['valid_edges'] for r in two) / look['edges']['valid']:.0%} of its validation edges, and "
+        f"nearly all of those have a look-alike ({two[0]['twin_share']:.0%} and {two[1]['twin_share']:.0%}). The GAT scores {mrr(two[:1], scored):.2f} and {mrr(two[1:], scored):.2f} on them, "
+        f"and {mrr(rest, scored):.2f} on the edges of the other {len(rest)} relations taken together, where the baseline scores {mrr(rest, baseline):.2f}. "
+        f"In {len(unused)} of those {len(rest)}, at least half of the held-out edges have a look-alike, and the GAT still scores only {min(scores):.2f} to {max(scores):.2f}. "
+        "So its relation scores do not follow look-alike share here.",
+    ]
+
+
+def primekg_handling(data: dict[str, dict]) -> list[str]:
+    """How PrimeKG's undirected edges were handled, what that costs, and how its GAT trained."""
+    entry = data.get("primekg", {})
+    if not {"direction_primekg", "reversed_primekg", "provenance"} <= set(entry):
+        return []
+    look, ignoring, log = entry["lookalikes"], entry["direction_primekg"]["held_out"]["ignoring_direction"], entry["logs"]["residual_layernorm"]
+    drug = str(next(r["id"] for r in look["relations_reported"] if r["name"] == "drug_drug"))
+    top, last = best_epoch(log), log[-1]
+    pair = lambda model: f"{look['scores'][model]['mrr']:.3f} to {entry['reversed_primekg']['scores'][model]['mrr']:.3f}"
+    return [
+        "",
+        "**PrimeKG.** `kg.csv` is a copy supplied by the project's owner, since Harvard Dataverse refused the download. It matches the paper's tables exactly: "
+        f"{entry['provenance']['notes']['edge_rows']:,} rows, {look['nodes']:,} nodes, and the same count for each of the 10 node types and {look['relations']} relations. No published checksum was found to compare it with; its SHA-256 is in `provenance.json`.",
+        "",
+        f"- Its edges have no direction, and each is listed both ways. The two rows were folded into one edge, which gives {sum(look['edges'].values()):,}. That is 185 fewer than half the rows, because a drug and a protein "
+        "linked in two ways (target and enzyme, say) are listed once for each under one relation.",
+        "- An edge between two types always points the same way. One between two nodes of one type points from the lower node number to the higher, which means nothing. "
+        f"Those are {ignoring['share_of_train']:.0%} of training edges. Hetionet lists its undirected edges once too, but they are 10% of its edges; ogbl-biokg lists all of its edges within a type both ways.",
+        f"- **This hardly affects which edges have a look-alike**: {look['held_out']['with_twin']:.0%} as pointed, {ignoring['with_twin']:.0%} with the direction of those relations ignored.",
+        "- **It also leaves true neighbours among the wrong answers.** When A and B are linked and stored as A to B, A can still be drawn as a wrong answer for B. "
+        f"Ranking again without such candidates moves the GAT from {pair('gat_residual')} and the similarity baseline from {pair('similarity')}. It matters more to models that are not on this page: see section 6 of "
+        "[what we learned](../what-we-learned.md).",
+        f"- **The GAT was at its best after its first epoch** ({top['valid']['mrr']:.3f} on the 20,000 edges checked after each epoch) and stood at {last['valid']['mrr']:.3f} after {last['epoch']}. The fall is in `drug_drug`, "
+        f"from {top['valid']['per_relation_mrr'][drug]:.2f} to {last['valid']['per_relation_mrr'][drug]:.2f}. A second seed did the same (0.356 after one epoch, 0.293 after four). We have not looked into why.",
+    ]
+
+
 def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
     """The answer, in prose, with its numbers taken from the results."""
     by_graph = {}
@@ -352,15 +396,16 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
         "## The answer",
         "",
         "**No and yes. Answering by likeness is not a ROBOKOP problem: every graph shows it. How much of the score it accounts for is a property of "
-        "the graph. ROBOKOP has the most extreme redundancy, but the biomedical graphs are all much alike in this; FB15k-237 is the one that differs.**",
+        "the graph. ROBOKOP has the largest families of near-copies and PrimeKG the most held-out edges with a look-alike; FB15k-237, the only graph here "
+        "that is not biomedical, has very few.**",
         "",
         "What is the same in every graph:",
         "",
-        f"- **A held-out edge is predicted better the closer its best look-alike in training.** MRR rises with overlap in every graph (first figure). "
+        f"- **A held-out edge is predicted better the closer its best look-alike in training.** MRR rises with overlap in every graph (first figure), though in PrimeKG it drops back above 80%. "
         f"Edges with a look-alike against edges without: " + "; ".join(f"{GRAPHS[r['graph']]} {number(r['mrr_with_twin'])} against {number(r['mrr_without_twin'])}" for r in listed) + ".",
-        f"- **A relation's MRR follows its share of held-out edges with a look-alike, not its size.** Rank correlation with look-alike share: {say('correlation_with_twin_share', '.2f')}. "
+        f"- **A relation's MRR follows its share of held-out edges with a look-alike, not its size, in every graph but PrimeKG.** Rank correlation with look-alike share: {say('correlation_with_twin_share', '.2f')}. "
         f"With training edges: {say('correlation_with_train_edges', '.2f')}. "
-        "ogbl-biokg is the exception on size, because there the two are tangled (below).",
+        "ogbl-biokg is the exception on size, because there the two are tangled, and PrimeKG on look-alike share (both below).",
         f"- **The per-relation pattern is weaker in FB15k-237**, and something else orders its relations better: how few rivals are left to rank against "
         f"(rank correlation {say('correlation_with_rivals', '.2f')}). Many FB15k-237 relations have a handful of possible answers (a gender, a currency, a type of union) and score near 1 with no look-alikes. "
         "Among its relations with at least 200 rivals the correlation with look-alike share is 0.52.",
@@ -375,6 +420,7 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
         "- **Hetionet behaves like ROBOKOP without the lipid block**: about as many held-out edges have a look-alike, the per-relation pattern is the same, and edges without one "
         "score low. Its look-alikes are ordinary (genes annotated to the same processes or expressed in the same tissues), in families of hundreds, not tens of thousands.",
         *biokg_finding(data),
+        *primekg_finding(data),
         "- **FB15k-237 is the other end.** Few held-out edges have a look-alike, so the headline is almost all earned without one. The mechanism is still there: the few edges "
         "with a look-alike score twice as high, and MRR climbs steadily with overlap below 50% too, where most of its edges sit. FB15k-237 was built to remove edges that can be read "
         "off a near-copy (inverse relations taken out, held-out pairs not linked in training), and it shows.",
@@ -384,7 +430,9 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
     ]
     hetionet, fb = by_graph.get("hetionet"), by_graph.get("fb15k237")
     if hetionet:
-        lines.append(f"- **On Hetionet the similarity baseline beats the GAT**, {number(hetionet['mrr_similarity'])} against {number(hetionet['mrr_gat_residual'])}. The GAT's curve goes flat above 50% overlap "
+        lines.append(f"- **On Hetionet the similarity baseline beats the GAT**, {number(hetionet['mrr_similarity'])} against {number(hetionet['mrr_gat_residual'])}"
+                     + (f", and on PrimeKG, {number(by_graph['primekg']['mrr_similarity'])} against {number(by_graph['primekg']['mrr_gat_residual'])}" if "primekg" in by_graph else "")
+                     + ". On Hetionet the GAT's curve goes flat above 50% overlap "
                      "where the baseline's keeps rising (section 4). On FB15k-237 the GAT is well ahead of the baseline" + (f", {number(fb['mrr_gat_residual'])} against {number(fb['mrr_similarity'])}" if fb else "")
                      + (f", and on ogbl-biokg somewhat ahead, {number(by_graph['ogbl_biokg']['mrr_gat_residual'])} against {number(by_graph['ogbl_biokg']['mrr_similarity'])}." if "ogbl_biokg" in by_graph else "."))
     random_row = next((r for r in rows if r["graph"] == "robokop" and r["features"] == "random vectors"), None)
@@ -403,11 +451,13 @@ def findings(data: dict[str, dict], rows: list[dict]) -> list[str]:
                          f"model to rank a film below a person as someone's spouse. With negatives drawn from all entities it scores {uniform['all']['mrr']:.3f} (Hits@10 {uniform['all']['hits_at_10']:.3f}), "
                          "beside R-GCN's published 0.248 (0.417). The encoder is sound; this project's MRRs are not comparable with all-entity ones (section 5).")
     lines += [
-        "- **The residual + LayerNorm model is ahead of the plain one on every graph.** The plain model peaks early and declines on Hetionet and ogbl-biokg, as on ROBOKOP; on FB15k-237 it does not (section 4).",
+        "- **The residual + LayerNorm model is ahead of the plain one on every graph where both were run**, which leaves out PrimeKG. The plain model peaks early and declines on Hetionet and ogbl-biokg, as on ROBOKOP; on FB15k-237 it does not (section 4).",
         "",
         "Limits:",
         "",
         *[f"- **{GRAPHS[graph]} is not done:** {reason}." for graph, reason in NOT_FINISHED.items() if graph not in data],
+        "- PrimeKG's edges have no direction, and its file lists each one both ways. They were folded into one edge each, as Hetionet lists its own undirected edges; ogbl-biokg keeps both "
+        "directions of its edges between nodes of one type (section 2).",
         "- One training run and one seed per graph and model. ROBOKOP's seeds differ by about 0.01 in MRR.",
         "- The other graphs have random vectors where ROBOKOP's main model had text embeddings"
         + (". The ROBOKOP model trained on random vectors is the second ROBOKOP row of the table." if any(r["features"] == "random vectors" and r["graph"] == "robokop" for r in rows)
@@ -429,11 +479,12 @@ HOW_IT_WAS_RUN = [
     "was ranked on Hatteras from its ASHE checkpoint, because the ASHE queue was taken for the whole day.",
     "",
     "- Sources were downloaded on the login node with `curl` into `~/cleangat/other-graphs/sources/<graph>/` (file list in `cleangat.external_graphs.SOURCES`).",
+    "- PrimeKG was run later, from `~/cleangat/primekg`, with `slurm/hatteras/primekg.sh`; `kg.csv` was copied there from the laptop.",
     "- The branch was pushed over SSH to a bare repository on the cluster, cloned into a run folder, and its environment built on the login node with `uv sync --python 3.12`.",
     "- Every step is one module run through `hatteras/run.sbatch`: `external_graphs` (inputs), `train` (32 cores), `similarity run` and `merge`, `evaluate`, `full_ranking`, `graph_lookalikes`.",
     "  `hatteras/finish.sh` submits the evaluations of a graph's runs and the analysis after them; `hatteras/collect.sh` copies the JSON results back.",
     "- Same settings as ROBOKOP: 3 layers, 256 channels, 4 heads, fan-outs 15/10/5, batch 4,096, 4 negatives, learning rate 0.001, 999 candidates. What graph size forced: the number of",
-    "  epochs. An epoch is 67 batches on FB15k-237, 495 on Hetionet and 1,047 on ogbl-biokg against 1,625 on ROBOKOP, so runs went on until validation MRR had stopped rising for many epochs, and were then stopped.",
+    "  epochs. An epoch is 67 batches on FB15k-237, 495 on Hetionet, 890 on PrimeKG and 1,047 on ogbl-biokg against 1,625 on ROBOKOP, so runs went on until validation MRR had stopped rising for many epochs, and were then stopped.",
     "  FB15k-237 was validated and checkpointed every 5 epochs.",
     "",
 ]
@@ -442,13 +493,13 @@ HOW_IT_WAS_RUN = [
 def page(data: dict[str, dict]) -> str:
     rows = headline_rows(data)
     lines = [
-        "# Is it a ROBOKOP problem? The same analysis on three other graphs",
+        "# Is it a ROBOKOP problem? The same analysis on four other graphs",
         "",
         "*Generated by `python -m cleangat.other_graphs`. Follows [what the validation MRR averages over](relation-scores.md) and "
         "[training without the near-identical families](no-twins.md).*",
         "",
         *findings(data, rows),
-        "## 1. The four graphs side by side",
+        "## 1. The five graphs side by side",
         "",
         "One row per graph. Every MRR is this project's residual + LayerNorm GAT on the graph's validation edges, each true node ranked among "
         "999 candidates drawn from the relation's own training nodes with true edges removed, as for ROBOKOP.",
@@ -469,6 +520,7 @@ def page(data: dict[str, dict]) -> str:
         "## 2. The graphs and what was chosen",
         "",
         *source_table(data),
+        *primekg_handling(data),
         "",
         "## 3. Look-alike structure",
         "",

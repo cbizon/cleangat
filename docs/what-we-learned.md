@@ -1,6 +1,6 @@
 # What we learned
 
-*Written 27 December 2026. A synthesis of the investigations into why these
+*Written 27 December 2026; PrimeKG added 30 December. A synthesis of the investigations into why these
 link predictors score as they do. Each section says what was run and then
 what came out. The step-by-step account is [where-we-are.md](where-we-are.md);
 the figures here are drawn by `python -m cleangat.synthesis` from the result
@@ -18,16 +18,17 @@ files the separate analyses wrote.*
 - **Depending on look-alikes is not special to the GAT.** Every kind of model
   we trained follows the same curve. The GAT is among the worse ones at using it: models that
   learn a free vector per node beat it clearly.
-- **Nor is it special to ROBOKOP, though ROBOKOP is the extreme case.** The
-  same curve appears in Hetionet, ogbl-biokg and FB15k-237, for every model
-  tried. What differs is how many held-out edges have a look-alike: 45% in
-  ROBOKOP, 7% in FB15k-237.
+- **Nor is it special to ROBOKOP.** In Hetionet, ogbl-biokg, PrimeKG and
+  FB15k-237 too, every model tried does better on edges with a look-alike.
+  What differs is how many held-out edges have one: 78% in PrimeKG, 45% in
+  ROBOKOP, 7% in FB15k-237. ROBOKOP is extreme in another way: it has the
+  largest families of near-copies.
 - **Good models do much more than the simple lookup, on every graph; our GAT
-  does not.** DistMult beats the lookup by 0.17 to 0.46. It still follows
-  the same curve, so it looks like better use of likeness, not something
+  clearly does so only on FB15k-237.** DistMult beats the lookup by 0.14 to
+  0.46. It still follows the same curve, so it looks like better use of likeness, not something
   different in kind.
 - **Taking the look-alikes away does not make the models better at the
-  rest.** On edges without one, every model scores between 0.10 and 0.33,
+  rest.** On ROBOKOP edges without one, every model scores between 0.10 and 0.33,
   and one of the largest relations, `regulates`, is at chance for all of
   them.
 
@@ -484,7 +485,7 @@ cannot do is not tested.
 
 ## 6. Do models do more than simple similarity, and does it depend on the graph?
 
-**What was done.** The same comparison on three graphs built by other
+**What was done.** The same comparison on four graphs built by other
 people, beside ROBOKOP.
 
 | Graph | What it is | Nodes | Edges | Relations |
@@ -492,12 +493,20 @@ people, beside ROBOKOP.
 | ROBOKOP | Ours | 316,952 | 7,392,256 | 207 |
 | Hetionet v1.0 | Biomedical, integrated from 29 databases | 47,031 | 2,250,197 | 24 |
 | ogbl-biokg | Biomedical, from the Open Graph Benchmark | 93,773 | 4,762,677 | 51 |
+| PrimeKG | Biomedical, integrated from 20 sources | 129,375 | 4,050,064 | 30 |
 | FB15k-237 | General knowledge, from Freebase | 14,541 | 310,116 | 237 |
 
-- Each was converted to this project's input format. Hetionet and
-  ogbl-biokg were split by node pair, 5% and 5%, as ROBOKOP was. FB15k-237
+- Each was converted to this project's input format. Hetionet,
+  ogbl-biokg and PrimeKG were split by node pair, 5% and 5%, as ROBOKOP was. FB15k-237
   keeps its published split, which has the same property: no held-out edge
   joins two nodes that are directly linked in training.
+- **PrimeKG's edges have no direction**, and its file lists each one both
+  ways. The two were folded into one edge. An edge between two types always
+  points the same way; one between two nodes of the same type (44% of edges,
+  most of them drug to drug) points from the lower node number to the higher,
+  which means nothing. Hetionet lists its undirected edges once in the same
+  way, but they are 10% of it; ogbl-biokg lists such edges both ways. The
+  effect is measured below.
 - Four predictors were run on each graph, trained and scored exactly as on
   ROBOKOP (false edges from the relation's own nodes, 999 candidates from
   the relation's own nodes):
@@ -507,12 +516,12 @@ people, beside ROBOKOP.
     ROBOKOP's, so each node got a fixed random vector plus flags for its
     node type where the graph has types. Trained on Hatteras CPUs until
     validation MRR stopped rising: 15 epochs for Hetionet, 8 for ogbl-biokg,
-    222 for FB15k-237, whose epochs are 67 batches.
+    11 for PrimeKG, 222 for FB15k-237, whose epochs are 67 batches.
   - **DistMult and RotatE**, which use no node inputs. Each at two learning
     rates (0.001 and 0.01), keeping the better by validation, as on ROBOKOP.
     Epochs were set so each graph gets about as many training batches as
-    ROBOKOP's 50 epochs: 165 for Hetionet, 80 for ogbl-biokg, and 600 for
-    FB15k-237.
+    ROBOKOP's 50 epochs: 165 for Hetionet, 80 for ogbl-biokg, 92 for PrimeKG,
+    and 600 for FB15k-237.
 - All four were ranked on every validation edge against the same
   candidates. Then 30,000 validation edges per graph were sampled (all
   17,535 for FB15k-237), each compared with every stand-in to find its best
@@ -521,10 +530,15 @@ people, beside ROBOKOP.
   count its look-alikes.
 - The same sampled edges were also binned by the degree of their nodes, to
   see whether degree explains what overlap appears to.
+- PrimeKG and Hetionet were ranked a second time with one change. When A and
+  B are linked and the edge is stored as A to B, A can still be drawn as a
+  wrong answer for B. The second ranking removes such candidates.
 
-![The lookup and three models on four graphs](figures/learned-graph-models.png)
+![The lookup and three models on five graphs](figures/learned-graph-models.png)
 
-MRR over every validation edge.
+MRR over every validation edge. PrimeKG is shown twice: ranked as every other
+graph was, and with true edges stored the other way removed from the wrong
+answers.
 
 ![The lookup and three models against best stand-in overlap, one panel per graph](figures/learned-graph-lookup.png)
 
@@ -535,32 +549,57 @@ edges are left off.
 
 - **DistMult does, on every graph, by a wide margin**: 0.54 against 0.37 on
   ROBOKOP, 0.58 against 0.28 on Hetionet, 0.66 against 0.20 on ogbl-biokg,
-  0.59 against 0.26 on FB15k-237.
-- **RotatE does too, by less**: ahead of the lookup by 0.08 to 0.20.
+  0.57 against 0.43 on PrimeKG, 0.59 against 0.26 on FB15k-237.
+- **RotatE does too**: ahead of the lookup by 0.08 to 0.20.
 - **The GAT does not, on the biomedical graphs.** It is level with the
   lookup on ROBOKOP (0.39 against 0.37), behind it on Hetionet (0.20
-  against 0.28) and just ahead on ogbl-biokg (0.24 against 0.20). On
-  FB15k-237 it is clearly ahead (0.39 against 0.26).
-- **So the answer depends on the model much more than on the graph.** The
-  ordering DistMult, RotatE, then the GAT and the lookup holds on every
-  graph except that the GAT overtakes the lookup on FB15k-237.
+  against 0.28) and PrimeKG (0.36 against 0.43), and just ahead on
+  ogbl-biokg (0.24 against 0.20). On FB15k-237 it is clearly ahead (0.39
+  against 0.26).
+- **So the answer depends on the model much more than on the graph.**
+  DistMult and RotatE are ahead of the GAT and the lookup on every graph.
+  Which of the last two trails varies.
+- **DistMult and RotatE are level on PrimeKG only because of how its edges
+  are stored** (0.565 and 0.569). DistMult gives "A r B" and "B r A" the same
+  score, so it ranks a true neighbour stored the other way high and is marked
+  wrong. With those candidates removed it scores 0.675 and RotatE 0.602. The
+  GAT and the lookup hardly change (0.360 and 0.428). On Hetionet the same
+  change moves nothing by more than 0.01, and on ROBOKOP it moved DistMult
+  from 0.543 to 0.546.
+- **On PrimeKG the GAT was at its best after one epoch**, and at 0.29 by its
+  seventh. The fall is all in `drug_drug`, a third of the edges. A second
+  seed did the same. We have not looked into why. The lookup is ahead at
+  either epoch.
 
 **What came out: is the better model doing something other than similarity?**
 
 - **Every predictor rises with stand-in overlap, in every graph.** The
-  shapes are alike; the better models sit higher along the whole curve.
+  better models mostly sit higher along the whole curve.
+- **On PrimeKG the three models dip at the last point, 0.8 to 0.9**, and the
+  lookup stops rising. Nine in ten edges there are `drug_drug`. At 0.7 to 0.8
+  two thirds are `anatomy_protein_present`, on which every predictor scores
+  higher. For DistMult most of the dip is the storage effect above: with those
+  candidates removed it goes from 0.86 to 0.78, not from 0.76 to 0.49.
 - **DistMult's lead is where there is a partial stand-in.** Between about
-  0.2 and 0.8 overlap it is 0.2 to 0.5 above the lookup. It gets far more
+  0.2 and 0.8 overlap it is 0.15 to 0.64 above the lookup. It gets far more
   out of a distant look-alike than counting shared neighbours does.
 - **With almost nothing to copy, DistMult is poor too.** Below 0.1 overlap
-  it scores 0.10 on ROBOKOP and 0.07 on Hetionet. (ogbl-biokg and FB15k-237
-  have 0.19 and 0.22 there, on 320 and 2,288 edges.)
+  it scores 0.10 on ROBOKOP, 0.07 on Hetionet and 0.15 on PrimeKG.
+  (ogbl-biokg and FB15k-237 have 0.19 and 0.22 there, on 320 and 2,288
+  edges.)
 - **On edges with no twin, DistMult is well above the lookup everywhere**:
   0.26 against 0.14 on ROBOKOP, 0.40 against 0.15 on Hetionet, 0.30 against
-  0.08 on ogbl-biokg, 0.57 against 0.24 on FB15k-237.
+  0.08 on ogbl-biokg, 0.25 against 0.10 on PrimeKG, 0.57 against 0.24 on
+  FB15k-237.
 - **A relation's MRR still follows its twin share for every predictor** on
-  the biomedical graphs (rank correlation 0.66 to 0.92). On FB15k-237 it is
-  about 0.5 for all four.
+  ROBOKOP, Hetionet and ogbl-biokg (rank correlation 0.66 to 0.92). On
+  FB15k-237 it is about 0.5 for all four.
+- **On PrimeKG that depends on the predictor**: 0.73 for DistMult, 0.54 for
+  the lookup, 0.34 for RotatE and -0.05 for the GAT. Two relations,
+  `anatomy_protein_present` and `drug_drug`, hold 71% of its edges, and 99%
+  of each have a twin. The GAT scores 0.57 and 0.40 on those and 0.04 on the
+  rest. That includes seven relations where at least half of the edges have a
+  twin: it scores 0.01 to 0.10 on them.
 
 Our reading: the stronger models are not escaping the dependence on
 look-alikes. They are using likeness better than a count of shared
@@ -577,6 +616,9 @@ graph (30,000; all 17,535 for FB15k-237). Each bar is a tenth of overlap.
 Darker bars are edges with a twin (overlap 0.5 or more). The dashed line is
 the median. Edges with no stand-in at all are in the first bar.
 
+- **PrimeKG is mostly above 0.5**: 78% of its edges have a twin, the most
+  of any graph, and over a third are between 0.7 and 0.8. Ignoring the
+  direction of edges within a type would make it 80%.
 - **ROBOKOP has two humps**: a third of its edges below 0.2 and a third
   above 0.7, with few between. No other graph has this shape.
 - **Hetionet and ogbl-biokg sit in the middle.** Almost none of their edges
@@ -604,7 +646,9 @@ Best stand-in overlap against degree. The line is the median edge in each
 degree bin; the band holds the middle half.
 
 - **Overlap is only loosely tied to degree.** The rank correlation over
-  edges is between -0.31 and +0.22, and its sign differs between graphs.
+  edges is between -0.31 and +0.45, and its sign differs between graphs.
+- **It is strongest on PrimeKG**, where the median overlap climbs from 0 at
+  degree 1 to 0.7 at 64 and stays there.
 - **ROBOKOP has a spike at degree 16 to 31**, where the median overlap is
   0.84. Away from the spike the median is 0.25 to 0.55. We have not checked
   which nodes sit in the spike; the lipid families of section 7 are the
@@ -620,19 +664,26 @@ MRR against degree. Top: every sampled edge. Bottom: only edges with no
 twin (best stand-in overlap below 0.5), so that most of the difference in
 overlap between bins is taken out.
 
-- **MRR follows overlap much more closely than degree.** Over edges, the
-  rank correlation of an edge's reciprocal rank with its overlap is 0.40 to
+- **MRR follows overlap more closely than degree.** Over edges, the
+  rank correlation of an edge's reciprocal rank with its overlap is 0.32 to
   0.76 for every predictor on every graph. With degree it is between -0.53
-  and +0.19, negative on the biomedical graphs and weakly positive on
-  FB15k-237.
+  and +0.33. It is negative or near zero on ROBOKOP, Hetionet and ogbl-biokg,
+  weakly positive on FB15k-237, and positive on PrimeKG for all but DistMult.
+  For each predictor on each graph, overlap is the stronger of the two.
 - **Where MRR does move with degree, it mostly moves with overlap.** In the
   top row ROBOKOP's curves peak at degree 16 to 31 and ogbl-biokg's
   collapse above 1,000, which are the shapes of the overlap figure above.
-  In the bottom row the ROBOKOP spike is gone for every predictor.
+  PrimeKG's climb between 16 and 255, as overlap does there. In the bottom
+  row the ROBOKOP spike and PrimeKG's climb are gone for every predictor.
+- **DistMult falls on PrimeKG above degree 512**, where nearly every edge has a
+  twin, so overlap does not explain it. RotatE and the lookup do not fall
+  there. Part of it is the storage effect: without those candidates DistMult
+  scores 0.65 and 0.49 in the last two bins, not 0.33 and 0.19.
 - **Degree does matter to DistMult on its own.** Among edges with no twin
   its MRR rises with degree on Hetionet (0.13 at degree 1, 0.44 at 64 to
-  127), on ogbl-biokg (0.09 at 2 to 3, 0.63 at 128 to 255) and on FB15k-237
-  (0.43 at 2 to 3, 0.80 at 128 to 255).
+  127), on ogbl-biokg (0.09 at 2 to 3, 0.63 at 128 to 255), on PrimeKG
+  (0.13 at degree 1, 0.38 at 512 to 1,023) and on FB15k-237 (0.43 at 2 to 3,
+  0.80 at 128 to 255).
   A free vector is learned from the node's edges, so a node with few edges
   has a poorly placed vector. The lookup does not rise this way. On
   ROBOKOP DistMult is flat, 0.2 to 0.3 at every degree.
@@ -645,12 +696,12 @@ overlap between bins is taken out.
   for all four above degree 2,000, where almost no edge has a twin.
 
 Our reading: degree is not the hidden cause behind the overlap curves.
-Overlap sorts the edges far better, and most of what degree shows is
+Overlap sorts the edges better, and most of what degree shows is
 overlap showing through. Degree adds two things of its own: models with
 free vectors need edges to place a node, and text helps a node that has
 few.
 
-![With and without a look-alike, and the overlap curve, in four graphs](figures/learned-graphs.png)
+![With and without a look-alike, and the overlap curve, in five graphs](figures/learned-graphs.png)
 
 The GAT only. Left: its MRR on held-out edges with a twin (filled) and
 without (hollow). Right: its MRR by best stand-in overlap. ROBOKOP is shown
@@ -663,28 +714,34 @@ sharing at least half their edges). Right: within ROBOKOP, the typical
 number for each family of node.
 
 - **How many held-out edges have a twin differs a great deal**: 45% in
-  ROBOKOP, 41% in Hetionet, 59% in ogbl-biokg, 7% in FB15k-237.
+  ROBOKOP, 41% in Hetionet, 59% in ogbl-biokg, 78% in PrimeKG, 7% in
+  FB15k-237.
 - **FB15k-237 is the odd one out.** Nearly all its score is earned on edges
   without a twin, and every predictor does well there: even the lookup gets
   0.24, and DistMult 0.57.
-- **ROBOKOP alone has a large mass of nodes with a thousand or more
-  look-alikes**: 16% of its nodes, under 1% elsewhere. It is also the graph
-  where the lookup comes closest to the best model.
-- **Those are the lipid families.** A typical lipid chemical has 13,906
+- **ROBOKOP has by far the most nodes with a thousand or more look-alikes**:
+  16% of its nodes, against 4% in PrimeKG and under 1% elsewhere. It is also
+  the graph where the lookup comes closest to the best model, once PrimeKG is
+  ranked without the candidates stored the other way (behind by 0.17 on
+  ROBOKOP and 0.25 on PrimeKG; as first ranked, PrimeKG is closer, at 0.14).
+- **In ROBOKOP those are the lipid families.** A typical lipid chemical has 13,906
   look-alikes; a typical gene, disease or GO term has none.
 - **ogbl-biokg has its own version**: 21,941 Gene Ontology terms that mostly
   link to the same root.
+- **So does PrimeKG**: 9,885 genes expressed in mostly the same tissues, and
+  2,145 drugs that interact with many of the same drugs.
 - **Replacing ROBOKOP's text with fixed random vectors costs the GAT about
   0.09 overall** (0.386 to 0.298): 0.10 on edges with a twin (0.627 to
   0.528) and 0.08 on edges without (0.187 to 0.111).
 
 Caveats: one seed per run. The learning rate was chosen from two values;
-0.001 won for both models on all three new graphs. Both ogbl-biokg embedding
+0.001 won for both models on all four new graphs. Both ogbl-biokg embedding
 runs peaked within their last four epochs, so they had not levelled off and
 are if anything low. With the lookup's threshold tuned per graph it scores
-0.39, 0.33, 0.25 and 0.27, which changes none of the comparisons with
-DistMult or RotatE and puts it level with or ahead of the GAT on all three
-biomedical graphs. Only the residual GAT was run on the other graphs, not
+0.39 on ROBOKOP, 0.33 on Hetionet, 0.25 on ogbl-biokg, 0.48 on PrimeKG and
+0.27 on FB15k-237, which changes none of the comparisons with DistMult or
+RotatE and puts it level with or ahead of the GAT on all four biomedical
+graphs. Only the residual GAT was run on the other graphs, not
 the node-vector variants.
 
 **A note on comparing with published scores.** Trained as above, the
@@ -695,8 +752,8 @@ beside a published R-GCN's 0.25. So the code is sound, and the MRRs in this
 document are on an easier, type-restricted task than published ones and
 cannot be compared with them.
 
-**Not done.** PrimeKG: its only official source, Harvard Dataverse, refused
-the download for a day. The loader is written.
+**Not done.** OptimusKG, PrimeKG's successor: Harvard Dataverse refused the
+download. The loader is written.
 
 ## 7. Why the lipids
 
@@ -744,7 +801,7 @@ our labels did not reach, and a second training run uses different ones.
 edge-averaged MRR mostly measures how redundant the graph is. Two cheap
 additions make a score interpretable: the same number for a similarity
 lookup, and the score split by whether the edge has a look-alike. A model is
-only interesting where it beats the lookup. DistMult does, on all four
+only interesting where it beats the lookup. DistMult does, on all five
 graphs; the GAT, the model this project set out to interpret, mostly does
 not.
 
@@ -768,7 +825,6 @@ the node it replaces, where everything we trained is poor.
   the information, or none of these models can use it.
 - **How much is tuning.** One seed and little tuning per model. The ordering
   of model families is large enough to trust; small gaps are not.
-- **PrimeKG.**
 - **Unseen nodes.** Nothing here tests prediction for a node absent from
   training, where free vectors cannot work at all. The edges with no
   stand-in are the nearest thing we have, and there the models that read

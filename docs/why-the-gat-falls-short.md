@@ -15,7 +15,8 @@ nodes. Two things needed explaining:
    knowledge, but not on ROBOKOP?** The idea to test: ROBOKOP is full of
    near-identical nodes, and they overwhelm the GAT.
 2. **What is DistMult doing right?** It has no message passing and beats
-   everything else on every graph. The idea to test: message passing is the
+   everything else on every graph tried, except that RotatE draws level on
+   PrimeKG as first ranked ([section 6](what-we-learned.md)). The idea to test: message passing is the
    handicap.
 
 ## The short version

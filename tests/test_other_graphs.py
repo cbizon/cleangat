@@ -76,7 +76,7 @@ def test_findings_quote_the_results(results_dir):
     text = "\n".join(findings(data, rows))
     assert text.startswith("## The answer")
     assert f"FB15k-237 {rows[1]['correlation_with_twin_share']:.2f}" in text and "ROBOKOP not run" in text
-    assert "PrimeKG is not done" in text and "OptimusKG is not done" in text and "has no per-edge ranks yet" in text
+    assert "PrimeKG is not done" not in text and "OptimusKG is not done" in text and "has no per-edge ranks yet" in text
 
 
 def test_best_epoch_and_number():
@@ -110,3 +110,26 @@ def test_main_writes_page_and_figures(results_dir, tmp_path):
     assert (docs / "figures" / "other-graphs-relations.png").stat().st_size > 10_000
     with pytest.raises(FileNotFoundError):
         main(["--results-dir", str(tmp_path / "nothing"), "--docs-dir", str(docs)])
+
+
+def test_primekg_findings_come_from_its_results(results_dir):
+    """PrimeKG's own paragraphs: what its two large relations hold, and what folding its undirected edges does."""
+    look = json.loads((results_dir / "fb15k237" / "lookalikes.json").read_text())
+    names = ["anatomy_protein_present", "drug_drug", *(f"other_{i}" for i in range(len(look["relations_reported"]) - 2))]
+    for relation, name, share in zip(look["relations_reported"], names, [0.9, 0.8] + [0.6] * len(names)):
+        relation.update(name=name, twin_share=share)
+    scores = look["scores"]["gat_residual"]
+    look["scores"]["similarity"] = scores
+    look["held_out"]["ignoring_direction"] = {"share_of_train": 0.44, "with_twin": 0.81}
+    directory = results_dir / "primekg"
+    directory.mkdir()
+    drug = str(look["relations_reported"][1]["id"])
+    for name in ("lookalikes", "direction_primekg", "reversed_primekg"):
+        (directory / f"{name}.json").write_text(json.dumps(look))
+    (directory / "provenance.json").write_text(json.dumps({"notes": {"edge_rows": 8100498}}))
+    (directory / "metrics_residual_layernorm.jsonl").write_text(
+        "\n".join(json.dumps({"epoch": e, "seconds": 1.0, "valid": {"mrr": m, "per_relation_mrr": {drug: m}}}) for e, m in ((1, 0.41), (2, 0.13))) + "\n")
+    text = page(load(results_dir))
+    assert "**PrimeKG is mostly two relations.**" in text and "at least half of the held-out edges have a look-alike" in text
+    assert "8,100,498 rows" in text and "44% of training edges" in text and "81% with the direction" in text and "from 0.41 to 0.13" in text
+    assert "not finished: it could not be downloaded yet" in text, "OptimusKG is still reported as missing"

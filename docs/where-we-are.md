@@ -827,31 +827,35 @@ tested; node text is the obvious candidate. Limits: one GAT run and seed,
 sampled candidates, one definition of likeness.
 ### 9.8 Is it a ROBOKOP problem? The mechanism is general; the size of it is not.
 
-The look-alike analysis was repeated on three graphs built by other people,
+The look-alike analysis was repeated on four graphs built by other people,
 each converted to this project's input format with random node vectors and
-trained with the same GAT: Hetionet and ogbl-biokg (biomedical) and FB15k-237
-(Freebase). PrimeKG and its successor OptimusKG were planned and are waiting:
-both are published only on Harvard Dataverse, which was down (it expects to be
-back by 4 January 2027).
+trained with the same GAT: Hetionet, ogbl-biokg and PrimeKG (biomedical) and
+FB15k-237 (Freebase). PrimeKG was added on 30 December 2026 from a local copy.
+Its successor OptimusKG was planned and is waiting: it is published only on
+Harvard Dataverse, which was down (it expects to be back by 4 January 2027).
 
 - **Every graph shows the mechanism.** A held-out edge is predicted better the
-  closer its best look-alike in training, and a relation's MRR follows its
-  share of held-out edges with a look-alike (rank correlation 0.81 ROBOKOP,
-  0.79 Hetionet, 0.66 ogbl-biokg, 0.53 FB15k-237), not its size (0.34, 0.18
-  and -0.12; in ogbl-biokg size and look-alike share cannot be told apart).
+  closer its best look-alike in training.
+- **A relation's MRR follows its share of held-out edges with a look-alike in
+  every graph but PrimeKG** (rank correlation 0.81 ROBOKOP, 0.79 Hetionet, 0.66
+  ogbl-biokg, 0.53 FB15k-237), not its size (0.34, 0.18 and -0.12; in
+  ogbl-biokg size and look-alike share cannot be told apart). In PrimeKG it is
+  -0.05: the GAT scores 0.57 and 0.40 on the two relations that hold 71% of the
+  edges and 0.04 on the rest.
 - **How much of the score it accounts for depends on the graph.** Held-out
   edges with a look-alike: 45% in ROBOKOP, 41% in Hetionet, 59% in ogbl-biokg,
-  7% in FB15k-237. MRR on the edges without one is 48%, 60%, 40% and 93% of
-  the headline.
+  78% in PrimeKG, 7% in FB15k-237. MRR on the edges without one is 48%, 60%,
+  40%, 11% and 93% of the headline.
 - **ROBOKOP has the most extreme redundancy, but it is not alone.** 16% of its
-  nodes have 1,000 or more look-alikes, against almost none elsewhere, and a
+  nodes have 1,000 or more look-alikes, against 4% in PrimeKG and almost none elsewhere, and a
   fifth of its held-out edges have a look-alike that is 80% the same, where
   MRR is above 0.8. ogbl-biokg comes close in another way: its largest family
-  is 21,941 Gene Ontology terms (ROBOKOP 28,810, Hetionet 295, FB15k-237 673).
-  The three biomedical graphs are much alike; FB15k-237 is the one that
-  differs.
+  is 21,941 Gene Ontology terms (ROBOKOP 28,810, PrimeKG 9,885, Hetionet 295, FB15k-237
+  673). FB15k-237, the one graph that is not biomedical, has far fewer edges
+  with a look-alike than the other four.
 - **Hetionet looks like ROBOKOP without the lipid block.** There the plain
-  similarity baseline beats the GAT, 0.28 against 0.20.
+  similarity baseline beats the GAT, 0.28 against 0.20. It does on PrimeKG
+  too, 0.43 against 0.36.
 - **Without text, ROBOKOP looks like Hetionet.** The ROBOKOP model trained on
   random vectors scores 0.30 against 0.39, and 0.11 against 0.19 on edges
   without a look-alike (Hetionet: 0.12). Proportionally, text helps most where there
@@ -972,7 +976,11 @@ free-vector model behaves the same.
 
 ### 9.11 Why does DistMult win? Free vectors, started small, scored by a product.
 
-DistMult beats the GAT, RotatE and the similarity lookup on all four graphs.
+DistMult beats the GAT and the similarity lookup on all five graphs, and
+RotatE on all but PrimeKG, where the two are level (0.565 and 0.569). That tie
+comes from storing PrimeKG's undirected edges one way: with true edges stored
+the other way removed from the wrong answers it is 0.675 against 0.602
+([what we learned](what-we-learned.md), section 6).
 What our DistMult is: one free vector of 256 numbers per node and per
 relation, scored by `sum of e_s * w_r * e_o`, trained with the GAT's loss and
 negatives on all 6.65 million training edges of the filtered ROBOKOP for 50
