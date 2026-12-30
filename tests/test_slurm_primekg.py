@@ -81,15 +81,30 @@ def test_finish_stops_when_a_rank_file_is_missing_and_a_stage_must_be_named(tmp_
 
 
 def test_reversed_ranks_every_predictor_without_the_reversed_candidates(tmp_path):
-    done, jobs, root = run(tmp_path, "reversed")
+    graphs = ("primekg", "hetionet", "ogbl_biokg", "fb15k237")
+    done, jobs, root = run(tmp_path, "reversed", *graphs)
     assert done.returncode == 0, done.stderr
-    assert len(jobs) == 2 * (3 + 16 + 1 + 1)
-    for graph in ("primekg", "hetionet"):
+    assert len(jobs) == len(graphs) * (3 + 16 + 1 + 1)
+    for graph in graphs:
         ranked = [f"reversed-{graph}-{model}" for model in ("gat", "distmult", "rotate")]
         lookups = [f"reversed-{graph}-lookup-{shard}" for shard in range(16)]
         assert all("--filter-reversed" in jobs[name][2] for name in ranked + lookups)
+        assert all(any(word.startswith("--best-of=") and (graph in word or graph == "primekg") for word in jobs[name][2]) for name in ranked)
         assert jobs[f"reversed-{graph}-merge"][0] == lookups
         after, module, argv = jobs[f"reversed-{graph}-look"]
         assert after == [*ranked, f"reversed-{graph}-merge"] and module == "cleangat.graph_lookalikes"
         written = {word.removeprefix("--ranks-output=") for name in ranked for word in jobs[name][2] if word.startswith("--ranks-output=")}
         assert {word.split("=", 1)[1] for word in argv if word.endswith(".npz")} == written | {f"{root}/ranks/reversed_{graph}_lookup.npz"}
+
+
+def test_reversed_on_robokop_runs_only_the_lookup_and_reads_the_earlier_ranks(tmp_path):
+    done, jobs, root = run(tmp_path, "reversed", "robokop")
+    assert done.returncode == 0, done.stderr
+    assert len(jobs) == 64 + 1 + 1
+    after, _, argv = jobs["reversed-robokop-look"]
+    assert after == ["reversed-robokop-merge"]
+    assert [word for word in argv if "distmult/probe/reversed/" in word] == [f"{name}=/home/bizon/cleangat/distmult/probe/reversed/{file}.npz"
+                                                                          for name, file in (("gat_residual", "gat"), ("distmult", "distmult"), ("rotate", "rotate"))]
+    for wrong in ([], ["no_such_graph"]):
+        done, jobs, _ = run(tmp_path, "reversed", *wrong)
+        assert done.returncode != 0 and not jobs

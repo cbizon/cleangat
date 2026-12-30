@@ -12,7 +12,8 @@
 # Run on the login node from the checkout, one stage at a time:
 #   slurm/hatteras/primekg.sh start     # train the GAT; train and rank RotatE and DistMult; run the similarity lookup
 #   slurm/hatteras/primekg.sh finish    # once the GAT is done: rank its best epoch, then analyse every predictor
-#   slurm/hatteras/primekg.sh reversed  # rank everything again without the candidates that pointing undirected edges leaves in
+#   slurm/hatteras/primekg.sh reversed GRAPH...   # rank everything again without the candidates that pointing undirected edges leaves in,
+#                                                 # for any of primekg, hetionet, ogbl_biokg, fb15k237 and robokop
 #
 # The GAT is given more epochs than it needs and is cancelled by hand once its validation MRR has stopped rising,
 # as for the other graphs, which is why ranking it is a stage of its own.
@@ -78,34 +79,43 @@ finish)
   ;;
 reversed)
   # An undirected edge A-B kept only as "A r B" leaves A a candidate for "B r ?", although the two are linked in training. These ranks drop
-  # such candidates. Hetionet lists its undirected edges once as well, so it is ranked both ways too.
+  # such candidates. ROBOKOP's three models were ranked this way by hatteras/distmult.sh, so only its lookup is run here.
   OTHER=${OTHER:-/home/bizon/cleangat/other-graphs}
-  KGE=${KGE:-/home/bizon/cleangat/node-vectors/runs/kge/hetionet}
-  for graph in primekg hetionet; do
-    if [[ $graph == primekg ]]; then
-      inputs=$INPUTS gat=$RUNS/residual_layernorm distmult=$RUNS/distmult_lr0.001 rotate=$RUNS/rotate_lr0.001
-    else
-      inputs=$OTHER/inputs/hetionet gat=$OTHER/runs/hetionet/residual_layernorm distmult=$KGE/distmult_lr0.001 rotate=$KGE/rotate_lr0.001
-    fi
+  KGE=${KGE:-/home/bizon/cleangat/node-vectors/runs/kge}
+  PROBE=${PROBE:-/home/bizon/cleangat/distmult/probe/reversed}
+  shift
+  [[ $# -gt 0 ]] || { echo "usage: $0 reversed GRAPH..." >&2; exit 1; }
+  for graph in "$@"; do
+    models="gat distmult rotate" shard_count=$SHARDS
+    case $graph in
+    primekg) inputs=$INPUTS gat=$RUNS/residual_layernorm distmult=$RUNS/distmult_lr0.001 rotate=$RUNS/rotate_lr0.001 ;;
+    hetionet | ogbl_biokg | fb15k237)
+      inputs=$OTHER/inputs/$graph gat=$OTHER/runs/$graph/residual_layernorm distmult=$KGE/$graph/distmult_lr0.001 rotate=$KGE/$graph/rotate_lr0.001 ;;
+    robokop) inputs=$OTHER/inputs/robokop models="" shard_count=64 ;;
+    *) echo "unknown graph $graph" >&2; exit 1 ;;
+    esac
     done_first=""
-    for model in gat distmult rotate; do
+    for model in $models; do
       done_first="$done_first:$(submit "reversed-$graph-$model" - 16 48G cleangat.evaluate --inputs-dir="$inputs" --best-of="${!model}" --split=valid --device=cpu --filter-reversed \
                                 --output="$RANKS/reversed_${graph}_$model.json" --ranks-output="$RANKS/reversed_${graph}_$model.npz")"
     done
     shards=""
-    for shard in $(seq 0 $((SHARDS - 1))); do
+    for shard in $(seq 0 $((shard_count - 1))); do
       shards="$shards:$(submit "reversed-$graph-lookup-$shard" - 1 64G cleangat.similarity run --inputs-dir "$inputs" --shards-dir "$RANKS/reversed-$graph-shards" \
-                        --split valid --num-shards $SHARDS --shard "$shard" --filter-reversed)"
+                        --split valid --num-shards $shard_count --shard "$shard" --filter-reversed)"
     done
     merged=$(submit "reversed-$graph-merge" "${shards#:}" 1 64G cleangat.similarity merge --inputs-dir "$inputs" --shards-dir "$RANKS/reversed-$graph-shards" --split valid \
-             --num-shards $SHARDS --output "$RANKS/reversed_${graph}_lookup.npz" --summary "$RANKS/reversed_${graph}_lookup_summary.json")
-    submit "reversed-$graph-look" "${done_first#:}:$merged" 4 64G cleangat.graph_lookalikes --inputs-dir "$inputs" --skip-nodes \
-           --ranks "gat_residual=$RANKS/reversed_${graph}_gat.npz" "distmult=$RANKS/reversed_${graph}_distmult.npz" "rotate=$RANKS/reversed_${graph}_rotate.npz" \
+             --num-shards $shard_count --output "$RANKS/reversed_${graph}_lookup.npz" --summary "$RANKS/reversed_${graph}_lookup_summary.json")
+    from=$RANKS/reversed_${graph}_
+    [[ $graph == robokop ]] && from=$PROBE/
+    done_first="$done_first:$merged"
+    submit "reversed-$graph-look" "${done_first#:}" 4 64G cleangat.graph_lookalikes --inputs-dir "$inputs" --skip-nodes \
+           --ranks "gat_residual=${from}gat.npz" "distmult=${from}distmult.npz" "rotate=${from}rotate.npz" \
            --similarity "similarity=$RANKS/reversed_${graph}_lookup.npz" --output "$RESULTS/reversed_$graph.json"
   done
   ;;
 *)
-  echo "usage: $0 start|finish|reversed" >&2
+  echo "usage: $0 start|finish|reversed GRAPH..." >&2
   exit 1
   ;;
 esac
