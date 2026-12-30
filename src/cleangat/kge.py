@@ -41,6 +41,7 @@ from torch_geometric.nn.kge import DistMult, KGEModel, RotatE
 
 from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, Scorer, sampled_ranking
 from cleangat.graph_data import KnownTriples, RelationPools, Triples, load_inputs
+from cleangat.model import NODE_VECTOR_INITS
 from cleangat.train import CHECKPOINT_NAME, pick_device, sample_negatives
 
 MODELS = ("rotate", "distmult", "mlp")
@@ -80,20 +81,32 @@ class KGEConfig:
     seed: int = 0
     device: str = "auto"
     max_batches_per_epoch: int | None = None
+    # How the node vectors start. None is each model's own: PyTorch Geometric's small uniform draw for RotatE and DistMult,
+    # a standard normal for the free vectors under the scorer. "normal" and "xavier" (model.NODE_VECTOR_INITS) set it for any model.
+    node_init: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self) | {"inputs_dir": str(self.inputs_dir), "output_dir": str(self.output_dir)}
 
 
-def build_kge(model: str, num_nodes: int, num_relations: int, dim: int, margin: float) -> KGEModel | FreeVectorScorer:
+def build_kge(model: str, num_nodes: int, num_relations: int, dim: int, margin: float, node_init: str | None = None) -> KGEModel | FreeVectorScorer:
     """Sparse gradients: a batch touches a few thousand of the node vectors, and a dense step would rewrite all of them."""
+    if node_init is not None and node_init not in NODE_VECTOR_INITS:
+        raise ValueError(f"Unknown node_init {node_init!r}; expected one of {NODE_VECTOR_INITS}")
     if model == "rotate":
-        return RotatE(num_nodes, num_relations, dim, margin=margin, sparse=True)
-    if model == "distmult":
-        return DistMult(num_nodes, num_relations, dim, sparse=True)
-    if model == "mlp":
-        return FreeVectorScorer(num_nodes, num_relations, dim)
-    raise ValueError(f"Unknown model {model!r}; expected one of {MODELS}")
+        built = RotatE(num_nodes, num_relations, dim, margin=margin, sparse=True)
+    elif model == "distmult":
+        built = DistMult(num_nodes, num_relations, dim, sparse=True)
+    elif model == "mlp":
+        built = FreeVectorScorer(num_nodes, num_relations, dim)
+    else:
+        raise ValueError(f"Unknown model {model!r}; expected one of {MODELS}")
+    if node_init is not None:
+        start = torch.nn.init.normal_ if node_init == "normal" else torch.nn.init.xavier_uniform_
+        for name, weight in built.named_parameters():
+            if name.startswith("node_emb"):
+                start(weight)
+    return built
 
 
 def load_kge(saved: dict, device: torch.device) -> Scorer:
@@ -157,7 +170,8 @@ def train_kge(config: KGEConfig) -> dict:
     pools = RelationPools.from_train(train, inputs.num_relations)
 
     torch.manual_seed(config.seed)
-    model_config = {"model": config.model, "num_nodes": inputs.num_nodes, "num_relations": inputs.num_relations, "dim": config.dim, "margin": config.margin}
+    model_config = {"model": config.model, "num_nodes": inputs.num_nodes, "num_relations": inputs.num_relations, "dim": config.dim, "margin": config.margin,
+                    "node_init": config.node_init}
     model = build_kge(**model_config).to(device)
     optimizer = optimizers(model, config.learning_rate)
     rng = np.random.default_rng(config.seed)
@@ -198,6 +212,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=int, default=defaults.seed)
     parser.add_argument("--device", default=defaults.device)
     parser.add_argument("--max-batches-per-epoch", type=int, default=None)
+    parser.add_argument("--node-init", choices=NODE_VECTOR_INITS, default=None, help="how the node vectors start; by default each model's own")
 
 
 def main(argv: list[str] | None = None) -> None:

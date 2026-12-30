@@ -970,6 +970,70 @@ explain why the GAT is weak on the rest of ROBOKOP. Not checked: why
 bystander copies hurt, why the GAT cannot use a clone twin, and whether a
 free-vector model behaves the same.
 
+### 9.11 Why does DistMult win? Free vectors, started small, scored by a product.
+
+DistMult beats the GAT, RotatE and the similarity lookup on all four graphs.
+What our DistMult is: one free vector of 256 numbers per node and per
+relation, scored by `sum of e_s * w_r * e_o`, trained with the GAT's loss and
+negatives on all 6.65 million training edges of the filtered ROBOKOP for 50
+epochs, 90 seconds each on 16 CPU cores. It is cheap because negatives and
+ranking candidates are sampled; it has not been run on the unfiltered graph
+(5.1 million nodes, 91 million edges) or with full ranking.
+
+Each explanation was tested by changing one thing. ROBOKOP validation MRR,
+every validation edge:
+
+| Model | Learning rate 0.001 | 0.01 |
+|---|---|---|
+| Free vector + text per node, small start, product score, no layers | 0.562 | |
+| DistMult (free vector, small start, product score) | 0.543 | 0.520 |
+| GAT over free vectors + text, small start, product score | 0.531 | |
+| Free vector + text, large start, product score, no layers | 0.511 | |
+| Free vectors, small start, MLP scorer | 0.490 | 0.506 |
+| GAT over free vectors + text, large start, MLP scorer | 0.464 | |
+| GAT over text, product score | 0.390 | |
+| GAT over text, MLP scorer | 0.386 | |
+| DistMult from a large start | 0.382 | |
+| GAT over free vectors, no text, large start, MLP scorer | 0.361 | |
+| Free vectors, large start, MLP scorer | 0.360 | 0.484 |
+
+Blank: not run. No GAT was tried at a second rate.
+
+"Small start" is PyTorch Geometric's draw for DistMult's vectors, about 400
+times smaller than PyTorch's default for an embedding table ("large"). Runs
+with no layers had 50 epochs and the GATs 20; each is at its best epoch.
+
+- **A free vector per node, started small, is the main thing.** Scored by
+  the product, it takes the GAT from 0.386 to 0.531 with its layers in place.
+  The plain GAT does not fit its training edges: ranked like held-out edges they score
+  0.40, against 0.78 for DistMult. Models order the same way on training
+  edges as on held-out ones.
+- **The start matters as much as the vector.** At a rate of 0.001 a small
+  start is worth 0.16 under the product and 0.13 under the MLP, and from a
+  large start neither beats the plain GAT. A rate of 0.01 makes up most of it
+  for the MLP.
+- **The product score beats the MLP by 0.05 at the same rate** from a small
+  start (0.04 with each at its better rate), and by 0.02 from a large one.
+- **Message passing over free vectors does not help on any of the three
+  graphs tested.** It costs 0.06 to 0.09 on FB15k-237 and Hetionet. On
+  ROBOKOP it is 0.531 against 0.562 without layers, but the no-layer model
+  had 50 epochs and the layered one 20; at epoch 20 the no-layer model was at
+  0.545 on the validation sample against the layered one's best of 0.530, so
+  about half the gap is training length and the rest is close to seed noise.
+  Layers do help on the 2% of edges with no stand-in (0.60 against 0.49).
+- **Not the reason:** symmetry or our ranking (removing the candidates a
+  symmetric score must get wrong moves DistMult by 0.003), training budget
+  (it passes the GAT's best in its third epoch), size (32 numbers per node
+  match the GAT's 256), or a better sense of likeness (a lookup over the
+  GAT's own vectors scores 0.416, above the GAT).
+- **The best model here keeps the text.** A free vector added to the node's
+  text, with no layers, scores 0.562 on validation and test, and 0.49 on
+  edges with no stand-in, where DistMult scores 0.16 and the GAT 0.65.
+- Limits: one seed per run; two GAT seeds differ by about 0.01. The GATs had
+  one learning rate and the free-vector models two.
+
+Detail: [pilot/distmult.md](pilot/distmult.md).
+
 ## 10. Where this leaves the project, and what needs deciding
 
 **What now looks settled:**
@@ -1101,6 +1165,7 @@ free-vector model behaves the same.
   [whether likeness alone does as well as the GAT](pilot/similarity-baseline.md),
   [the same analysis on other graphs](pilot/other-graphs.md),
   [other kinds of model on the same edges](pilot/other-models.md),
+  [why DistMult wins](pilot/distmult.md),
   [what a second seed and a no-text run show](pilot/runs.md),
   [what "already clean" can mean](pilot/clean.md) with its tables for
   [relations](pilot/relations.md) and [seed-stable directions](pilot/stable.md),

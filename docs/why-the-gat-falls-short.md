@@ -389,9 +389,9 @@ message passing to be useful, though layers add to it there.
 
 ## Where the detail is
 
-Each investigation has its own page, on its own branch, not yet merged:
+Each investigation has its own page:
 
-- `docs/pilot/graph-surgery.md` on `claude/graph-surgery-f418bc`: every dose
+- [Changing the graphs](pilot/graph-surgery.md): every dose
   and thinning, including three thinnings not described here.
-- `docs/pilot/distmult.md` on `claude/distmult-9efc98`: vector sizes,
+- [Taking DistMult apart](pilot/distmult.md): vector sizes,
   relation-by-relation results, and the full grid on FB15k-237.

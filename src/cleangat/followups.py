@@ -9,7 +9,7 @@ Nothing is computed here beyond reading those files. All are under ``data/``:
   - ``distmult/train_fit/train_ranks_<model>.json``   ``cleangat.evaluate`` on 100,000 edges each model was trained on
   - ``other_graphs/models/<graph>.json``   the unchanged graphs, for their overlap distributions
 
-The two investigations live on their own branches, with the code that made these files.
+The code that made them is in ``cleangat.graph_surgery*`` and ``cleangat.distmult_*``.
 """
 
 import argparse

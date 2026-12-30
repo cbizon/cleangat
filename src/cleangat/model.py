@@ -22,6 +22,12 @@ channel's negative pole means something to the model.
 Scorer: an MLP over ``[h_s ; h_o ; relation embedding]``; asymmetric, and it
 scores the forward edge types only.
 
+``scorer="distmult"`` swaps that for DistMult's score over the same final
+vectors: ``sum_d h_s[d] * w_r[d] * h_o[d]``, one weight vector ``w_r`` of the
+encoder's width per relation and no other parameter. It is symmetric in the
+two nodes. With it the model differs from ``cleangat.kge``'s DistMult only in
+where a node's vector comes from, which is what it is there to test.
+
 ``encoder="rgcn"`` swaps the layer for a relational GCN (TypedRGCNConv) and
 changes nothing else: same inputs, same residual and LayerNorm flags, same
 scorer. It is there to ask whether a result is the GAT's or any such
@@ -44,6 +50,10 @@ from torch_geometric.utils import softmax
 
 
 ENCODERS = ("gat", "rgcn")
+SCORERS = ("mlp", "distmult")
+# "normal" is a standard normal draw per number, PyTorch's default for an embedding. "xavier" is what PyTorch Geometric's DistMult
+# and RotatE use: uniform within sqrt(6 / (nodes + width)), which for ROBOKOP is 400 times smaller.
+NODE_VECTOR_INITS = ("normal", "xavier")
 
 
 @dataclass(frozen=True)
@@ -61,8 +71,14 @@ class ModelConfig:
     num_bases: int = 8  # rgcn only
     node_vectors: int = 0  # a learned vector for each of this many nodes, added to the input; 0 for none
     features: bool = True  # whether the node's own features (text, categories) are read
+    scorer: str = "mlp"  # or "distmult"
+    node_vector_init: str = "normal"  # or "xavier": how the learned node vectors start
 
     def __post_init__(self):
+        if self.node_vector_init not in NODE_VECTOR_INITS:
+            raise ValueError(f"Unknown node_vector_init {self.node_vector_init!r}; expected one of {NODE_VECTOR_INITS}")
+        if self.scorer not in SCORERS:
+            raise ValueError(f"Unknown scorer {self.scorer!r}; expected one of {SCORERS}")
         if self.encoder not in ENCODERS:
             raise ValueError(f"Unknown encoder {self.encoder!r}; expected one of {ENCODERS}")
         if self.encoder == "gat" and self.hidden % self.heads:
@@ -195,18 +211,26 @@ class GATLinkPredictor(nn.Module):
         # h_0 is the projected features, a learned vector per node, or their sum.
         self.input_proj = nn.Linear(config.in_dim, config.hidden) if config.features else None
         self.node_emb = nn.Embedding(config.node_vectors, config.hidden) if config.node_vectors else None
+        if self.node_emb is not None and config.node_vector_init == "xavier":
+            nn.init.xavier_uniform_(self.node_emb.weight)
         if config.encoder == "gat":
             layers = (TypedGATv2Conv(config.hidden, config.heads, config.num_message_types) for _ in range(config.layers))
         else:
             layers = (TypedRGCNConv(config.hidden, config.num_message_types, config.num_bases) for _ in range(config.layers))
         self.convs = nn.ModuleList(layers)
         self.norms = nn.ModuleList(nn.LayerNorm(config.hidden) for _ in range(config.layers)) if config.layernorm else None
-        self.rel_emb = nn.Embedding(config.num_relations, config.rel_dim)
-        self.scorer = nn.Sequential(
-            nn.Linear(2 * config.hidden + config.rel_dim, config.scorer_hidden),
-            nn.ELU(),
-            nn.Linear(config.scorer_hidden, 1),
-        )
+        if config.scorer == "distmult":
+            self.rel_emb = nn.Embedding(config.num_relations, config.hidden)
+            # Small, so the first logits are near zero whatever the size of the node vectors, as in a DistMult started from small vectors.
+            nn.init.normal_(self.rel_emb.weight, std=1.0 / config.hidden)
+            self.scorer = None
+        else:
+            self.rel_emb = nn.Embedding(config.num_relations, config.rel_dim)
+            self.scorer = nn.Sequential(
+                nn.Linear(2 * config.hidden + config.rel_dim, config.scorer_hidden),
+                nn.ELU(),
+                nn.Linear(config.scorer_hidden, 1),
+            )
 
     def pre_activation(self, layer: int, conv_out: torch.Tensor) -> torch.Tensor:
         """The unit values ``z`` for ``layer`` (0-based) from its conv output."""
@@ -219,7 +243,7 @@ class GATLinkPredictor(nn.Module):
 
     @property
     def dtype(self) -> torch.dtype:
-        return self.scorer[0].weight.dtype
+        return self.rel_emb.weight.dtype
 
     def initial_state(self, x: torch.Tensor | None, node_ids: torch.Tensor | None = None) -> torch.Tensor:
         """``h_0``: what a node is before any layer reads its neighbours.
@@ -271,13 +295,20 @@ class GATLinkPredictor(nn.Module):
         one term per side. Projecting every node once and then adding pairs
         scores millions of candidate edges for the cost of one matrix product
         per node, which is what ranking under many interventions needs.
+
+        DistMult's score has no such layer: the vectors are returned as they
+        are, and ``score_projected`` multiplies them.
         """
+        if self.scorer is None:
+            return h_src, h_dst
         weight = self.scorer[0].weight
         hidden = self.config.hidden
         return h_src @ weight[:, :hidden].T, h_dst @ weight[:, hidden : 2 * hidden].T
 
     def score_projected(self, src_part: torch.Tensor, dst_part: torch.Tensor, rel: torch.Tensor) -> torch.Tensor:
         """Logits from ``project_for_scoring`` outputs, row-aligned with ``rel``."""
+        if self.scorer is None:
+            return (src_part * self.rel_emb(rel) * dst_part).sum(-1)
         first = self.scorer[0]
         rel_part = self.rel_emb(rel) @ first.weight[:, 2 * self.config.hidden :].T + first.bias
         return self.scorer[2](F.elu(src_part + dst_part + rel_part)).squeeze(-1)

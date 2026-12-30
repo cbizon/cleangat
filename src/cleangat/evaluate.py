@@ -254,6 +254,31 @@ def best_checkpoint(run_dir: Path) -> Path:
     return path
 
 
+def load_scorer(inputs: "GraphInputs", checkpoint_path: "Path", device: "torch.device") -> tuple[Scorer, dict, "GraphInputs"]:
+    """A checkpoint of any kind this package trains as a ``Scorer``; also its saved contents and the inputs its run saw.
+
+    A GNN checkpoint gets full-neighborhood embeddings first, over the graph
+    it was trained on: if its run left nodes out, they are left out here too.
+    A knowledge-graph embedding checkpoint (``cleangat.kge``) scores from node
+    indices and reads no graph.
+    """
+    from cleangat.extract import excluded_nodes, load_model
+    from cleangat.graph_data import build_message_graph, without_nodes
+    from cleangat.inference import full_forward
+
+    saved = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    seen = without_nodes(inputs, excluded_nodes(saved))
+    if saved.get("kind") == "kge":
+        from cleangat.kge import load_kge
+
+        return load_kge(saved, device), saved, seen
+    model, saved = load_model(checkpoint_path, device)
+    graph = build_message_graph(seen.triples["train"], inputs.num_nodes, inputs.num_relations)
+    text = torch.from_numpy(inputs.text).to(device)
+    categories = torch.from_numpy(inputs.categories).to(device)
+    return embedding_scorer(model, full_forward(model, text, categories, graph, device)), saved, seen
+
+
 def evaluate_checkpoint(
     inputs_dir: "Path",
     checkpoint_path: "Path",
@@ -264,43 +289,38 @@ def evaluate_checkpoint(
     limit: int | None,
     candidates_exclude_nodes: "Path | None" = None,
     ranks_output: "Path | None" = None,
+    filter_reversed: bool = False,
 ) -> dict:
-    """Ranking metrics on one split for a checkpoint of any kind this package trains.
+    """Ranking metrics on one split for a checkpoint of any kind this package trains (``load_scorer``).
 
-    A GNN checkpoint gets full-neighborhood embeddings first, and reads the
-    graph it was trained on: if its run left nodes out, they are left out
-    here too. A knowledge-graph embedding checkpoint (``cleangat.kge``)
-    scores from node indices and reads no graph. ``candidates_exclude_nodes``
-    leaves further nodes out of what is ranked and of the candidates, without
-    touching the message graph. That is how a model trained on everything and
-    one trained without some nodes are ranked on the same edges against the
-    same candidates. ``ranks_output`` saves each triple with its two ranks.
+    ``candidates_exclude_nodes`` leaves further nodes out of what is ranked
+    and of the candidates, without touching the message graph. That is how a
+    model trained on everything and one trained without some nodes are ranked
+    on the same edges against the same candidates. ``ranks_output`` saves each
+    triple with its two ranks.
+
+    ``filter_reversed`` also removes a candidate whose edge the other way
+    round is a training edge: ranking ``(s, r, ?)``, a node ``c`` with
+    ``(c, r, s)`` in training. A model whose score is symmetric must rank
+    such a node high. The candidates drawn are unchanged, so the difference
+    from the usual ranks is what those candidates cost.
     """
-    from cleangat.extract import excluded_nodes, load_model
-    from cleangat.graph_data import build_message_graph, load_inputs, without_nodes
-    from cleangat.inference import full_forward
+    from cleangat.graph_data import load_inputs, without_nodes
 
     inputs = load_inputs(inputs_dir)
-    known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
-    saved = torch.load(checkpoint_path, map_location=device, weights_only=False)
-    seen = without_nodes(inputs, excluded_nodes(saved))
-    if saved.get("kind") == "kge":
-        from cleangat.kge import load_kge
-
-        score = load_kge(saved, device)
-    else:
-        model, saved = load_model(checkpoint_path, device)
-        graph = build_message_graph(seen.triples["train"], inputs.num_nodes, inputs.num_relations)
-        text = torch.from_numpy(inputs.text).to(device)
-        categories = torch.from_numpy(inputs.categories).to(device)
-        score = embedding_scorer(model, full_forward(model, text, categories, graph, device))
+    filtered = list(inputs.triples.values())
+    if filter_reversed:
+        train = inputs.triples["train"]
+        filtered.append(Triples(train.dst, train.rel, train.src))
+    known = KnownTriples.from_triples(filtered, inputs.num_nodes, inputs.num_relations)
+    score, saved, seen = load_scorer(inputs, checkpoint_path, device)
     ranked = without_nodes(seen, candidates_exclude_nodes)
     pools = RelationPools.from_train(ranked.triples["train"], inputs.num_relations)
     rng = np.random.default_rng(seed)
     triples, metrics = sampled_ranking(score, ranked.triples[split], pools, known, rng, inputs.num_relations, limit, num_candidates, device)
     if ranks_output is not None:
         np.savez(ranks_output, src=triples.src, rel=triples.rel, dst=triples.dst, ranks=metrics.ranks, rivals=metrics.rivals)
-    return {"checkpoint": str(checkpoint_path), "epoch": saved.get("epoch"), "split": split, **metrics.to_dict()}
+    return {"checkpoint": str(checkpoint_path), "epoch": saved.get("epoch"), "split": split, "filter_reversed": filter_reversed, **metrics.to_dict()}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -315,7 +335,8 @@ def main(argv: list[str] | None = None) -> None:
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--checkpoint", type=Path)
     which.add_argument("--best-of", type=Path, help="a run directory: rank the checkpoint of its best epoch by logged validation MRR")
-    parser.add_argument("--split", default="test", choices=["valid", "test"])
+    parser.add_argument("--split", default="test", choices=["valid", "test", "train"],
+                        help="train ranks edges the model was fitted to (use --limit); a GNN then also reads each ranked edge as a message")
     parser.add_argument("--num-candidates", type=int, default=DEFAULT_NUM_CANDIDATES)
     parser.add_argument("--limit", type=int, default=None, help="evaluate a random sample of this many triples")
     parser.add_argument("--output", type=Path, default=None)
@@ -324,11 +345,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--candidates-exclude-nodes", type=Path, default=None,
                         help="a .npy of node indices to leave out of the ranked edges and the candidates")
     parser.add_argument("--ranks-output", type=Path, default=None, help="save every triple with its two ranks (.npz)")
+    parser.add_argument("--filter-reversed", action="store_true", help="also remove candidates whose edge the other way round is a training edge")
     args = parser.parse_args(argv)
     checkpoint = args.checkpoint if args.best_of is None else best_checkpoint(args.best_of)
     result = evaluate_checkpoint(
         args.inputs_dir, checkpoint, args.split, pick_device(args.device), args.num_candidates, args.seed, args.limit,
-        candidates_exclude_nodes=args.candidates_exclude_nodes, ranks_output=args.ranks_output,
+        candidates_exclude_nodes=args.candidates_exclude_nodes, ranks_output=args.ranks_output, filter_reversed=args.filter_reversed,
     )
     if args.output:
         args.output.write_text(json.dumps(result, indent=2) + "\n")

@@ -227,3 +227,16 @@ def test_the_cli_wants_a_checkpoint_or_a_run_and_not_both(inputs_dir, tmp_path):
     for arguments in ([], ["--checkpoint", "a.pt", "--best-of", str(tmp_path)]):
         with pytest.raises(SystemExit):
             main(["--inputs-dir", str(inputs_dir), *arguments])
+
+
+def test_the_cli_ranks_a_sample_of_training_edges(inputs_dir, tmp_path):
+    """How well a model ranks the edges it was fitted to, beside how well it ranks held-out ones."""
+    output = tmp_path / "run"
+    train(TrainConfig(inputs_dir=inputs_dir, output_dir=output, epochs=1, batch_size=64, hidden=8, heads=2, layers=2, fanouts=[3, 2], eval_every=0, device="cpu"))
+    report, ranks = tmp_path / "train_metrics.json", tmp_path / "train_ranks.npz"
+    main(["--inputs-dir", str(inputs_dir), "--checkpoint", str(output / "checkpoint_epoch_0001.pt"), "--split", "train", "--num-candidates", "10",
+          "--limit", "30", "--output", str(report), "--ranks-output", str(ranks), "--device", "cpu"])
+    assert json.loads(report.read_text())["split"] == "train"
+    saved, train_edges = np.load(ranks), load_inputs(inputs_dir).triples["train"]
+    known = KnownTriples.from_triples([train_edges], load_inputs(inputs_dir).num_nodes, load_inputs(inputs_dir).num_relations)
+    assert len(saved["src"]) == 30 and known.contains(saved["src"], saved["rel"], saved["dst"]).all()
