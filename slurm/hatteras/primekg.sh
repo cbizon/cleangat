@@ -69,7 +69,10 @@ finish)
   # The page of the GATs (with the node-level structure) and the comparison of the four predictors read separate files, as for every graph.
   submit look-nodes "$ranked" 4 96G cleangat.graph_lookalikes --inputs-dir "$INPUTS" --ranks "gat_residual=$RANKS/residual_layernorm.npz" \
          --similarity "similarity=$RANKS/lookup.npz" --output "$RESULTS/lookalikes.json"
+  # PrimeKG's relations between two nodes of one type are undirected and had to be pointed some way; --undirected says what that costs.
   submit look-models "$ranked" 4 64G cleangat.graph_lookalikes --inputs-dir "$INPUTS" --skip-nodes \
+         --undirected drug_drug protein_protein bioprocess_bioprocess disease_disease phenotype_phenotype anatomy_anatomy molfunc_molfunc \
+         cellcomp_cellcomp pathway_pathway exposure_exposure \
          --ranks "gat_residual=$RANKS/residual_layernorm.npz" "distmult=$distmult" "rotate=$rotate" --similarity "similarity=$RANKS/lookup.npz" --output "$RESULTS/models.json"
   ;;
 *)

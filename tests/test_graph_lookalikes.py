@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from cleangat.features import load_node_table, load_relation_names
-from cleangat.graph_data import Triples, load_inputs
+from cleangat.graph_data import KnownTriples, Triples, load_inputs
 from cleangat.graph_lookalikes import (
     MIN_RELATION_EDGES,
     align_ranks,
@@ -16,11 +16,12 @@ from cleangat.graph_lookalikes import (
     load_triples,
     main,
     node_structure,
+    overlap_ignoring_direction,
     scores,
     similarity_ranks,
     twin_distribution,
 )
-from cleangat.lipids import neighbourhood_matrix
+from cleangat.lipids import edge_twins, neighbourhood_matrix
 
 
 def test_load_triples_matches_load_inputs(inputs_dir):
@@ -205,3 +206,22 @@ def test_compute_leaves_nodes_out_of_the_graph(inputs_dir, tmp_path):
     assert result["held_out"]["sampled"] == len(thinned["valid"]) < len(triples["valid"])
     main(["--inputs-dir", str(inputs_dir), "--output", str(tmp_path / "thinned.json"), "--skip-nodes", "--exclude-nodes", str(tmp_path / "excluded.npy")])
     assert json.loads((tmp_path / "thinned.json").read_text())["edges"] == result["edges"]
+
+
+def test_overlap_ignoring_direction_joins_neighbours_seen_from_either_end(inputs_dir, tmp_path):
+    # Nodes 1 and 5 share neighbours 2, 3 and 4 by relation 0, but 1 is the subject of its edges and 5 the object; 5 is also linked to 9.
+    train = Triples(np.array([1, 1, 1, 2, 3, 4, 5]), np.zeros(7, dtype=np.int64), np.array([2, 3, 4, 5, 5, 5, 9]))
+    held_out = Triples(np.array([1]), np.array([0]), np.array([9]))
+    pointed, _ = neighbourhood_matrix(train, 10, 2)
+
+    assert edge_twins(pointed, KnownTriples.from_triples([train], 10, 2), held_out)["best"][0] == 0
+    assert overlap_ignoring_direction(train, held_out, 10, 2, np.array([0]))[0] == pytest.approx(3 / 4)
+    # naming another relation changes nothing
+    assert overlap_ignoring_direction(train, held_out, 10, 2, np.array([1]))[0] == 0
+
+    output = tmp_path / "undirected.json"
+    main(["--inputs-dir", str(inputs_dir), "--output", str(output), "--sample", "50", "--skip-nodes", "--undirected", "interacts_with"])
+    reported = json.loads(output.read_text())["held_out"]["ignoring_direction"]
+    assert reported["relations"] == ["interacts_with"] and 0 < reported["share_of_train"] < 1 and 0 <= reported["with_twin"] <= 1
+    with pytest.raises(ValueError, match="Not relations"):
+        compute(inputs_dir, {}, sample=50, with_nodes=False, undirected=["no such relation"])
