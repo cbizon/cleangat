@@ -5,6 +5,8 @@ joins the results of two investigations it led to. All terms are defined
 here, so it can be read alone. Figures are drawn by
 `python -m cleangat.followups` from the investigations' result files.*
 
+*For the two-page version, read [the summary](summary.md).*
+
 ## Which GAT this is about
 
 - **"The GAT" here means our original design: a GAT over fixed node

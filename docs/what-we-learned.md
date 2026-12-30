@@ -6,6 +6,8 @@ what came out. The step-by-step account is [where-we-are.md](where-we-are.md);
 the figures here are drawn by `python -m cleangat.synthesis` from the result
 files the separate analyses wrote.*
 
+*For the two-page version, read [the summary](summary.md).*
+
 ## Which GAT this is about
 
 *Added 30 December 2026.*
