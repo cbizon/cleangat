@@ -1,15 +1,35 @@
-# Why the GAT falls short
+# Why our GAT falls short
 
 *Written 30 December 2026. Follows [what we learned](what-we-learned.md) and
 joins the results of two investigations it led to. All terms are defined
 here, so it can be read alone. Figures are drawn by
 `python -m cleangat.followups` from the investigations' result files.*
 
+*For the two-page version, read [the summary](summary.md).*
+
+## Which GAT this is about
+
+- **"The GAT" here means our original design: a GAT over fixed node
+  features.** The features are text on ROBOKOP and random numbers on
+  FB15k-237. The model learns how to combine neighbours, but never adjusts an
+  individual node's vector.
+- **That is not the usual design for this task.** When every node is seen in
+  training, message-passing models normally learn a vector for each node as
+  well, as [R-GCN](https://arxiv.org/abs/1703.06103) did in 2017. Part 2
+  arrives at that design. It calls it a GAT with free vectors.
+- **So Part 1 is about the original design only.** Its GATs read fixed random
+  vectors or fixed text. Whether a GAT with free vectors ignores twins, or is
+  hurt by copies, is being tested.
+- **Finding that layers add little is not new either.**
+  [Li et al. (2023)](https://arxiv.org/abs/2205.10652) replaced message
+  passing with a plain network in three such models, and scores barely
+  changed.
+
 ## The two questions
 
 The earlier work found that on ROBOKOP our GAT, a message-passing model,
 predicts held-out edges no better than a lookup that copies from similar
-nodes. Two things needed explaining:
+nodes. It reads fixed node features. Two things needed explaining:
 
 1. **Why does the GAT beat that lookup on FB15k-237, a graph of general
    knowledge, but not on ROBOKOP?** The idea to test: ROBOKOP is full of
@@ -28,8 +48,8 @@ nodes. Two things needed explaining:
   from still take it from 0.39 to 0.30.
 - **Removing them from ROBOKOP does not rescue it.** The GAT with text leads
   the lookup by about 0.03 on what is left. Without text it is behind.
-- **DistMult wins mainly because each node has its own trainable vector that
-  starts very small.** Giving the GAT such vectors, with DistMult's score,
+- **DistMult beats our GAT mainly because each node has its own trainable
+  vector that starts very small.** Giving the GAT such vectors, the usual design, with DistMult's score,
   takes it from 0.39 to 0.53 on ROBOKOP. Trainable vectors that start large
   do no better than the GAT unless they are trained at a higher rate or
   given the node's text as well.
@@ -108,6 +128,8 @@ vectors and the relation.
   else.
 
 ## Part 1. Changing the graphs
+
+Every GAT in this part reads fixed features, not free vectors.
 
 The plan was to make each graph look like the other and watch the GAT's lead
 over the lookup, always on the same edges.

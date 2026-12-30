@@ -6,6 +6,28 @@ what came out. The step-by-step account is [where-we-are.md](where-we-are.md);
 the figures here are drawn by `python -m cleangat.synthesis` from the result
 files the separate analyses wrote.*
 
+*For the two-page version, read [the summary](summary.md).*
+
+## Which GAT this is about
+
+*Added 30 December 2026.*
+
+- "The GAT" in this document is a GAT over **fixed node features**: text on
+  ROBOKOP, random numbers on the other graphs. It learns how to combine
+  neighbours, and never adjusts an individual node's vector.
+- That is not how message-passing models are normally used when every node is
+  seen in training. The usual design, since
+  [R-GCN](https://arxiv.org/abs/1703.06103), also learns a vector for each
+  node. Fixed features are mainly for predicting on new nodes, which nothing
+  here tests.
+- So "the GAT does no better than the lookup" is a statement about this
+  design, not about GATs. One with learned node vectors was run later, on
+  ROBOKOP. It scores 0.531 against the lookup's 0.374, and the same model
+  without its message-passing layers scores 0.562. See
+  [why the GAT falls short](why-the-gat-falls-short.md).
+- The findings about the graphs, the lookup, DistMult and RotatE do not
+  depend on this.
+
 ## The short version
 
 - **Link prediction on ROBOKOP is mostly copying from look-alikes.** A
@@ -13,7 +35,7 @@ files the separate analyses wrote.*
   holds the same edge with a near-copy of S, or of O, in its place. How
   close that nearest copy is predicts the score better than anything else we
   measured.
-- **A lookup that does only that matches the GAT on ROBOKOP.** No model, no
+- **A lookup that does only that matches our fixed-feature GAT on ROBOKOP.** No model, no
   training: MRR 0.39 against the GAT's 0.39.
 - **Depending on look-alikes is not special to the GAT.** Every kind of model
   we trained follows the same curve. The GAT is among the worse ones at using it: models that
@@ -52,7 +74,8 @@ training.
 **The task.** Given a node and a relation, rank the right node at the other
 end above wrong ones.
 
-**The GAT.** Each node starts from its text embedding and category flags.
+**The GAT.** Each node starts from its text embedding and category flags,
+which are fixed.
 Three attention layers of 256 channels with 4 heads each rebuild a node's
 vector from its neighbours' vectors. A small network, the scorer, takes the
 two nodes' final vectors and a learned vector of 32 numbers for the
@@ -204,7 +227,7 @@ One dot per relation, for the residual + LayerNorm GAT on the test split.
   and 0.24 relation-averaged. The ranking of the two GATs is the same under
   every average.
 
-## 2. A similarity lookup does as well as the GAT
+## 2. A similarity lookup does as well as our fixed-feature GAT
 
 **What was done.** A predictor with no parameters and no training, run on
 all 369,519 validation edges against the GAT's own candidates.
@@ -817,15 +840,17 @@ What can be described in a layer is mostly the graph's look-alike structure,
 which is there without any training. That is why untrained models and random
 mixtures of channels labelled as well as real channels. The model does use
 its particular channels, but for a small part of what it does, in directions
-our labels did not reach, and a second training run uses different ones.
+our labels did not reach, and a second training run uses different ones. All of
+this was measured on GATs over fixed features. The channels of a GAT that also
+learns node vectors have not been looked at.
 
 **For reading link-prediction scores on this kind of graph.** An
 edge-averaged MRR mostly measures how redundant the graph is. Two cheap
 additions make a score interpretable: the same number for a similarity
 lookup, and the score split by whether the edge has a look-alike. A model is
 only interesting where it beats the lookup. DistMult does, on all five
-graphs; the GAT, the model this project set out to interpret, mostly does
-not.
+graphs; the fixed-feature GAT, the model this project set out to interpret,
+mostly does not.
 
 **For training.** Three things we tried or measured do not fix the weak
 relations: removing the redundant families, changing the encoder, and

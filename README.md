@@ -5,6 +5,10 @@ the model's own channels rather than decompose an embedding. The design is in
 the vault note "GNN mechanistic interpretability"; ASHE notes are in the vault
 under `docs/`.
 
+**Start with [docs/summary.md](docs/summary.md)**, two pages on what came out:
+link prediction on this graph is mostly copying from similar nodes, and a
+simple model with no message passing does it best.
+
 ## Setup
 
 Two dependency groups, because they can't share an environment: `transformers`

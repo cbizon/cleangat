@@ -126,13 +126,19 @@ def variant(inputs_dir: Path, gat_ranks: Path, lookup_ranks: Path, valid: Triple
     return record, overlap
 
 
-def compute_clones(source: Path, variants: dict[str, Path], ranks_dir: Path, runs_dir: Path, results_dir: Path, original: str) -> dict:
-    """Every variant's record. ``original`` names the entry of ``variants`` that is the unchanged graph trained with the first seed."""
+def compute_clones(source: Path, variants: dict[str, Path], ranks_dir: Path, runs_dir: Path, results_dir: Path, original: str, lookup_dir: Path | None = None) -> dict:
+    """Every variant's record. ``original`` names the entry of ``variants`` that is the unchanged graph trained with the first seed.
+
+    The model whose ranks are in ``ranks_dir`` is called ``gat`` throughout,
+    whatever it is. The lookup's ranks are read from ``lookup_dir``, by
+    default the same directory.
+    """
+    lookup_dir = ranks_dir if lookup_dir is None else lookup_dir
     valid = load_triples(source)["valid"]
     num_relations = len(json.loads((source / "edge_types.json").read_text()))
     out, original_overlap = {}, None
     for name in [original] + [n for n in variants if n != original]:
-        record, overlap = variant(variants[name], ranks_dir / f"{name}.npz", ranks_dir / f"{name}-lookup.npz", valid, original_overlap, num_relations)
+        record, overlap = variant(variants[name], ranks_dir / f"{name}.npz", lookup_dir / f"{name}-lookup.npz", valid, original_overlap, num_relations)
         if name == original:
             original_overlap = overlap
         record["training"] = training_log(runs_dir / name)
@@ -152,6 +158,7 @@ def main(argv: list[str] | None = None) -> None:
     clones.add_argument("--source", type=Path, required=True, help="the original graph's inputs directory")
     clones.add_argument("--inputs-root", type=Path, required=True, help="holds one inputs directory per cloned variant")
     clones.add_argument("--ranks-dir", type=Path, required=True)
+    clones.add_argument("--lookup-dir", type=Path, default=None, help="where the lookup's ranks are, if not in --ranks-dir")
     clones.add_argument("--runs-dir", type=Path, required=True)
     clones.add_argument("--results-dir", type=Path, required=True, help="cleangat.graph_lookalikes results, one per variant")
     clones.add_argument("--originals", nargs="+", required=True, help="names of the runs on the unchanged graph; the first is the reference")
@@ -164,7 +171,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.command == "clones":
         variants = {name: args.source for name in args.originals} | {name: args.inputs_root / name for name in args.variants}
-        result = compute_clones(args.source, variants, args.ranks_dir, args.runs_dir, args.results_dir, args.originals[0])
+        result = compute_clones(args.source, variants, args.ranks_dir, args.runs_dir, args.results_dir, args.originals[0], args.lookup_dir)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result) + "\n")
         return

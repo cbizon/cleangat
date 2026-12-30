@@ -126,3 +126,33 @@ def test_a_stage_left_out_is_not_submitted_or_waited_for(tmp_path):
     assert set(jobs[-1][1]) == {"rank-families_050-random-thinned", "rank-families_050-random-full"}
     with pytest.raises(subprocess.CalledProcessError):
         submitted(tmp_path, "graph-surgery-thinned.sh", "families_050", "nonsense")
+
+
+def test_the_free_vector_models_are_trained_and_ranked_alike_on_every_graph(tmp_path):
+    jobs, root = submitted(tmp_path, "free-vector-clones.sh")
+    surgery = Path("/home/bizon/cleangat/graph-surgery")
+    graphs = ["fb15k237_seed0", "fb15k237_seed1", *VARIANTS]
+    by_name = {name: (after, module, argv) for name, after, module, argv in jobs}
+    assert len(jobs) == len(by_name) == 2 * (2 * len(graphs) + 1)
+    parser = argparse.ArgumentParser()
+    train.add_arguments(parser)
+    for model, layers in (("gat", 3), ("none", 0)):
+        settings = set()
+        for graph in graphs:
+            cloned = not graph.startswith("fb15k237_seed")
+            inputs = surgery / "inputs" / graph if cloned else root / "source"
+            clones = str(inputs / "clones.npy") if cloned else None
+            args = parser.parse_args(by_name[f"train-{model}-{graph}"][2])
+            assert args.inputs_dir == inputs and args.layers == layers and len(args.fanouts) == layers
+            assert args.node_vectors and not args.features and args.scorer == "distmult" and args.node_vector_init == "xavier"
+            assert args.eval_every == args.checkpoint_every and args.exclude_nodes is None
+            assert (None if args.eval_exclude_nodes is None else str(args.eval_exclude_nodes)) == clones
+            assert args.seed == (1 if graph == "fb15k237_seed1" else 0)
+            settings.add((args.epochs, args.learning_rate, args.batch_size, args.num_negatives, args.hidden))
+            after, module, argv = by_name[f"rank-{model}-{graph}"]
+            assert after == [f"train-{model}-{graph}"] and module == "cleangat.evaluate"
+            assert option(argv, "--best-of") == str(args.output_dir) and option(argv, "--candidates-exclude-nodes") == clones
+        assert len(settings) == 1
+        after, module, argv = by_name[f"compare-{model}"]
+        assert module == "cleangat.graph_surgery_report" and set(after) == {f"rank-{model}-{graph}" for graph in graphs}
+        assert option(argv, "--ranks-dir") == str(root / model / "ranks") and option(argv, "--lookup-dir") == str(surgery / "ranks")
