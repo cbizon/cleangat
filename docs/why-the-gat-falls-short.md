@@ -27,9 +27,11 @@ nodes. Two things needed explaining:
   from still take it from 0.39 to 0.30.
 - **Removing them from ROBOKOP does not rescue it.** The GAT with text leads
   the lookup by about 0.03 on what is left. Without text it is behind.
-- **DistMult wins mainly because each node has its own trainable vector.**
-  Giving the GAT such vectors, with DistMult's starting values and score,
-  takes it from 0.39 to 0.53 on ROBOKOP.
+- **DistMult wins mainly because each node has its own trainable vector that
+  starts very small.** Giving the GAT such vectors, with DistMult's score,
+  takes it from 0.39 to 0.53 on ROBOKOP. Trainable vectors that start large
+  do no better than the GAT unless they are trained at a higher rate or
+  given the node's text as well.
 - **Message passing is a handicap, but the smaller one.** Removing the GAT's
   layers from that improved model takes it from 0.53 to 0.56. Layers also
   cost on FB15k-237 and Hetionet.
@@ -392,6 +394,4 @@ Each investigation has its own page, on its own branch, not yet merged:
 - `docs/pilot/graph-surgery.md` on `claude/graph-surgery-f418bc`: every dose
   and thinning, including three thinnings not described here.
 - `docs/pilot/distmult.md` on `claude/distmult-9efc98`: vector sizes,
-  relation-by-relation results, and the full grid on FB15k-237. Its first
-  version compared some models trained at different learning rates. Where it
-  differs from this document on the start and the scorer, use this one.
+  relation-by-relation results, and the full grid on FB15k-237.
