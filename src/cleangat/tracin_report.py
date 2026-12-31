@@ -1,0 +1,227 @@
+"""Read traces of DistMult training (``cleangat.tracin``) and the runs under different rules for false edges.
+
+``split`` turns one trace into a small JSON: for the traced validation edges
+and for the wrong answers traced beside them, the mean credit from each kind
+of training example. The *lead* of an edge is its score minus the mean score
+of its wrong answers; its credit from a kind is split the same way, so the
+kinds add up to the lead. With ranks given, each edge's reciprocal rank is
+kept too.
+
+``compare`` takes two traces of the same edges in two graphs and asks, edge
+by edge, which kind's change goes with the change in lead and in reciprocal
+rank.
+
+``middles`` asks whether what matters forms paths: for the true edges with
+the most credit at the head (``S - x``) and at the tail (``S' - O``) of a
+traced edge, how often ``x`` and ``S'`` are joined by a training edge.
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from cleangat.graph_data import KnownTriples, Triples, pair_keys, triple_keys
+from cleangat.lipids import TWIN_OVERLAP, edge_twins, neighbourhood_matrix
+from cleangat.similarity import load_edges
+from cleangat.tracin import KINDS, SLOTS, completeness
+
+TOP = 5
+
+
+def at_epoch(trace: dict, epoch: int) -> int:
+    """The position of the kept epoch nearest ``epoch``."""
+    return int(np.abs(trace["epoch"] - epoch).argmin())
+
+
+def leads(values: np.ndarray, owner: np.ndarray, edges: int) -> tuple[np.ndarray, np.ndarray]:
+    """Each edge's ``values`` less the mean over its wrong answers, and which edges have a wrong answer to compare with."""
+    flat = values.reshape(len(values), -1).astype(np.float64)
+    total = np.zeros((edges, flat.shape[1]))
+    np.add.at(total, owner[edges:], flat[edges:])
+    count = np.bincount(owner[edges:], minlength=edges)
+    has = count > 0
+    lead = flat[:edges] - total / np.maximum(count, 1)[:, None]
+    return lead.reshape(edges, *values.shape[1:]), has
+
+
+def reciprocal_ranks(path: Path, edges: Triples, num_nodes: int, num_relations: int) -> np.ndarray:
+    """The mean of each edge's two reciprocal ranks, from a file written by ``cleangat.evaluate --ranks-output``."""
+    with np.load(path) as saved:
+        keys = triple_keys(saved["src"], saved["rel"], saved["dst"], num_nodes, num_relations)
+        values = (1.0 / saved["ranks"]).mean(axis=1)
+    order = np.argsort(keys)
+    wanted = triple_keys(edges.src, edges.rel, edges.dst, num_nodes, num_relations)
+    at = np.minimum(np.searchsorted(keys[order], wanted), len(keys) - 1)
+    if not np.array_equal(keys[order][at], wanted):
+        raise ValueError(f"{path} does not rank every traced edge")
+    return values[order][at]
+
+
+def group_split(trace: dict, position: int, chosen: np.ndarray) -> dict:
+    """Mean credit by kind (then original or clone, then vector) for the chosen edges, their wrong answers, and the lead."""
+    edges, owner = int(trace["edges"]), trace["owner"]
+    credit = trace["credit"][position]
+    lead, has = leads(credit, owner, edges)
+    score_lead, _ = leads(trace["score"][position] - trace["start_score"], owner, edges)
+    use = chosen & has
+    named = lambda table: {kind: table[k].tolist() for k, kind in enumerate(KINDS)}
+    wrong = np.zeros(len(owner), dtype=bool)
+    wrong[edges:] = use[owner[edges:]]
+    return {
+        "edges": int(use.sum()),
+        "edge": named(credit[:edges][use].mean(axis=0, dtype=np.float64)),
+        "wrong_answer": named(credit[wrong].mean(axis=0, dtype=np.float64)),
+        "lead": named(lead[use].mean(axis=0)),
+        "lead_se": {kind: float(lead[use][:, k].sum(axis=(1, 2)).std() / np.sqrt(use.sum())) for k, kind in enumerate(KINDS)},
+        "real_lead": float(score_lead[use].mean()),
+        "wrong_answers_never_called_false": float((credit[wrong][:, KINDS.index("false_self")].sum(axis=(1, 2)) == 0).mean()),
+    }
+
+
+def split(trace: dict, epoch: int, triples: dict[str, Triples], num_nodes: int, num_relations: int, ranks: Path | None = None) -> dict:
+    """The JSON for one trace at the kept epoch nearest ``epoch``: all edges, those with a twin, and the rest."""
+    position, edges = at_epoch(trace, epoch), int(trace["edges"])
+    targets = Triples(trace["src"][:edges], trace["rel"][:edges], trace["dst"][:edges])
+    matrix, _ = neighbourhood_matrix(triples["train"], num_nodes, num_relations)
+    overlap = edge_twins(matrix, KnownTriples.from_triples([triples["train"]], num_nodes, num_relations), targets)["best"]
+    groups = {"all": np.ones(edges, dtype=bool), "twin": overlap >= TWIN_OVERLAP, "no_twin": overlap < TWIN_OVERLAP}
+    out = {"epoch": int(trace["epoch"][position]), "slots": SLOTS, "completeness": completeness(trace), "groups": {name: group_split(trace, position, chosen) for name, chosen in groups.items() if chosen.any()}}
+    if ranks is not None:
+        reciprocal = reciprocal_ranks(ranks, targets, num_nodes, num_relations)
+        for name, group in out["groups"].items():
+            group["mrr"] = float(reciprocal[groups[name]].mean())
+    return out
+
+
+def compare(before: dict, after: dict, epochs: tuple[int, int], reciprocal: tuple[np.ndarray, np.ndarray]) -> dict:
+    """Which kind's change in credit goes with each edge's change in lead and in reciprocal rank.
+
+    For each kind: its mean change, the share of the variance of the change in
+    lead it accounts for (its covariance with the change, over the variance;
+    the shares add up to one), and its correlation with the change in
+    reciprocal rank.
+    """
+    edges = int(before["edges"])
+    if edges != int(after["edges"]) or not all(np.array_equal(before[k][:edges], after[k][:edges]) for k in ("src", "rel", "dst")):
+        raise ValueError("The two traces are not of the same edges")
+    tables = []
+    for trace, epoch in zip((before, after), epochs):
+        lead, has = leads(trace["credit"][at_epoch(trace, epoch)].sum(axis=(2, 3), dtype=np.float64), trace["owner"], edges)
+        tables.append((lead, has))
+    use = tables[0][1] & tables[1][1]
+    change = (tables[1][0] - tables[0][0])[use]
+    total = change.sum(axis=1)
+    rank_change = (reciprocal[1] - reciprocal[0])[use]
+    correlate = lambda a, b: float(np.corrcoef(a, b)[0, 1]) if a.std() > 0 and b.std() > 0 else None
+    return {
+        "edges": int(use.sum()),
+        "mean_lead": [float(t[0][use].sum(axis=1).mean()) for t in tables],
+        "mrr": [float(r[use].mean()) for r in reciprocal],
+        "lead_change_against_rank_change": correlate(total, rank_change),
+        "kinds": {kind: {"mean_change": float(change[:, k].mean()), "share_of_variance": float(np.cov(change[:, k], total)[0, 1] / total.var(ddof=1)),
+                         "against_rank_change": correlate(change[:, k], rank_change)} for k, kind in enumerate(KINDS)},
+    }
+
+
+def nearest_degree(wanted: np.ndarray, candidates: np.ndarray, degree: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """For each wanted node, a candidate whose degree is nearest to its own, no candidate used twice; ties are broken at random."""
+    left, out = rng.permutation(candidates), []
+    for node in wanted[: len(left)]:
+        at = int(np.abs(np.log(degree[left]) - np.log(degree[node])).argmin())
+        out.append(left[at])
+        left = np.delete(left, at)
+    return np.array(out, dtype=np.int64)
+
+
+def middles(trace: dict, train: Triples, num_nodes: int, top: int = TOP, seed: int = 0) -> dict:
+    """How often the far ends of the best edges at a prediction's two ends are joined, against two kinds of control.
+
+    ``random`` takes edges at S and O at random. ``degree`` takes, for each
+    best edge, another edge at the same node whose far end has the nearest
+    number of training edges, because well-connected nodes are joined more
+    often whatever a model does. A target counts when both its ends have at
+    least ``2 * top`` edges, so that the controls differ from what they are
+    compared with. Edges that join S and O themselves are left out.
+    """
+    rng = np.random.default_rng(seed)
+    linked = np.unique(pair_keys(train.src, train.dst, num_nodes))
+    degree = np.bincount(np.concatenate([train.src, train.dst]), minlength=num_nodes)
+    block = trace["edge_target"].astype(np.int64) * 2 + trace["edge_end"]
+    start = np.searchsorted(block, np.arange(2 * int(trace["edges"]) + 1))
+    found = {name: {"joined": [], "same_node": [], "any": []} for name in ("best", "degree", "random")}
+    for v in range(int(trace["edges"])):
+        ends = (int(trace["src"][v]), int(trace["dst"][v]))
+        far = {name: [] for name in found}
+        for end, node in enumerate(ends):
+            rows = slice(start[2 * v + end], start[2 * v + end + 1])
+            held, credit = trace["edge_position"][rows], trace["edge_credit"][rows]
+            other = np.where(train.src[held] == node, train.dst[held], train.src[held])
+            keep = (other != ends[1 - end]) & (other != node)
+            other, credit = other[keep], credit[keep]
+            # one entry per far node: its best edge
+            order = np.argsort(-credit, kind="stable")
+            other = other[order][np.sort(np.unique(other[order], return_index=True)[1])]
+            if len(other) < 2 * top:
+                break
+            far["best"].append(other[:top])
+            far["random"].append(rng.choice(other, top, replace=False))
+            far["degree"].append(nearest_degree(other[:top], other[top:], degree, rng))
+        if len(far["best"]) < 2:
+            continue
+        for name, (x, s) in far.items():
+            a, b = np.repeat(x, top), np.tile(s, top)
+            keys = pair_keys(a, b, num_nodes)
+            joined = (linked[np.minimum(np.searchsorted(linked, keys), len(linked) - 1)] == keys) & (a != b)
+            found[name]["joined"].append(joined.mean())
+            found[name]["same_node"].append((a == b).mean())
+            found[name]["any"].append(joined.any())
+    return {"top": top, "targets": len(found["best"]["any"]),
+            **{name: {k: float(np.mean(v)) for k, v in table.items()} | {"joined_se": float(np.std(table["joined"]) / np.sqrt(len(table["joined"])))} for name, table in found.items()}}
+
+
+def best_epoch(run_dir: Path) -> int:
+    rows = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines()]
+    return max(rows, key=lambda row: row["valid"]["mrr"])["epoch"]
+
+
+def load_trace(run_dir: Path) -> dict:
+    with np.load(run_dir / "trace.npz") as saved:
+        return {name: saved[name] for name in saved.files}
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Summarise traces of DistMult training")
+    commands = parser.add_subparsers(dest="command", required=True)
+    one = commands.add_parser("split")
+    one.add_argument("--inputs-dir", type=Path, required=True)
+    one.add_argument("--run", type=Path, required=True)
+    one.add_argument("--ranks", type=Path, default=None)
+    one.add_argument("--epoch", type=int, default=None, help="by default the best by validation MRR")
+    one.add_argument("--middles", action="store_true", help="the run was traced with --single-edges")
+    two = commands.add_parser("compare")
+    two.add_argument("--inputs-dir", type=Path, required=True, help="the larger graph")
+    two.add_argument("--runs", type=Path, nargs=2, required=True)
+    two.add_argument("--ranks", type=Path, nargs=2, required=True)
+    for command in (one, two):
+        command.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    triples, num_nodes, num_relations = load_edges(args.inputs_dir)
+    if args.command == "split":
+        trace = load_trace(args.run)
+        result = split(trace, args.epoch or best_epoch(args.run), triples, num_nodes, num_relations, args.ranks)
+        if args.middles:
+            result["middles"] = middles(trace, triples["train"], num_nodes)
+    else:
+        before, after = (load_trace(run) for run in args.runs)
+        edges = int(before["edges"])
+        targets = Triples(*(before[k][:edges] for k in ("src", "rel", "dst")))
+        result = compare(before, after, tuple(best_epoch(run) for run in args.runs), tuple(reciprocal_ranks(p, targets, num_nodes, num_relations) for p in args.ranks))
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result), flush=True)
+
+
+if __name__ == "__main__":
+    main()
