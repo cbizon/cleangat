@@ -9,6 +9,9 @@
 #   copies   the clones' versions of the training edges are never drawn
 #   pairs    a node is never swapped for its clone, nor a clone for its original
 # scrambled_* are the cloned graphs with the clones made to resemble nobody (cleangat.graph_surgery scramble).
+# Two more on the unchanged graph:
+#   valid    validation edges are shielded and test edges are not; both are ranked
+#   decoys   a graph whose "validation" edges are made up (cleangat.negatives decoys), with each filter: shielded under `all`, not under `train`
 #
 # Layout: ROOT holds the code (checkout/) with its .venv, inputs/ for the scrambled graphs, rules/ for the files of edges and pairs, and
 # runs/ and ranks/ by <filter>_<rule>/<graph>. The cloned graphs are read from SURGERY and not written to. Preparing the inputs takes seconds.
@@ -37,10 +40,11 @@ run() {
   fi
   case $graph in
     seed*) inputs=$SOURCE seed=${graph#seed} ;;
+    decoys) inputs=$ROOT/inputs/fb15k237_decoys ;;
     train_*) inputs=$SURGERY/inputs/fb15k237_$graph ;;
     scrambled_*) inputs=$ROOT/inputs/fb15k237_$graph ;;
   esac
-  if [[ $graph != seed* ]]; then
+  if [[ $graph == train_* || $graph == scrambled_* ]]; then
     eval_left_out=(--eval-exclude-nodes="$inputs/clones.npy")
     left_out=(--candidates-exclude-nodes="$inputs/clones.npy")
   fi
@@ -48,6 +52,7 @@ run() {
     plain) ;;
     heldout) avoid=(--never-false="$ROOT/rules/heldout_$dose.npz") ;;
     copies) avoid=(--never-false="$ROOT/rules/copies_$dose.npz") ;;
+    valid) avoid=(--never-false="$ROOT/rules/valid.npz") ;;
     pairs) avoid=(--near-duplicates="$ROOT/rules/pairs_$dose.npy") ;;
   esac
   mkdir -p "$ROOT/runs/$arm" "$ROOT/ranks/$arm"
@@ -57,6 +62,10 @@ run() {
             --negative-filter="$filter" ${avoid[@]+"${avoid[@]}"} ${eval_left_out[@]+"${eval_left_out[@]}"})
   submit "rank-$arm-$graph" "$trained" 8 32G cleangat.evaluate --inputs-dir="$inputs" --best-of="$ROOT/runs/$arm/$graph" --split=valid --device=cpu \
          --output="$ROOT/ranks/$arm/$graph.json" --ranks-output="$ROOT/ranks/$arm/$graph.npz" ${left_out[@]+"${left_out[@]}"} > /dev/null
+  if [[ $rule == valid ]]; then
+    submit "ranktest-$arm-$graph" "$trained" 8 32G cleangat.evaluate --inputs-dir="$inputs" --best-of="$ROOT/runs/$arm/$graph" --split=test --device=cpu \
+           --output="$ROOT/ranks/$arm/$graph-test.json" --ranks-output="$ROOT/ranks/$arm/$graph-test.npz" > /dev/null
+  fi
   echo "$arm, $graph: training job $trained"
 }
 
@@ -69,8 +78,12 @@ if [[ -z ${PREPARED:-} ]]; then
     [[ -e $ROOT/rules/pairs_$dose.npy ]] || python cleangat.negatives clone-pairs --inputs-dir "$graph" --output "$ROOT/rules/pairs_$dose.npy"
     [[ -e $ROOT/inputs/fb15k237_scrambled_$dose ]] || python cleangat.graph_surgery scramble --inputs-dir "$graph" --output-dir "$ROOT/inputs/fb15k237_scrambled_$dose"
   done
+  [[ -e $ROOT/rules/valid.npz ]] || python cleangat.negatives split-edges --split valid --inputs-dir "$SOURCE" --output "$ROOT/rules/valid.npz"
+  [[ -e $ROOT/inputs/fb15k237_decoys ]] || python cleangat.negatives decoys --inputs-dir "$SOURCE" --output "$ROOT/inputs/fb15k237_decoys"
 fi
 
+run train valid seed0
+for filter in all train; do run "$filter" plain decoys; done
 for seed in 0 1; do run train plain "seed$seed"; done
 for dose in "${DOSES[@]}"; do
   run train plain "train_$dose"
