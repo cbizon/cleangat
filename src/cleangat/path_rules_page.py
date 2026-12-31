@@ -19,6 +19,7 @@ from cleangat.graph_data import KnownTriples, Triples
 from cleangat.graph_lookalikes import load_triples, similarity_ranks
 from cleangat.lipids import TWIN_OVERLAP, edge_twins, neighbourhood_matrix
 from cleangat.no_twins import by_overlap
+from cleangat.synthesis import BLUE, GREY, GRID, INK, MUTED, ORANGE, PURPLE, _save, _style, _title, midpoints
 
 SAMPLE = 30_000
 SET_NAMES = ("counting", "counting_lift", "distmult", "shuffled")
@@ -47,13 +48,19 @@ def overlap_shard(inputs_dir: Path, split: str, shard: int, num_shards: int, sam
     return {"edge": edge, "overlap": found["best"]}
 
 
-def summarise(reciprocal: np.ndarray, overlap: np.ndarray, sample: np.ndarray) -> dict:
-    """One predictor: MRR over every edge, and on the sample by best stand-in overlap. ``reciprocal`` is per edge, the mean of its two sides."""
+def summarise(reciprocal: np.ndarray, overlap: np.ndarray, sample: np.ndarray, base: np.ndarray) -> dict:
+    """One predictor: MRR over every edge, and on the sample by best stand-in overlap. ``reciprocal`` is per edge, the mean of its two sides.
+
+    ``gain`` is the mean difference from ``base`` (DistMult) on the same edges
+    with its standard error over edges.
+    """
+    gain = lambda change: [float(change.mean()), float(change.std() / np.sqrt(len(change)))] if len(change) else None
     of_sample = reciprocal[sample]
     twin, nothing = overlap >= TWIN_OVERLAP, overlap == 0
     mean = lambda values: float(values.mean()) if len(values) else None
     return {"mrr": float(reciprocal.mean()), "sample_mrr": mean(of_sample), "with_twin": mean(of_sample[twin]), "no_twin": mean(of_sample[~twin]),
-            "no_stand_in": mean(of_sample[nothing]), "by_overlap": by_overlap(overlap, of_sample)}
+            "no_stand_in": mean(of_sample[nothing]), "by_overlap": by_overlap(overlap, of_sample),
+            "gain": gain(reciprocal - base), "gain_no_twin": gain((reciprocal - base)[sample][~twin]), "gain_no_stand_in": gain((reciprocal - base)[sample][nothing])}
 
 
 def score_table(ranked: dict[str, np.ndarray], sample: np.ndarray, overlap: np.ndarray, others: dict[str, np.ndarray]) -> dict:
@@ -66,8 +73,9 @@ def score_table(ranked: dict[str, np.ndarray], sample: np.ndarray, overlap: np.n
     columns = ["distmult"] + names + [f"{name}+{mix}" for mix in path_rules.MIXES for name in names]
     if ranked["rank"].shape[2] != len(columns):
         raise ValueError(f"The rank file has {ranked['rank'].shape[2]} scores, expected {len(columns)}")
-    out = {name: summarise((1.0 / ranked["rank"][:, :, i]).mean(axis=1), overlap, sample) for i, name in enumerate(columns)}
-    out |= {name: summarise((1.0 / rank).mean(axis=1), overlap, sample) for name, rank in others.items()}
+    base = (1.0 / ranked["rank"][:, :, 0]).mean(axis=1)
+    out = {name: summarise((1.0 / ranked["rank"][:, :, i]).mean(axis=1), overlap, sample, base) for i, name in enumerate(columns)}
+    out |= {name: summarise((1.0 / rank).mean(axis=1), overlap, sample, base) for name, rank in others.items()}
     reached = ranked["reached"]
     twin = overlap >= TWIN_OVERLAP
     return {"scores": out, "edges": len(reached), "sample": len(sample), "no_twin_edges": int((~twin).sum()), "no_stand_in_edges": int((overlap == 0).sum()),
@@ -167,13 +175,20 @@ def quality(counts: dict[str, np.ndarray], weights: np.ndarray, node_square: np.
     np.maximum.at(best, at, supported)
     lo, hi, r = key // num_relations**2, key // num_relations % num_relations, key % num_relations
     has_head = (lo == r) | (hi == r)
+    good_number, share_with_head = int((best >= GOOD_CONFIDENCE).sum()), float(has_head.mean())
     def proposed(w):
         order = np.argsort(-path_rules.closeness(w)[lo, hi, r], kind="stable")
         return [float((best[order[:n]] >= GOOD_CONFIDENCE).mean()) for n in PROPOSED], [float(has_head[order[:n]].mean()) for n in PROPOSED]
     precision, repeats = proposed(weights)
     control = [proposed(w)[0] for w in shuffled]
-    out["proposals"] = {"number": PROPOSED, "compositions": len(key), "good": int((best >= GOOD_CONFIDENCE).sum()), "distmult": precision, "distmult_repeats_head": repeats,
-                        "repeats_head": float(has_head.mean()), "shuffled": [spread([run[i] for run in control]) for i in range(len(PROPOSED))]}
+    # the same without compositions that hold the head itself or a relation recording its fact
+    same = same_fact(counts, num_relations)
+    new = ~(same[lo, r] | same[hi, r])
+    lo, hi, r, best, has_head = lo[new], hi[new], r[new], best[new], has_head[new]
+    without, control_without = proposed(weights)[0], [proposed(w)[0] for w in shuffled]
+    out["proposals"] = {"number": PROPOSED, "compositions": len(key), "good": good_number, "without_head": {"compositions": len(r), "good": int((best >= GOOD_CONFIDENCE).sum()), "distmult": without,
+                        "shuffled": [spread([run[i] for run in control_without]) for i in range(len(PROPOSED))]}, "distmult": precision, "distmult_repeats_head": repeats,
+                        "repeats_head": share_with_head, "shuffled": [spread([run[i] for run in control]) for i in range(len(PROPOSED))]}
     return out
 
 
@@ -244,6 +259,121 @@ def convincing(counts: dict[str, np.ndarray], collapsed: dict[str, np.ndarray], 
             "median_place_of_passed": float(np.median(place[passed]))}
 
 
+# ---------------------------------------------------------------- figures
+
+
+def chosen(valid: dict, set_name: str, mixed: bool, by: str = "mrr") -> str:
+    """The configuration of a rule set with the best validation score ``by``, alone or added to DistMult."""
+    names = [name for name in valid["scores"] if name.startswith(f"{set_name}/") and ("+" in name) == mixed]
+    return max(names, key=lambda name: valid["scores"][name][by])
+
+
+def figure_closeness(graphs: dict[str, dict], out: Path) -> None:
+    """AUC of DistMult's closeness for the good rules, beside the range of 20 shuffles; one panel per graph."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(graphs), figsize=(6.4 * len(graphs), 3.4), sharey=True, squeeze=False)
+    labels = ["One step: relations\nthat imply each other", "Two steps: best tenth\nby confidence", "Two steps: best tenth\nby lift over popularity", "Two steps: best tenth by\nheld-out precision"]
+    for ax, (graph, q) in zip(axes[0], graphs.items()):
+        rows = [(q["one_step"]["distmult"], q["one_step"]["shuffled"])] + [(q["two_step"][by]["distmult"]["distmult"], q["two_step"][by]["shuffled"]) for by in ("confidence", "lift", "held_out_precision")]
+        for y, (value, control) in enumerate(rows):
+            ax.plot([control["low"], control["high"]], [y, y], color=GREY, linewidth=7, alpha=0.35, solid_capstyle="round", label="Range of 20 shuffles of the weights" if y == 0 else None)
+            ax.scatter([value], [y], s=80, color=ORANGE, zorder=3, label="DistMult's weights" if y == 0 else None)
+            ax.annotate(f"{value:.2f}", (value, y), xytext=(0, 8), textcoords="offset points", ha="center", fontsize=9, color=INK)
+        ax.axvline(0.5, color=MUTED, linewidth=1, linestyle=":")
+        ax.set_yticks(range(4), labels, fontsize=9)
+        ax.set_ylim(3.6, -0.6)
+        ax.set_xlim(0.3, 1.03)
+        ax.set_xlabel("AUC: chance a good rule is ranked above another (0.5 is guessing)", fontsize=9, color=MUTED)
+        _title(ax, graph)
+        _style(ax, "x")
+    _save(fig, out, legend_from=axes[0][0])
+
+
+def figure_first(graphs: dict[str, dict], out: Path) -> None:
+    """Held-out precision of the first k rules per head relation, by who chose them."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(graphs), figsize=(5.2 * len(graphs), 4.4), squeeze=False)
+    for ax, (graph, q) in zip(axes[0], graphs.items()):
+        first = q["first_rules"]
+        k = first["per_head"]
+        take = lambda rows: [row["held_out_precision"] for row in rows]
+        ax.plot(k, take(first["counting"]), color=BLUE, linewidth=2, marker="o", markersize=5, label="Counting, by confidence")
+        ax.plot(k, take(first["counting_lift"]), color=BLUE, linewidth=2, linestyle="--", label="Counting, by lift")
+        ax.plot(k, take(first["distmult"]), color=ORANGE, linewidth=2, marker="o", markersize=5, label="DistMult's closeness")
+        control = take(first["shuffled"])
+        ax.fill_between(k, [c["low"] for c in control], [c["high"] for c in control], color=GREY, alpha=0.3, linewidth=0, label="20 shuffles")
+        ax.set_xscale("log")
+        ax.set_xticks(k, [str(v) for v in k])
+        ax.minorticks_off()
+        ax.set_ylim(0, None)
+        ax.set_xlabel("Rules kept per relation", fontsize=9, color=MUTED)
+        _title(ax, graph)
+        _style(ax)
+    axes[0][0].set_ylabel("Share of the rules' new pairs that are held-out edges", fontsize=9, color=MUTED)
+    _save(fig, out, legend_from=axes[0][0])
+
+
+def figure_proposals(graphs: dict[str, dict], out: Path) -> None:
+    """Of the N compositions DistMult finds closest, the share that are good rules; with and without those that repeat the head."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 2 * len(graphs), figsize=(4.6 * 2 * len(graphs), 4.2), sharey=True, squeeze=False)
+    panels = [(f"{graph}: {what}", part) for graph, q in graphs.items() for what, part in (("all compositions", q["proposals"]), ("head's fact not in the body", q["proposals"]["without_head"]))]
+    for ax, (title, part) in zip(axes[0], panels):
+        ax.plot(PROPOSED, part["distmult"], color=ORANGE, linewidth=2, marker="o", markersize=5, label="DistMult's closest")
+        ax.plot(PROPOSED, [c["mean"] for c in part["shuffled"]], color=GREY, linewidth=1.5, label="Shuffled weights (mean and range of 20)")
+        ax.fill_between(PROPOSED, [c["low"] for c in part["shuffled"]], [c["high"] for c in part["shuffled"]], color=GREY, alpha=0.3, linewidth=0)
+        ax.axhline(part["good"] / part["compositions"], color=INK, linewidth=1, linestyle=":", label="Any composition")
+        ax.set_xscale("log")
+        ax.set_ylim(0, None)
+        ax.set_xlabel("Closest compositions taken", fontsize=9, color=MUTED)
+        _title(ax, title)
+        _style(ax)
+    axes[0][0].set_ylabel(f"Share with confidence of {GOOD_CONFIDENCE} or more", fontsize=9, color=MUTED)
+    _save(fig, out, legend_from=axes[0][0])
+
+
+def figure_overlap(valid: dict, test: dict, out: Path, min_edges: int = 50) -> None:
+    """Test MRR by best stand-in overlap: the predictors, and what adding rules to DistMult changes. Configurations are chosen on validation."""
+    import matplotlib.pyplot as plt
+
+    fig, (left, right) = plt.subplots(1, 2, figsize=(13, 5))
+    lines = [("distmult", "DistMult", ORANGE, "-"), ("lookup", "Similarity lookup", INK, ":"), (chosen(valid, "counting", False), "Rules found by counting", BLUE, "-"),
+             (chosen(valid, "distmult", False), "Rules chosen by DistMult", PURPLE, "--"), (chosen(valid, "shuffled", False), "Rules chosen by shuffled weights", GREY, "--")]
+    curve = lambda key: [b for b in test["scores"][key]["by_overlap"] if b["edges"] >= min_edges]
+    for key, name, colour, dash in lines:
+        if key in test["scores"]:
+            left.plot(midpoints(curve(key)), [b["mrr"] for b in curve(key)], color=colour, linestyle=dash, linewidth=2, label=name)
+    base = [b["mrr"] for b in curve("distmult")]
+    for key, name, colour, dash in (("counting", "Found by counting", BLUE, "-"), ("distmult", "Chosen by DistMult", PURPLE, "--"), ("shuffled", "Chosen by shuffled weights", GREY, "--")):
+        rows = curve(chosen(valid, key, True))
+        right.plot(midpoints(rows), [b["mrr"] - was for b, was in zip(rows, base)], color=colour, linestyle=dash, linewidth=2, marker="o", markersize=4, label=name)
+    right.axhline(0, color=INK, linewidth=1)
+    left.set_ylabel("MRR, test edges", fontsize=9, color=MUTED)
+    right.set_ylabel("Change in DistMult's MRR when the rules are added", fontsize=9, color=MUTED)
+    for ax, title in ((left, "Each predictor alone"), (right, "Rules added to DistMult's score")):
+        ax.axvline(TWIN_OVERLAP, color=GRID, linewidth=1.5, zorder=0)
+        ax.set_xticks(np.arange(0, 1.01, 0.1))
+        ax.set_xlabel("Best stand-in overlap of the edge (a twin from 0.5)", fontsize=9, color=MUTED)
+        ax.legend(frameon=False, fontsize=9, loc="best")
+        _title(ax, title)
+        _style(ax)
+    _save(fig, out)
+
+
+def figures(data_dir: Path, docs_dir: Path) -> None:
+    read = lambda path: json.loads((data_dir / path).read_text())
+    robokop, collapsed, fb = read("robokop/quality.json"), read("robokop/quality_collapsed.json"), read("fb15k237/quality.json")
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    figure_closeness({"ROBOKOP": robokop, "FB15k-237": fb}, docs_dir / "distmult-rules-closeness.png")
+    figure_first({"ROBOKOP": robokop, "ROBOKOP, near-duplicates collapsed": collapsed, "FB15k-237": fb}, docs_dir / "distmult-rules-first.png")
+    figure_proposals({"ROBOKOP": robokop, "FB15k-237": fb}, docs_dir / "distmult-rules-proposals.png")
+    figure_overlap(read("robokop/scores_valid.json"), read("robokop/scores_test.json"), docs_dir / "distmult-rules-overlap.png")
+    figure_overlap(read("fb15k237/scores_valid.json"), read("fb15k237/scores_test.json"), docs_dir / "distmult-rules-overlap-fb15k237.png")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Numbers and figures of the DistMult rules page")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -263,12 +393,18 @@ def main(argv: list[str] | None = None) -> None:
     sub = commands.add_parser("quality")
     sub.add_argument("--graph-dir", type=Path, required=True, help="holds counts.npz, weights.npz and, to list rules, counts_collapsed.npz")
     sub.add_argument("--inputs-dir", type=Path, default=None, help="the graph, to list its most convincing rules")
+    sub = commands.add_parser("figures")
+    sub.add_argument("--data-dir", type=Path, default=Path("data/distmult_rules"))
+    sub.add_argument("--docs-dir", type=Path, default=Path("docs/pilot/figures"))
     args = parser.parse_args(argv)
-    if args.command == "quality":
+    if args.command == "figures":
+        figures(args.data_dir, args.docs_dir)
+    elif args.command == "quality":
         counts, model = (path_rules.load_arrays(args.graph_dir / name) for name in ("counts.npz", "weights.npz"))
         (args.graph_dir / "quality.json").write_text(json.dumps(quality(counts, model["weights"], model["node_square"])) + "\n")
         if args.inputs_dir is not None:
             collapsed = path_rules.load_arrays(args.graph_dir / "counts_collapsed.npz")
+            (args.graph_dir / "quality_collapsed.json").write_text(json.dumps(quality(collapsed, model["weights"], model["node_square"])) + "\n")
             listed = convincing(counts, collapsed, model["weights"], load_triples(args.inputs_dir), load_node_table(args.inputs_dir), load_relation_names(args.inputs_dir))
             (args.graph_dir / "convincing.json").write_text(json.dumps(listed, indent=1) + "\n")
     elif args.command == "overlap":

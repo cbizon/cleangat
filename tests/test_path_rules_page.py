@@ -55,6 +55,11 @@ def test_scores_command(inputs, tmp_path):
     assert result["scores"]["distmult/20/paths+0.3"]["mrr"] == pytest.approx((1 / rank[:, :, column]).mean())
     path_rules_page.main(command)
     assert json.loads((tmp_path / "out.json").read_text())["agreement_with_evaluate"] is None
+    gain, error = result["scores"]["distmult/20/paths+0.3"]["gain"]
+    change = (1 / rank[:, :, column] - 1 / rank[:, :, 0]).mean(axis=1)
+    assert gain == pytest.approx(change.mean()) and error == pytest.approx(change.std() / len(change) ** 0.5)
+    best = path_rules_page.chosen(result, "shuffled", mixed=True)
+    assert result["scores"][best]["mrr"] == max(v["mrr"] for k, v in result["scores"].items() if k.startswith("shuffled/") and "+" in k)
     np.savez(tmp_path / "other.npz", src=valid.dst, rel=valid.rel, dst=valid.src, ranks=rank[:, :, 0])
     with pytest.raises(ValueError, match="other edges"):
         path_rules_page.main([*command, "--saved-distmult", str(tmp_path / "other.npz")])
@@ -108,6 +113,8 @@ def test_quality_and_listing(mined, monkeypatch):
     result = json.loads((mined / "quality.json").read_text())
     assert result["heads"] == 4 and len(result["first_rules"]["shuffled"]) == len(path_rules_page.PER_HEAD)
     assert 0 <= result["proposals"]["distmult"][0] <= 1
+    assert result["proposals"]["without_head"]["compositions"] < result["proposals"]["compositions"]
+    assert json.loads((mined / "quality_collapsed.json").read_text()) == result  # nothing was collapsed here
     top = json.loads((mined / "convincing.json").read_text())["shown"][0]
     assert (top["first"], top["second"], top["implies"]) == ("first", "second", "both")
     assert top["distmult_place"] == 0.0 and top["confidence"] > 0.7 and top["held_out_lift"] > 5
@@ -134,3 +141,19 @@ def test_collapse_and_same_fact():
     assert path_rules_page.same_fact(counts, 2).all()
     counts["one_train"][3] = 5
     assert path_rules_page.same_fact(counts, 2).tolist() == [[True, False], [False, True]]
+
+
+def test_figures(inputs, mined, tmp_path, monkeypatch):
+    monkeypatch.setattr(path_rules_page, "head_auc", lambda table, score, by: path_rules_page.auc(score, by >= np.quantile(by, 0.9)))
+    path_rules_page.main(["quality", "--graph-dir", str(mined), "--inputs-dir", str(mined)])
+    rng = np.random.default_rng(0)
+    ranked = {"rank": rng.integers(1, 9, (400, 2, 1 + 48 * 6)), "reached": np.ones((400, 2), dtype=bool)}
+    scores = path_rules_page.score_table(ranked, np.arange(400), rng.random(400), {"lookup": ranked["rank"][:, :, 3]})
+    for graph in ("robokop", "fb15k237"):
+        (tmp_path / "data" / graph).mkdir(parents=True)
+        for name in ("quality.json", "quality_collapsed.json"):
+            (tmp_path / "data" / graph / name).write_text((mined / name).read_text())
+        for split in ("valid", "test"):
+            (tmp_path / "data" / graph / f"scores_{split}.json").write_text(json.dumps(scores))
+    path_rules_page.main(["figures", "--data-dir", str(tmp_path / "data"), "--docs-dir", str(tmp_path / "figures")])
+    assert len(list((tmp_path / "figures").glob("*.png"))) == 5
