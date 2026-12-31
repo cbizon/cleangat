@@ -34,7 +34,7 @@ def results(tmp_path):
         for size in page.SIZES:
             for k in page.SPARSITY:
                 files[f"sae_{name}-{size}-{k}"] = {"mrr": 0.5, "mrr_off_lipids": 0.4, "active_nodes": [0] + [10] * (UNITS - 1), "sets": {"units": measures(rng, ends=("1",))},
-                                                   "rebuilds": {r: {"mrr": 0.2, "mrr_off_lipids": 0.1} for r in ("sae", "largest positions", "principal, each node's own")}}
+                                                   "rebuilds": {r: {"mrr": 0.2, "mrr_off_lipids": 0.1, "unexplained": 0.3} for r in ("sae", "largest positions", "principal, each node's own")}}
     for nodes in page.TRAINED_ON:
         for size in page.SIZES:
             files[f"sae_agreement-{nodes}-{size}"] = {"pairs": [{"matched": rng.random(UNITS).tolist()} for _ in range(4)]}
@@ -47,20 +47,22 @@ def results(tmp_path):
 
 
 def labelled():
-    return {"units": [{"model": model, "kind": kind, "added_r2": 0.1 * i, "precision": {"positive": {"precision_at_top": 0.2 * i}, "negative": {"precision_at_top": 0.3}} if i else {}}
+    return {"units": [{"model": model, "kind": kind, "channel": i, "added_r2": 0.1 * i, "precision": {"positive": {"precision_at_top": 0.2 * i}, "negative": {"precision_at_top": 0.3}} if i else {}}
                       for model, kind, _, _ in page.LABELLED for i in range(3)]}
 
 
 def test_a_label_is_scored_at_its_better_end_and_one_without_a_rule_at_zero():
-    found = page.label_scores(labelled())
+    found = page.label_scores([r | {"lipid": 0.9} for r in labelled()["units"]])
     assert found["distmult", "channel"]["precision"].tolist() == [0, 0.3, 0.4] and found["distmult", "channel"]["added"] == pytest.approx([0, 0.1, 0.2])
     with pytest.raises(ValueError, match="No labelled unit"):
-        page.label_scores({"units": []})
+        page.label_scores([])
 
 
 def test_every_figure_is_drawn(results, tmp_path):
-    (tmp_path / "labels.json").write_text(json.dumps(labelled()))
-    page.main(["--results-dir", str(results), "--figures-dir", str(tmp_path / "figures"), "--positions-page", str(tmp_path / "positions.md"), "--label-scores", str(tmp_path / "labels.json")])
+    (tmp_path / "key").mkdir()
+    (tmp_path / "key" / "scores_fit.json").write_text(json.dumps(labelled()))
+    (tmp_path / "key" / "lipids.json").write_text(json.dumps({"0": 0.1, "1": 0.9, "2": 0.4}))
+    page.main(["--results-dir", str(results), "--figures-dir", str(tmp_path / "figures"), "--positions-page", str(tmp_path / "positions.md"), "--label-keys", str(tmp_path / "key"), str(tmp_path / "key")])
     assert {path.stem for path in (tmp_path / "figures").iterdir()} == {*page.FIGURES, "distmult-vectors-labels"}
     rows = [line for line in (tmp_path / "positions.md").read_text().splitlines() if line.startswith("| ") and line[2].isdigit()]
     assert len(rows) == UNITS and all(row.count("|") == 7 for row in rows)
