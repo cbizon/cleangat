@@ -156,4 +156,13 @@ def test_figures(inputs, mined, tmp_path, monkeypatch):
         for split in ("valid", "test"):
             (tmp_path / "data" / graph / f"scores_{split}.json").write_text(json.dumps(scores))
     path_rules_page.main(["figures", "--data-dir", str(tmp_path / "data"), "--docs-dir", str(tmp_path / "figures")])
-    assert len(list((tmp_path / "figures").glob("*.png"))) == 5
+    assert len(list((tmp_path / "figures").glob("*.png"))) == 6
+
+
+def test_prune_then_count(monkeypatch):
+    monkeypatch.setattr(path_rules_page, "PREDICTIONS", (10, 30, 1000))
+    table = {"a": np.array([0, 0, 0, 2]), "b": np.array([0, 2, 0, 0]), "r": np.array([2, 2, 2, 1]), "confidence": np.array([0.2, 0.9, 0.5, 1.0]),
+             "new_pairs": np.array([20.0, 10.0, 10.0, 5.0]), "valid": np.array([2.0, 5.0, 1.0, 5.0]), "test": np.array([0.0, 1.0, 0.0, 0.0])}
+    # the last rule's body holds its own head, so it is never used; keeping two of three leaves the first two by score
+    kept = path_rules_page.prune_then_count(table, np.array([3.0, 2.0, 1.0, 9.0]), kept=2 / 3)
+    np.testing.assert_allclose(kept, [6 / 10, 8 / 30, 8 / 30])

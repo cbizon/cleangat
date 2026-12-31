@@ -28,6 +28,8 @@ GOOD_CONFIDENCE = 0.1  # "good" for a proposal made without looking at the graph
 PER_HEAD = (1, 2, 3, 5, 10, 20, 50)
 PROPOSED = (10, 30, 100, 300, 1000, 3000)
 # What a rule must pass to be listed: more often right than popularity and random pairs explain, and not a family of near-duplicates
+PAPER_KEPT = 3900 / 60020  # Yang et al. keep this share of possible two-step rules by closeness, then rank them by counted confidence
+PREDICTIONS = (1_000, 3_000, 10_000, 30_000, 100_000)
 LISTED = {"train": 100, "lift": 5.0, "held_out_lift": 5.0, "kept_when_collapsed": 0.5}
 SAME_FACT = 0.5  # two relations joined by a one-step rule at least this confident record much the same fact
 
@@ -128,6 +130,20 @@ def spread(values: list[float]) -> dict:
     return {"mean": float(np.mean(values)), "low": float(np.min(values)), "high": float(np.max(values))}
 
 
+def prune_then_count(table: dict[str, np.ndarray], score: np.ndarray, kept: float = PAPER_KEPT) -> list[float]:
+    """Yang et al.'s recipe: keep the closest rules, rank them by confidence, and give the held-out precision of the first ``PREDICTIONS`` new pairs.
+
+    A rule whose body is the head relation is left out, as in the paper. A
+    pair two rules predict is counted twice. The last rule needed to reach a
+    number of predictions counts in proportion.
+    """
+    usable = np.flatnonzero((table["a"] // 2 != table["r"]) & (table["b"] // 2 != table["r"]))
+    pool = usable[np.argsort(-score[usable], kind="stable")[: max(1, round(kept * len(usable)))]]
+    pool = pool[np.argsort(-table["confidence"][pool], kind="stable")]
+    new, hits = (np.r_[0, np.cumsum(v[pool])] for v in (table["new_pairs"], table["valid"] + table["test"]))
+    return [float(np.interp(n, new, hits) / min(n, new[-1])) for n in PREDICTIONS]
+
+
 def quality(counts: dict[str, np.ndarray], weights: np.ndarray, node_square: np.ndarray) -> dict:
     """How far DistMult's closeness, shuffled closeness and counting find the good rules of one graph."""
     num_relations = len(weights)
@@ -164,6 +180,12 @@ def quality(counts: dict[str, np.ndarray], weights: np.ndarray, node_square: np.
     out["first_rules"] = {"per_head": PER_HEAD, "counting": first(weighted), "counting_lift": first(table["lift"]), "distmult": first(readings["distmult"]),
                           "shuffled": [{name: spread([run[i][name] for run in runs]) for name in ("confidence", "held_out_precision")} for runs in [[first(c) for c in controls]] for i in range(len(PER_HEAD))],
                           "random_pairs": float(np.mean([table["random_precision"][table["r"] == r][0] for r in np.unique(table["r"])]))}
+
+    # the paper's own use: closeness prunes, counting ranks
+    pruned = [prune_then_count(table, near(w, measure="euclidean")) for w in shuffled]
+    out["prune_then_count"] = {"predictions": PREDICTIONS, "euclidean": prune_then_count(table, readings["euclidean"]), "cosine": prune_then_count(table, readings["distmult"]),
+                               "no_pruning": prune_then_count(table, weighted, 1.0), "shuffled": [spread([run[i] for run in pruned]) for i in range(len(PREDICTIONS))],
+                               "shuffled_cosine": [spread([run[i] for run in [prune_then_count(table, c) for c in controls]]) for i in range(len(PREDICTIONS))]}
 
     # proposals with no counts at all: unordered {r1, r2} and r, over every composition some path realises, judged by the best way of walking it
     a, b, r = path_rules.unpack(counts["key"], num_relations)
@@ -335,6 +357,25 @@ def figure_proposals(graphs: dict[str, dict], out: Path) -> None:
     _save(fig, out, legend_from=axes[0][0])
 
 
+def figure_prune(graphs: dict[str, dict], out: Path) -> None:
+    """The paper's recipe: held-out precision of the first N predictions when closeness prunes the rules and counted confidence ranks them."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(graphs), figsize=(6.4 * len(graphs), 4.2), squeeze=False)
+    for ax, (graph, q) in zip(axes[0], graphs.items()):
+        part = q["prune_then_count"]
+        ax.plot(PREDICTIONS, part["no_pruning"], color=BLUE, linewidth=2, marker="o", markersize=5, label="Every counted rule, no pruning")
+        ax.plot(PREDICTIONS, part["euclidean"], color=ORANGE, linewidth=2, marker="o", markersize=5, label="Pruned by DistMult's distance")
+        ax.fill_between(PREDICTIONS, [c["low"] for c in part["shuffled"]], [c["high"] for c in part["shuffled"]], color=GREY, alpha=0.3, linewidth=0, label="Pruned by shuffled weights (20)")
+        ax.set_xscale("log")
+        ax.set_ylim(0, None)
+        ax.set_xlabel("New pairs predicted, most confident rules first", fontsize=9, color=MUTED)
+        _title(ax, graph)
+        _style(ax)
+    axes[0][0].set_ylabel("Share that are held-out edges", fontsize=9, color=MUTED)
+    _save(fig, out, legend_from=axes[0][0])
+
+
 def figure_overlap(valid: dict, test: dict, out: Path, min_edges: int = 50) -> None:
     """Test MRR by best stand-in overlap: the predictors, and what adding rules to DistMult changes. Configurations are chosen on validation."""
     import matplotlib.pyplot as plt
@@ -370,6 +411,7 @@ def figures(data_dir: Path, docs_dir: Path) -> None:
     figure_closeness({"ROBOKOP": robokop, "FB15k-237": fb}, docs_dir / "distmult-rules-closeness.png")
     figure_first({"ROBOKOP": robokop, "ROBOKOP, near-duplicates collapsed": collapsed, "FB15k-237": fb}, docs_dir / "distmult-rules-first.png")
     figure_proposals({"ROBOKOP": robokop, "FB15k-237": fb}, docs_dir / "distmult-rules-proposals.png")
+    figure_prune({"ROBOKOP": robokop, "FB15k-237": fb}, docs_dir / "distmult-rules-prune.png")
     figure_overlap(read("robokop/scores_valid.json"), read("robokop/scores_test.json"), docs_dir / "distmult-rules-overlap.png")
     figure_overlap(read("fb15k237/scores_valid.json"), read("fb15k237/scores_test.json"), docs_dir / "distmult-rules-overlap-fb15k237.png")
 
