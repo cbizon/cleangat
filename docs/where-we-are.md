@@ -1047,6 +1047,58 @@ with no layers had 50 epochs and the GATs 20; each is at its best epoch.
 
 Detail: [pilot/distmult.md](pilot/distmult.md).
 
+### 9.12 Can DistMult's vectors be read? Not position by position; partly with a sparse autoencoder.
+
+Full page: [pilot/distmult-vectors.md](pilot/distmult-vectors.md). Everything here
+is from a DistMult retrained without the training leak (validation MRR 0.245;
+the leaky one scored 0.540), except where it says leaky.
+
+**Why we looked.** A GAT channel was no easier to describe than a random mixture of
+channels. DistMult scores an edge position by position, so its 256 positions
+are units the model itself uses, and might be easier to read.
+
+**What we did with single positions.** We mixed positions together to see whether
+the model depends on them, counted how many each prediction is spread over, and
+compared each position's strongest nodes with 17,679 named sets of nodes from
+the graph. Random directions carrying the same scores were the control. We
+trained two more runs to see whether the same positions come back.
+
+![Best-matching node set for every unit, DistMult and both GATs](pilot/figures/distmult-vectors-concepts.png)
+
+- The model depends on its positions almost completely: mixing them all takes MRR
+  from 0.245 to 0.029.
+- It does not use them one at a time. A prediction is spread over about 72 of the
+  256, against 102 random directions, and removing any one costs at most 0.003.
+- 7 of 256 positions match a named set, and 13 random directions do. So single
+  positions are no more readable than random mixtures, as with the GAT.
+- Another run does not give the same positions. At most 2 of 256 have a close
+  partner.
+- Relations differ mainly in which positions they weight positively and which
+  negatively. Keeping only the signs of the weights gives 0.220.
+
+**What we did with an autoencoder.** We trained it to rewrite each node's vector
+from a few of 1,024 or 4,096 learned directions, and measured those directions
+the same way. The control was the same autoencoder before training.
+
+- 410 of 1,024 directions match a named set, against 21 before training. Most are
+  compounds acting on one target. About 280 come back in another DistMult run.
+- The rewritten vectors keep the score. With 4,096 directions they do slightly
+  better than the originals: 0.252 to 0.269 on validation, TESTRANGE on test
+  against TESTFULL.
+- Nearly every match is a set of nodes sharing one edge, which is what DistMult was
+  trained on. This makes the model easier to read; it is not new biology.
+- 40 units labelled blind, on the leaky model, agree in direction but are too few
+  to settle anything: 4 of 10 autoencoder features could be described well, and
+  0 of 10 from the untrained autoencoder.
+
+**What the leak had changed.** At the same training length it nearly doubled the
+score and left these measures of the vectors almost the same. The exception is
+that leaky vectors lose much more of their score when rewritten.
+
+Not known: whether an autoencoder on a GAT layer would do as well, why rewriting
+improves the score, and what the unmatched directions are. The GAT channels it
+was compared with come from the leaky GATs.
+
 ## 10. Where this leaves the project, and what needs deciding
 
 **What now looks settled:**
@@ -1179,6 +1231,7 @@ Detail: [pilot/distmult.md](pilot/distmult.md).
   [the same analysis on other graphs](pilot/other-graphs.md),
   [other kinds of model on the same edges](pilot/other-models.md),
   [why DistMult wins](pilot/distmult.md),
+  [whether DistMult's vectors can be read](pilot/distmult-vectors.md),
   [what a second seed and a no-text run show](pilot/runs.md),
   [what "already clean" can mean](pilot/clean.md) with its tables for
   [relations](pilot/relations.md) and [seed-stable directions](pilot/stable.md),

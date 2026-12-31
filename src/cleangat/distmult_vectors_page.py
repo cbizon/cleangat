@@ -23,6 +23,7 @@ CONCEPT_SETS = (  # file, set, label, colour
 SPARSITY = (8, 16, 32, 64)
 SIZES = (1024, 4096)
 MATCHED = 0.5  # agreement above which a unit is said to match a node set
+RECURS = 0.7  # |correlation| over nodes above which a unit is said to be found again in another run
 TRAINED_ON = {"all": ("all nodes", ORANGE), "one": ("one node per family", PURPLE)}
 
 
@@ -219,10 +220,10 @@ def figure_sae_scores(results: dict, out: Path) -> None:
             ax.plot(SPARSITY, [results[f"sae_seed0-all-{size}-{k}"]["rebuilds"][name]["mrr"] for k in SPARSITY], color=colour, linewidth=2, linestyle=dash, marker="s", markersize=5, label=label)
         whole = results[f"sae_seed0-all-{size}-32"]["mrr"]
         ax.axhline(whole, color=INK, linewidth=1, linestyle=":")
-        ax.annotate("the whole vectors", (SPARSITY[0], whole), xytext=(0, 4), textcoords="offset points", fontsize=8.5, color=MUTED)
+        ax.annotate("the vectors as trained", (SPARSITY[-1], whole), xytext=(0, 24), textcoords="offset points", fontsize=8.5, color=MUTED, ha="right", arrowprops={"arrowstyle": "-", "color": MUTED, "linewidth": 0.8})
         ax.set_xscale("log", base=2)
         ax.set_xticks(SPARSITY, [str(k) for k in SPARSITY])
-        ax.set_ylim(0, whole * 1.12)
+        ax.set_ylim(0, whole * 1.25)
         ax.set_xlabel("units kept per node", fontsize=9, color=MUTED)
         _style(ax)
         _title(ax, f"{size:,} features")
@@ -238,13 +239,13 @@ def figure_sae_units(results: dict, out: Path, k: int = 32) -> None:
     """Autoencoder features beside positions: agreement with node sets, how many sets are found, and features found again."""
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, 3, figsize=(16, 4.9), gridspec_kw={"width_ratios": [6, 4, 4]})
+    fig, axes = plt.subplots(1, 3, figsize=(16, 5.2), gridspec_kw={"width_ratios": [7, 4, 4]})
     own = results["concepts_distmult"]["sets"]["units"]
     groups, counts = [("Positions", np.array(own["one_per_family"]["kappa"]), GREEN)], [matched(own)]
     for size in SIZES:
         for name, label, colour in ((f"random-{size}-{k}", "untrained", GREY), (f"seed0-all-{size}-{k}", "all nodes", ORANGE), (f"seed0-one-{size}-{k}", "one per\nfamily", PURPLE)):
             sae = results[f"sae_{name}"]
-            groups.append((f"{size:,}\n{label}", np.array(sae["sets"]["units"]["one_per_family"]["kappa"])[alive(sae)], colour))
+            groups.append((f"{size:,}\n{label}".replace("all nodes", "all\nnodes").replace("untrained", "un-\ntrained"), np.array(sae["sets"]["units"]["one_per_family"]["kappa"])[alive(sae)], colour))
             counts.append(matched(sae["sets"]["units"], alive(sae)))
     strips(axes[0], groups, np.random.default_rng(0))
     axes[0].axhline(MATCHED, color=MUTED, linewidth=1, linestyle=":")
@@ -264,7 +265,7 @@ def figure_sae_units(results: dict, out: Path, k: int = 32) -> None:
     axes[1].set_xticks(SPARSITY, [str(kept) for kept in SPARSITY])
     axes[1].set_ylim(0, None)
     axes[1].set_xlabel("features kept per node", fontsize=9, color=MUTED)
-    axes[1].legend(frameon=False, fontsize=8, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.17))
+    axes[1].legend(frameon=False, fontsize=8, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.17))
     _style(axes[1])
     _title(axes[1], f"Different node sets matched above {MATCHED}")
     ax = axes[2]
@@ -277,13 +278,13 @@ def figure_sae_units(results: dict, out: Path, k: int = 32) -> None:
     for y, (name, values) in enumerate(reversed(rows)):
         for key, (colour, label) in shown.items():
             if key in values:
-                ax.scatter([np.median(values[key])], [y], s=70, color=colour, zorder=3, edgecolor="white", linewidth=1, label=label if name == rows[1][0] else None)
+                ax.scatter([100 * np.mean(np.asarray(values[key]) > RECURS)], [y], s=70, color=colour, zorder=3, edgecolor="white", linewidth=1, label=label if name == rows[1][0] else None)
     ax.set_yticks(range(len(rows)), [name for name, _ in reversed(rows)], fontsize=8.5)
-    ax.set_xlim(0, 1)
-    ax.set_xlabel("median |correlation| with its partner", fontsize=9, color=MUTED)
-    ax.legend(frameon=False, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.17))
+    ax.set_xlim(-2, None)
+    ax.set_xlabel(f"% of units with a partner that correlates above {RECURS}", fontsize=9, color=MUTED)
+    ax.legend(frameon=False, fontsize=8, loc="upper center", bbox_to_anchor=(0.4, -0.17))
     _style(ax, "x")
-    _title(ax, "Found again?")
+    _title(ax, "Found again in another run")
     _save(fig, out)
 
 

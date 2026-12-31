@@ -1,237 +1,337 @@
 # Can DistMult's vectors be read?
 
 *Written 31 December 2026. Follows [why does DistMult win?](distmult.md). Terms
-(overlap, twin, near-duplicate, MRR) are defined in
-[what we learned](../what-we-learned.md). Every measure here is label-free
-unless it says otherwise. Figures are drawn by
-`python -m cleangat.distmult_vectors_page` from the files that
-`cleangat.distmult_vectors_run` wrote.*
+(MRR, overlap, near-duplicate) are defined in
+[what we learned](../what-we-learned.md).*
+
+## What this page is about
+
+DistMult gives every node a list of 256 numbers and every relation a list of
+256 weights. To score an edge it multiplies the two nodes' numbers and the
+relation's weights position by position and adds up the 256 products. So
+position 17 of one node only ever meets position 17 of the relation and of the
+other node.
+
+A GAT has no such rule. When we tried to read the GAT's 256 channels one at a
+time, they were no easier to describe than random mixtures of channels.
+DistMult looked like a better candidate, because the model itself treats each
+position separately. This page asks whether its positions mean anything, and if
+not, whether a sparse autoencoder can pull something readable out of the
+vectors.
+
+**The model was retrained for this page.** Every model trained before 31
+December 2026 had a leak: when made-up false edges were drawn for training,
+any that happened to be a held-out edge was thrown away, so held-out edges were
+the one kind of missing edge the model was never told was false. All results
+here are from a DistMult trained without the leak, unless marked "leaky".
+Section 6 says what the leak had changed. The clean model scores 0.245 on
+validation, where the leaky one scored 0.540.
 
 ## The answer
 
-**Are DistMult's positions or autoencoder features more readable than the GAT's
-channels were, once compared with their controls?**
+We took the 256 positions one at a time, listed the nodes that are strongest on
+each, and compared those lists with 17,679 sets of nodes that have a name in
+the graph, such as "compounds that decrease the activity of EGFR". Seven of the
+256 positions matched one of these sets reasonably well. Random mixtures of the
+positions did it 13 times. So the positions are no more readable than random
+mixtures, which is also what we found for the GAT.
 
-- **Positions: no.** They match nameable sets of nodes no better than a random
-  mixture of positions does (5 of 256 against 8 of 256). That is the GAT's
-  result again.
-- **Autoencoder features: yes, by the label-free measure.** 472 of 1,024
-  features match a nameable set, against 20 of 1,024 for the same autoencoder
-  left untrained. Most are plain: "compounds that decrease EGFR's activity".
-- **But the readable part is not the whole model.** With the vectors rebuilt
-  from those features, MRR falls from 0.540 to 0.313.
+We then trained a sparse autoencoder, which rewrites each node's vector as a sum
+of a few directions chosen from a larger set it learns. Of its 1,024 learned
+directions, 410 matched a named set. The same autoencoder before training
+matched 21. Many of these directions turned up again when DistMult was trained
+from another random start, which the positions did not. So the vectors do hold
+readable structure, and the autoencoder finds it where single positions do not.
 
-What sits behind the first answer is not what sat behind the GAT's:
+The rewritten vectors also still work. With 4,096 directions to choose from and
+only 8 used per node, the model scores 0.269 on validation and TEST8 on test,
+against 0.245 and TESTFULL for the original vectors.
 
-- **DistMult depends on its positions completely.** Rotate the node vectors and
-  it scores 0.02, which is chance. The same test cost the GAT 12 to 22% of a
-  layer's worth.
-- **It does not use them one at a time.** A prediction rests on about 84 of the
-  256, and no single one is worth more than 0.005 MRR.
-- **A relation is mostly a pattern of plus and minus signs over nearly all the
-  positions.** Keep only the signs of the relation weights and MRR is SIGNS;
-  keep only their sizes and it is SIZES.
+The limit on all this is what the readable directions are about. Almost all of
+them are groups of nodes that share an edge to the same node, which is what
+DistMult was trained on. They make the model easier to read. They are not new
+biology.
 
-So having to use its own axes did not make the axes mean anything singly.
+## Two choices that affect every measurement
 
-SEEDSUMMARY
+- **The scale of a position is arbitrary.** Doubling position 17 in every node and
+  dividing it by four in every relation changes no score. We removed that
+  freedom by scaling every position to the same average size over nodes and
+  moving the difference into the relation weights. Flipping the sign of a
+  position in every node changes no score either, so we treat its two ends
+  alike.
+- **The control is a random set of axes.** The same score can be divided over any
+  256 perpendicular directions in place of the 256 positions, without
+  changing a single prediction. If the positions are special, they should
+  look different from randomly chosen directions.
 
-## What a position is, and what was held fixed
+Scores are on 20,000 validation edges, ranked from both ends against the usual
+999 candidates. The model is the best of 50 epochs by validation, epoch 6, at a
+learning rate of 0.001, which was better than 0.01.
 
-- A score is `sum over i of s[i] * r[i] * o[i]`. Position i of one node meets
-  only position i of the relation and of the other node.
-- **The scale of a position is arbitrary.** Double it in every node, divide it by
-  four in every relation, and no score changes. So every position was scaled to
-  a root mean square of 1 over nodes, and the rest moved into the relation
-  weights. It hardly matters here: as trained, the sizes already lie between
-  0.14 and 0.19.
-- **The sign of a position is arbitrary too**, so its two ends are treated alike.
-  The sign of a *relation's* weight is not arbitrary: plus rewards two nodes for
-  being on the same side, minus for being on opposite sides.
-- **A fair control for concentration.** The same score can be split exactly over
-  any set of 256 perpendicular axes, by splitting the query node's vector over
-  them. So "how many units does this prediction rest on" can be asked of the
-  positions, of random axes and of principal directions *without changing one
-  prediction*.
-- The model is the run every page reports: 256 positions, best epoch 48.
-  Scores are on 20,000 sampled validation edges, both ends, against the usual
-  999 candidates: 0.540 as trained (0.543 on all of them).
+## 1. Does the model depend on its positions?
 
-## 1. The axes matter completely, but not singly
+**What we did.** We mixed the positions of the node vectors together and left the
+relation weights as they were. If the positions did not matter, this would do
+nothing. We mixed them two at a time, four at a time, and so on up to all 256,
+three times each with different random mixtures. This is the closest match to
+the rotation test we ran on the GAT.
 
-**What was done.**
-
-- *Left:* node vectors were rotated and relation weights left alone. Positions
-  were mixed only within groups of 2, 4, and so on up to all 256. Groups were
-  drawn at random, or made of positions the relations weight alike. Three
-  draws each.
-- *Right:* nothing rotated. Each query kept only its k largest entries (its node
-  vector times the relation's weights), and candidates were ranked on those.
-  The same was done along random axes and principal directions.
+Separately, with nothing mixed, we ranked candidates using only part of each
+query. A query is a node and a relation; we kept its largest 1, 2, 4 and so on
+of the 256 products of node value and relation weight, and ignored the rest.
 
 ![MRR as positions are mixed, and as only a few are kept](figures/distmult-vectors-basis.png)
 
-**What came out.**
+**What came out.** Mixing all the positions takes the score from 0.245 to 0.029,
+close to the 0.015 of an untrained model. Mixing them only in random pairs
+already halves it, to 0.117. The GAT lost 12 to 22% of a layer's worth in the
+same kind of test. So DistMult depends on its positions almost completely.
 
-- **Mixing all positions leaves 0.02**; an untrained DistMult scores 0.015.
-- **Mixing them two at a time already costs more than half**: 0.21.
-- **Mixing positions that relations weight alike costs less**: 0.35 in pairs. So
-  part of the basis is loosely fixed, but only part.
-- **The scores do not come from a few positions.** It takes 64 of a query's
-  largest to reach 0.43 and 128 to reach 0.51. Random axes need nearly as many
-  (0.40 and 0.50), and with 16 or fewer the positions are no better than random
-  axes. Principal directions do best at small k.
-- Shuffling which node has which vector gives 0.015, and 0.016 if shuffled within
-  node type. So the score is not just node type.
+It does not depend on a few of them. Keeping a query's 32 largest entries gives
+0.167, and it takes 128 to get back to 0.234. Random directions do just as well
+at every size, so the information is not concentrated in the positions.
 
-## 2. How many positions does a prediction, or a relation, use?
+## 2. How many positions does a prediction use?
 
-**What was done.** For each query, the margin (the true answer's score minus the
-average wrong answer's) was split over positions. The *effective number* counts
-how many equal contributions the split is worth: 1 if one position does it
-all, 256 if all do the same. A relation's is the same for its average margin,
-for relations with at least 60 queries.
+**What we did.** For each query we took the gap between the true answer's score
+and the average wrong answer's, and divided it over the 256 positions. We then
+counted how many positions the gap is effectively spread over: 1 if one
+position accounts for all of it, 256 if all contribute equally. We did the same
+for each relation, averaging over its queries, for the 36 relations with at
+least 60 queries.
 
 ![Effective number of units per prediction and per relation](figures/distmult-vectors-concentration.png)
 
-**What came out.**
+**What came out.** A typical prediction is spread over 72 positions, against 102
+random directions. A typical relation is spread over 82, against 164. So the
+positions are used more selectively than random directions, but nowhere near
+one at a time. Taking away any single position costs at most 0.003, and for
+about a quarter of them the score goes slightly up.
 
-- **A prediction rests on about 84 positions.** Random axes need 101, untrained
-  vectors 108. The model is a little more concentrated than chance, no more.
-- **A relation rests on about 103**, against 175 for random axes. This is the one
-  place where positions clearly differ from random axes. It is still two fifths
-  of the vector.
-- **The same test as on the GAT gives the same picture.** Taking units out one at
-  a time and grouping the loss by relation, a relation's sensitivity is spread
-  over 117 positions (random axes 128 to 140). On the GATs' last layers it was
-  104 and 119 channels (random 135 and 142). A position matters to 14.5 of 28
-  relations; a channel to 15 to 17.
+**How relations use the positions.** We plotted the weights of the 30 largest
+relations.
 
 ![How the 30 largest relations weight each position](figures/distmult-vectors-weights.png)
 
-Each row is a relation, each column a position, coloured by the sign and size
-of the weight.
+Each row is a relation and each column a position. Nearly every relation puts
+weight on nearly every position, and relations differ mainly in which weights
+are positive and which negative. A positive weight rewards two nodes for being
+on the same side of that position, a negative one for being on opposite sides.
 
-- **A relation is a code of signs.** Among relations with 1,000 or more training
-  edges, the middle half of weights lie between 0.56 and 1.35 times the
-  relation's average size. Few positions are switched off for any relation.
-- **Tested directly:** every weight replaced by its sign times its relation's
-  average size gives SIGNS of 0.540. The sizes with the signs dropped give SIZES.
-- **Related relations have related codes.** The three interaction relations sit
-  together in the figure, as do the drug-to-disease ones.
+To test that reading we replaced every weight by its sign times the relation's
+average size, and scored again. That gives 0.220 of the original 0.245. Keeping
+the sizes and dropping the signs gives 0.037. So most of what a relation has
+learned is a pattern of 256 pluses and minuses.
 
-## 3. What do positions correspond to?
+## 3. Do single positions correspond to anything with a name?
 
-**What was done.**
+**What we did.** We built 17,679 named sets of nodes from the training graph: each
+node type, each end of each relation, all the nodes linked to one particular
+node by one relation, the lipid pathway series, and the large families of
+near-duplicate nodes. Every set has at least 100 nodes.
 
-- 17,679 sets of nodes that can be named were read off the training graph: each
-  node type, each end of each relation, every node joined to one particular
-  node by one relation ("has decreased activity on EGFR"), the lipid series, and
-  the large near-duplicate families. Each has at least 100 nodes.
-- For each position, its strongest nodes at either end (50 to 50,000 of them)
-  were compared with every set. The score is Cohen's kappa: 0 for no more overlap
-  than chance, 1 for the same set. Its best match is kept.
-- The same was done for controls and for the last layer of both GATs.
-- Vectors were first scaled to equal length, or the strongest nodes would mostly
-  be hubs. Everything was repeated on one node per near-duplicate family (253,644
-  of 316,952 nodes).
+For each position we took its strongest nodes at each end, in lists of 50 to
+50,000, and measured how well each list agrees with each set. The measure is
+Cohen's kappa, which is 0 when two sets overlap only as much as chance would
+give and 1 when they are identical. We kept the best agreement and count a
+position as matching if it is above 0.5. Vectors were first scaled to the same
+length, because otherwise the strongest nodes are mostly highly connected ones.
+
+Large families of near-identical nodes can make a unit look readable just by
+being large, so we repeated everything with one node kept from each family.
+Counts below are from that version.
+
+We ran the same procedure on random directions, on an untrained DistMult, on
+the positions with nodes shuffled among others of their type, and on the last
+layer of both GATs. The GATs are the earlier, leaky ones; clean ones were still
+training.
 
 ![Best-matching node set for every unit, DistMult and both GATs](figures/distmult-vectors-concepts.png)
 
-**What came out.**
+**What came out.** Seven of 256 positions match a named set, and 13 random
+directions do. The untrained model has none, so training does put named
+structure into the vectors. It is spread across positions and not lined up with
+them.
 
-- **Positions match nothing better than random axes do.** With one node per
-  family, 5 positions pass 0.5 and 8 random axes do. On every node it is 40
-  against 44.
-- **They are not meaningless.** Shuffling nodes within type lowers the median
-  from 0.29 to 0.19, and untrained vectors are at 0.02. The vectors hold
-  nameable structure. The positions are not the way in to it.
-- **The GAT's channels match far more, and so do their controls.** 213 of the
-  plain GAT's channels pass 0.5, but so do 190 random axes and 141 channels
-  before training. On DistMult nothing is there before training.
+The GAT's channels match named sets far more often: 213 of 256 in the plain
+model and 80 in the residual one. But random mixtures of its channels do nearly
+as well (190 and 59), and so do channels of an untrained GAT (141 and 62). In
+both kinds of model, then, the model's own units are about as readable as
+random mixtures of them.
 
-**How many of the largest positions are just near-duplicate families?** Few.
+**How many of the important positions are just the lipid families?** We ranked
+positions by the score lost when each is removed, and looked at the 200
+strongest nodes at each end.
 
 ![MRR lost without each position, and the lipid share of its strongest nodes](figures/distmult-vectors-positions.png)
 
-- **Importance is spread evenly**: 0.005 for the largest position, 0.002 for the
-  median.
-- **Of the 16 most important positions, 2 have an end that is mostly lipids** (over
-  half of its strongest 200 nodes), and 1 has an end that is mostly a single
-  near-duplicate family. Of all 256 it is 44 and 14. Random axes give 38 mostly
-  lipid. The lipid positions tend to be the *less* important ones.
-- This is unlike the plain GAT, where 79% of channels have such a lipid end.
+Of the 16 most important positions, 2 have an end made up mostly of lipids, and
+none has an end that is mostly one near-duplicate family. Over all 256 the
+numbers are 121 and 39. Random directions give 80 for lipids. So lipids are at
+the extreme of nearly half the positions, but mostly the ones that matter least
+to the score.
 
-Every position, with its relations, its strongest nodes and its best match, is
-in [a table of its own](distmult-vectors-positions.md).
+[A separate page](distmult-vectors-positions.md) lists all 256 positions with the
+relations that weight them most, their strongest nodes, their best match and
+the score lost without them.
 
-## 4. Does a second seed find the same positions?
+## 4. Does training again give the same positions?
 
-SEEDS
+**What we did.** We trained DistMult twice more from different random starts, with
+everything else the same (0.246 and 0.243 against 0.245). For each pair of
+runs we matched positions one to one, so that matched positions have values
+that agree as closely as possible over all nodes. As a control we did the same
+matching against random directions of the second run.
+
+![Positions of two runs matched one to one](figures/distmult-vectors-seeds.png)
+
+**What came out.** The typical position correlates 0.39 with its partner, against
+0.29 for random directions. At most 2 of 256 correlate above 0.7. So positions
+come back faintly but not recognisably.
+
+The faint match is real. Partners were chosen from node values alone, yet their
+relation weights also agree, with a typical correlation of 0.5, where
+positions paired at random give 0.02.
+
+All 256 positions of one run together predict about half (0.53) of the variation
+in a typical position of another. So two runs share about half of their
+content, and the other half is particular to the run.
 
 ## 5. A sparse autoencoder
 
-**What was done.**
+**What we did.** We trained an autoencoder to rewrite each node's vector as a
+constant plus a few learned directions, each with a positive amount. We call the
+directions features. We tried 1,024 and 4,096 features, using at most 8, 16, 32
+or 64 per node. Because near-duplicate nodes would dominate the training, we
+trained each version twice: on every node, and on one node per family.
 
-- An autoencoder was trained to rewrite each node's vector as a constant plus at
-  most k of a larger set of learned directions ("features"), each with a positive
-  amount. Sizes 1,024 and 4,096; k of 8, 16, 32 and 64.
-- Trained on every node, or on one node per near-duplicate family.
-- **Control:** the same autoencoder left at its random start.
-- Features were matched to the same 17,679 node sets.
+As a control we ran the same autoencoder with its features left at their random
+starting directions. We measured the features exactly as we measured the
+positions.
+
+### Does the model still work with the rewritten vectors?
 
 ![MRR with vectors rebuilt from a few units per node](figures/distmult-vectors-sae-scores.png)
 
-- **Rebuilding costs a lot.** 1,024 features with 32 per node keep 77% of the
-  vectors' variation but only 0.313 of 0.540 MRR. The best tried (4,096 features,
-  64 per node) keeps 0.403.
-- **It beats every other way of keeping k numbers per node.** At 32: 0.313 to
-  0.366, against 0.228 for the node's largest principal directions and 0.164 for
-  its largest positions. An autoencoder also chooses from more directions.
+Yes. With 1,024 features the score is somewhat lower: 0.215 with 32 per node.
+With 4,096 it is slightly *higher* than with the original vectors at every
+setting, 0.252 to 0.269 against 0.245. Keeping the same number of each node's
+largest positions, or largest principal directions, does much worse.
+
+Because a rewrite beating the original was a surprise, we checked it in three
+ways.
+
+- On 20,000 test edges, which were used for nothing else here, TESTSENT
+- On validation edges with no lipid at either end, LIPIDSENT
+- On the two other training runs, with 4,096 features and 32 per node, 0.253 and
+  0.261 against 0.246 and 0.243.
+
+This model overfits: its validation score falls steadily after epoch 6. One
+explanation is that the autoencoder drops detail that does not carry over to
+new edges. We did not test that.
+
+### Are the features readable, and do they come back?
 
 ![Autoencoder features: best node set, sets found, and agreement between runs](figures/distmult-vectors-sae-units.png)
 
-- **About 470 of 1,024 features match a nameable set** above 0.5 with one node per
-  family. The untrained control has 20 and the positions 5 of 256.
-- **They are different sets, and mostly not lipids.** The 472 features match 382
-  different sets, and 384 of the features are not about lipids. Most are
-  compounds that share a target: EGFR (0.89), JAK3 (0.83), PTGER2 (0.71). Others
-  are a chemical class, a pathway series with one fatty-acid chain, or reactions
-  that release ADP.
-- **A larger autoencoder finds more, among much more that is not readable.** With
-  4,096 features 870 match, and 3,226 do not. Its *median* feature is no better
-  than the control's. The advantage is in a fifth of the features, so a median
-  would have hidden it.
-- **Training on one node per family did not help.** It finds slightly fewer sets
-  at every setting (423 against 472 features at 1,024 and 32). It does halve the
-  features given over to lipids (51 against 105) and keeps about the same score.
-- **Predictions are spread over features too.** A node has 32 features on, and its
-  prediction rests on about 16 of them (untrained control 21).
+With 1,024 features and 32 per node, 410 match a named set, against 21 for the
+untrained autoencoder. They match 317 different sets, and 332 of the 410 are
+not about lipids. The commonest kind is compounds that act on one target: DRD2,
+BCL2L1, GABRA3. Others are a chemical class, such as organic amino compounds,
+or the pathways that contain one particular fatty-acid chain.
 
-LABELS
+With 4,096 features, 761 match, and the other 3,335 mostly do not. The typical
+feature is then no better than in the untrained control. So a larger
+autoencoder finds more readable features among many more unreadable ones.
 
-## What remains unknown
+Training on one node per family found slightly fewer matching features (379
+against 410) and cut the features devoted to lipids from 127 to 55. The scores
+are about the same.
 
-- **Whether the features say anything the graph does not.** Nearly every matched
-  set is one hop: the nodes joined to one node by one relation, which is exactly
-  what DistMult was trained to score. It is a readable index of training edges,
-  not evidence of new biology.
-- **What carries the missing 0.14 to 0.23 of MRR.** It is in what the autoencoder
-  leaves out. Whether that is structure or a poor fit was not separated.
-- **Whether the same autoencoder on a GAT's layer would do as well.** Not run. The
-  comparison with the GAT here is with its channels, not with features of it.
-- **Other sizes and models.** DistMult at 256 numbers per node only. The model with
-  text added (0.562) and RotatE were not looked at.
-- **The unmatched features.** They may be sets we did not name, such as overlaps of
-  two sets, or nothing.
-- The threshold of 0.5 is a choice, though no conclusion rests on a near miss.
-  Best matches are picked and scored on the same nodes; the controls go through
-  the same picking.
+We also matched features between DistMult runs, as in section 4. About 280 of the
+1,024 have a partner above 0.7 in another run, against 1 for the untrained
+autoencoder. Training the autoencoder again on the *same* vectors gives 439, so
+that is about the most one could expect. Of the 410 features that match a named
+set, 152 come back in both other runs.
+
+### Forty labels written blind
+
+*These labels describe the leaky model. They were under way when the leak was
+found and were not repeated.*
+
+**What we did.** The brief for this work asked for a small labelling sample if the
+features looked clearly better than their control. We drew ten units of each of
+four kinds: features of a 1,024-feature autoencoder, features of the untrained
+one, positions, and random directions. Five separate agent sessions (Opus 5.0)
+each described eight units in words and as a testable rule, without knowing
+which were controls. We scored the rules on nodes the labellers had not seen.
+
+| Kind of unit | Extra variation explained beyond node type, typical unit | Units where it is above 0.15 |
+|---|---|---|
+| Autoencoder feature | 0.02 | 4 of 10 |
+| Untrained autoencoder | 0.01 | 0 of 10 |
+| Position | 0.03 | 1 of 10 |
+| Random direction | 0.03 | 0 of 10 |
+
+**What came out.** Four of the ten features could be described well, for example
+"Reactome reactions that take place in the Golgi apparatus" (0.50) and
+"sulfonamide compounds" (0.40). The typical feature could not. That fits the
+count above, where fewer than half match a named set. With ten of each kind, no
+difference between kinds is statistically clear. Labellers could not tell
+features from controls: they called 7 of 10 untrained features and all 10
+random directions real. One labeller saw the verdicts, but not the text, for
+five units in other batches.
+
+## 6. What the leak had changed
+
+**What we did.** We ran the main measurements on the leaky DistMult the earlier
+pages used. It had trained for 48 epochs and the clean one for 6, so a
+difference could come from the leak or from the longer training. To tell them
+apart we also trained a leaky model for 6 epochs.
+
+![The clean model, a leaky one trained as long, and the leaky one trained for 48 epochs](figures/distmult-vectors-leak.png)
+
+**What came out.** At the same 6 epochs the leak nearly doubles the score, from
+0.245 to 0.467. It hardly changes the vectors by the other measures: a
+prediction is spread over 72 positions in both, and about as many autoencoder
+features match a named set (410 and 428). In all three models the positions are
+no more readable than random directions.
+
+Two things did change.
+
+- **How much score survives rewriting.** Vectors rebuilt from 1,024 features, 32
+  per node, keep 88% of the clean model's score, 74% of the 6-epoch leaky
+  model's and 58% of the 48-epoch one's. So more of the leaky models' score sits
+  in detail the autoencoder drops. On the leaky model we had concluded that the
+  readable part was only about half of the model. On the clean one that is wrong.
+- **How alike two training runs are.** One leaky run predicts 31% of a typical
+  position of another; for clean runs it is 53%. We had no second 6-epoch leaky
+  run, so this could be the leak or the longer training.
+
+## What we still do not know
+
+- Whether the features say anything the graph does not already say directly.
+  Almost every match is a set of nodes sharing one edge.
+- What the unmatched features are. They could be combinations of sets we did not
+  try, or nothing.
+- Why rewriting the vectors improves the score.
+- Whether an autoencoder on a GAT layer would do as well. We compared with the
+  GAT's channels only, and those GATs had the leak.
+- Whether any of this holds for RotatE, for other vector sizes, or for the version
+  of DistMult that also reads the node's text.
+
+The cut-offs of 0.5 for a match and 0.7 for a partner are our choices. Each match
+is the best of thousands of candidates, chosen and measured on the same nodes.
+The controls went through the same selection.
 
 ## Where the numbers come from
 
-- `data/distmult_vectors/*.json`, one per job, copied from
-  `~/cleangat/distmult-vectors/results/` on Hatteras. The jobs are listed in
+- Results are in `data/distmult_vectors/`: `clean/`, `leaky/`, `leaky_short/` and
+  `gat/`. They were computed on Hatteras by the jobs in
   `slurm/hatteras/distmult-vectors.sh`.
-- Code: `cleangat.distmult_vectors` (splitting scores), `cleangat.node_concepts`
-  (matching node sets), `cleangat.sae` (the autoencoder).
+- Labels are in `data/labels/distmult/`, and their key and scores in
+  `data/labels/distmult-key/`.
+- The figures are drawn by `python -m cleangat.distmult_vectors_page`. The
+  measurements are in `cleangat.distmult_vectors`, `cleangat.node_concepts` and
+  `cleangat.sae`.
