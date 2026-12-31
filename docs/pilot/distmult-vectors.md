@@ -89,7 +89,9 @@ only on the nodes it names.
 The labellers could not tell controls from the rest. Asked to guess, they called 18
 of the 20 controls real.
 
-These are the labels of the ten autoencoder directions, shortened.
+[All 40 labels](distmult-vectors-labels.md) are listed in the labellers' own words,
+including those of the ten positions. These are the ten autoencoder directions,
+shortened.
 
 | What the labeller wrote | Explained beyond node type | Top picks in the strongest 1% |
 |---|---|---|
