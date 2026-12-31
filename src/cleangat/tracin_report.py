@@ -15,6 +15,11 @@ rank.
 epoch, and the MRR of that epoch's checkpoint on every edge of each split
 ranked.
 
+``cloned-ends`` is the edge by edge test that needs no trace. Where only some
+nodes have clones, a held-out edge with neither end cloned has no clone's
+version that could be drawn as false. It compares how far such edges fall
+with edges that have one end cloned, or both.
+
 ``middles`` asks whether what matters forms paths: for the true edges with
 the most credit at the head (``S - x``) and at the tail (``S' - O``) of a
 traced edge, how often ``x`` and ``S'`` are joined by a training edge.
@@ -232,6 +237,22 @@ def twin_scores(inputs_dir: Path, ranks: dict[str, Path]) -> dict:
     return out
 
 
+def by_cloned_ends(inputs_dir: Path, before: Path, after: dict[str, Path]) -> dict:
+    """The mean change in reciprocal rank from ``before`` for each rank file, by how many of an edge's ends have a clone."""
+    _, num_nodes, num_relations = load_edges(inputs_dir)
+    with np.load(before) as saved:
+        edges = Triples(*(saved[k] for k in ("src", "rel", "dst")))
+    has_clone = np.zeros(num_nodes, dtype=bool)
+    has_clone[np.load(inputs_dir / "clone_of.npy")] = True
+    ends = has_clone[edges.src].astype(int) + has_clone[edges.dst]
+    start = reciprocal_ranks(before, edges, num_nodes, num_relations)
+    out = {"edges": np.bincount(ends, minlength=3).tolist(), "before": [float(start[ends == k].mean()) for k in range(3)], "change": {}}
+    for name, path in after.items():
+        change = reciprocal_ranks(path, edges, num_nodes, num_relations) - start
+        out["change"][name] = [{"mean": float(change[ends == k].mean()), "se": float(change[ends == k].std() / np.sqrt((ends == k).sum()))} for k in range(3)]
+    return out
+
+
 def load_trace(run_dir: Path) -> dict:
     with np.load(run_dir / "trace.npz") as saved:
         return {name: saved[name] for name in saved.files}
@@ -255,11 +276,19 @@ def main(argv: list[str] | None = None) -> None:
     four = commands.add_parser("twins")
     four.add_argument("--inputs-dir", type=Path, required=True)
     four.add_argument("--ranks", nargs="+", required=True, help="name=ranks.npz")
-    for command in (one, two, three, four):
+    five = commands.add_parser("cloned-ends")
+    five.add_argument("--inputs-dir", type=Path, required=True, help="the cloned graph")
+    five.add_argument("--before", type=Path, required=True, help="ranks on the unchanged graph (.npz)")
+    five.add_argument("--ranks", nargs="+", required=True, help="name=ranks.npz")
+    for command in (one, two, three, four, five):
         command.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
-    if args.command in ("collect", "twins"):
-        result = collect(args.root) if args.command == "collect" else twin_scores(args.inputs_dir, {name: Path(path) for name, path in (word.split("=", 1) for word in args.ranks)})
+    if args.command in ("collect", "twins", "cloned-ends"):
+        ranks = {name: Path(path) for name, path in (word.split("=", 1) for word in getattr(args, "ranks", []))}
+        if args.command == "collect":
+            result = collect(args.root)
+        else:
+            result = twin_scores(args.inputs_dir, ranks) if args.command == "twins" else by_cloned_ends(args.inputs_dir, args.before, ranks)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result) + "\n")
         return

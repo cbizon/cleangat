@@ -127,3 +127,16 @@ def test_collect_reads_each_run_with_its_own_rank_files(tmp_path):
     assert entry["best_epoch"] == 2 and entry["curve"] == [[2, 0.3], [3, 0.2]] and entry["valid"]["mrr"] == 0.31 and entry["test"]["mrr"] == 0.32
     assert got["robokop"]["robokop_all_pairs"]["test"]["mrr"] == 0.41 and "valid" not in got["robokop"]["robokop_all_pairs"]
     assert got["counts"] == {"all": {"swaps": 3}} and got["tuning"]["x"]["best_epoch"] == 1
+
+
+def test_cloned_ends_groups_the_change_by_how_many_ends_have_a_clone(traced, tmp_path):
+    (_, before), (inputs, after) = traced["source"], traced["cloned"]
+    main(["cloned-ends", f"--inputs-dir={inputs}", f"--before={before / 'ranks.npz'}", "--ranks", f"after={after / 'ranks.npz'}", f"same={before / 'ranks.npz'}", f"--output={tmp_path / 'ends.json'}"])
+    got = json.loads((tmp_path / "ends.json").read_text())
+    with np.load(before / "ranks.npz") as a, np.load(after / "ranks.npz") as b:
+        assert np.array_equal(a["src"], b["src"])
+        change = (1 / b["ranks"] - 1 / a["ranks"]).mean(axis=1)
+        ends = np.isin(a["src"], np.load(inputs / "clone_of.npy")).astype(int) + np.isin(a["dst"], np.load(inputs / "clone_of.npy"))
+    assert got["edges"] == np.bincount(ends, minlength=3).tolist() and min(got["edges"]) > 0
+    assert [row["mean"] for row in got["change"]["after"]] == pytest.approx([change[ends == k].mean() for k in range(3)])
+    assert all(row["mean"] == 0 for row in got["change"]["same"])
