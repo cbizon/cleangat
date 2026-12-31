@@ -16,8 +16,12 @@ edges only for the paths. For every (a, b, r):
   - ``body``: node pairs (x, y), x != y, joined by at least one a-b path, where
     x is a subject of ``r`` somewhere in training and y an object. Those are
     the pairs the ranking protocol could ask about.
-  - ``train``, ``valid``, ``test``: how many of them have the edge ``r`` in
-    that split. ``train / body`` is the rule's confidence.
+  - ``train``: how many of them have the edge ``r`` in training. ``train /
+    body`` is the rule's confidence, and is all that choosing rules reads.
+  - ``reach``, ``valid``, ``test``: for judging a rule on held-out edges, the
+    same body and hits when x and y need only be a subject and an object of
+    ``r`` in some split. A node whose one ``r`` edge is held out is no subject
+    of ``r`` in training, so ``body`` leaves out the very pair to be predicted.
   - ``expected``: how many would have ``r`` in training if only popularity
     mattered: the sum over the pairs of (r-edges at x) * (r-edges at y) /
     (r-edges). A path often ends at a hub, and hubs have every relation; a rule
@@ -43,7 +47,7 @@ from scipy import sparse
 from cleangat.graph_data import KnownTriples, RelationPools, Triples, load_excluded, triples_without_nodes
 from cleangat.similarity import DEFAULT_NUM_CANDIDATES, incidence, load_edges, pack, shard_queries
 
-COUNTS = ("body", "expected", "train", "valid", "test")
+COUNTS = ("body", "expected", "reach", "train", "valid", "test")
 MIN_RELATION_EDGES = 100  # a relation with fewer training edges is in no rule: its weights and its counts are both noise
 MIN_SUPPORT = 20  # training edges a rule must explain
 UNSEEN = 5  # added to the body when a rule's confidence is used as a weight, so a rule seen a few times does not outrank one seen often
@@ -92,6 +96,7 @@ def count_shard(triples: dict[str, Triples], num_nodes: int, num_relations: int,
     steps, codes = incidence(parts["train"], num_nodes)
     sid, neighbour = codes // num_nodes, codes % num_nodes
     as_subject, as_object = relation_degrees(parts["train"], num_nodes, num_relations)
+    subject_ever, object_ever = (sum(d) > 0 for d in zip(*(relation_degrees(t, num_nodes, num_relations) for t in parts.values())))
     edges = np.maximum(np.bincount(parts["train"].rel, minlength=num_relations), 1)
     out = {name: np.zeros(size) for name in COUNTS}
 
@@ -104,7 +109,7 @@ def count_shard(triples: dict[str, Triples], num_nodes: int, num_relations: int,
     split = np.repeat(np.arange(len(mine)), [len(t) for t in mine.values()])[order]
     split_names = list(mine)
 
-    nodes = np.flatnonzero((np.arange(num_nodes) % num_shards == shard) & (as_subject.sum(axis=1) > 0))
+    nodes = np.flatnonzero((np.arange(num_nodes) % num_shards == shard) & subject_ever.any(axis=1))
     for lo, hi in pack(walk_work(steps, neighbour, nodes), budget):
         chunk = nodes[lo:hi]
         walks, position, first = two_step(steps, sid, neighbour, chunk, signed)
@@ -115,10 +120,11 @@ def count_shard(triples: dict[str, Triples], num_nodes: int, num_relations: int,
         walks.data = reached.astype(np.float64)
 
         # body and expected: sum the walked pairs over x for each (first step, head), then over y for each second step
-        row, r = np.nonzero(as_subject[x])
+        row, r = np.nonzero(subject_ever[x])
         by_head = lambda weight: (sparse.csr_matrix((weight.astype(np.float64), (first[row] * num_relations + r, row)), shape=(signed * num_relations, len(x))) @ walks).tocoo()
-        for name, summed, weigh in (("body", by_head(np.ones(len(row))), lambda y, r: as_object[y, r] > 0),
-                                    ("expected", by_head(as_subject[x[row], r]), lambda y, r: as_object[y, r] / edges[r])):
+        for name, summed, weigh in (("body", by_head(as_subject[x[row], r] > 0), lambda y, r: as_object[y, r] > 0),
+                                    ("expected", by_head(as_subject[x[row], r]), lambda y, r: as_object[y, r] / edges[r]),
+                                    ("reach", by_head(np.ones(len(row))), lambda y, r: object_ever[y, r])):
             a, r_of = np.divmod(summed.row.astype(np.int64), num_relations)
             y, b = neighbour[summed.col], sid[summed.col]
             out[name] += np.bincount((a * signed + b) * num_relations + r_of, weights=summed.data * weigh(y, r_of), minlength=size)
@@ -131,10 +137,9 @@ def count_shard(triples: dict[str, Triples], num_nodes: int, num_relations: int,
         at = np.repeat(start[found] - np.r_[0, np.cumsum(number[found])[:-1]], number[found]) + np.arange(number[found].sum())
         entry = np.repeat(np.flatnonzero(reached)[found], number[found])
         r_of, which = head[at], split[at]
-        inside = (as_subject[x[entry_row[entry]], r_of] > 0) & (as_object[end[entry], r_of] > 0)
         key = (first[entry_row[entry]] * signed + sid[walks.indices[entry]]) * num_relations + r_of
         for i, name in enumerate(split_names):
-            out[name] += np.bincount(key[inside & (which == i)], minlength=size)
+            out[name] += np.bincount(key[which == i], minlength=size)
     return out
 
 
@@ -234,14 +239,21 @@ def rule_table(counts: dict[str, np.ndarray], num_relations: int, relation_edges
     return table | rates(table, relation_edges)
 
 
-def rates(table: dict[str, np.ndarray], relation_edges: np.ndarray, held_out_edges: np.ndarray | None = None) -> dict[str, np.ndarray]:
-    """Confidence and lift on training edges; given the held-out edges per relation, also precision and lift on those."""
+def rates(table: dict[str, np.ndarray], relation_edges: np.ndarray, held_out_edges: np.ndarray | None = None, askable: np.ndarray | None = None) -> dict[str, np.ndarray]:
+    """Confidence and lift over popularity on training edges, and what the rule predicts beyond them.
+
+    ``held_out_edges`` are valid plus test edges per relation and ``askable``
+    the pairs of one of its subjects with one of its objects, over all splits.
+    ``held_out_precision`` is the share of the rule's new pairs that are
+    held-out edges, and ``held_out_lift`` divides it by the same share for a
+    random askable pair that is not a training edge.
+    """
     out = {"confidence": table["train"] / table["body"], "lift": table["train"] / np.maximum(table["expected"], 1e-12)}
     if held_out_edges is not None:
-        left = table["body"] - table["train"]  # walked pairs that are not training edges: what the rule predicts
-        held = table["valid"] + table["test"]
-        by_popularity = table["expected"] * held_out_edges[table["r"]] / relation_edges[table["r"]]
-        out |= {"held_out_precision": held / np.maximum(left, 1), "held_out_lift": held / np.maximum(by_popularity, 1e-12)}
+        r = table["r"]
+        new = table["reach"] - table["train"]
+        precision = (table["valid"] + table["test"]) / np.maximum(new, 1)
+        out |= {"new_pairs": new, "held_out_precision": precision, "held_out_lift": precision / (held_out_edges[r] / (askable[r] - relation_edges[r]))}
     return out
 
 
@@ -434,8 +446,9 @@ def main(argv: list[str] | None = None) -> None:
         merged = merge_counts([load_arrays(p) for p in shard_paths(args.shards_dir, args.num_shards)])
         one = {f"one_{name}": value for name, value in one_step_counts(triples, num_nodes, num_relations).items()}
         edges = {f"edges_{name}": np.bincount(t.rel, minlength=num_relations) for name, t in triples.items()}
-        ends = {"subjects": triples["train"].src, "objects": triples["train"].dst}
-        distinct = {name: np.bincount(np.unique(node * num_relations + triples["train"].rel) % num_relations, minlength=num_relations) for name, node in ends.items()}
+        rel = np.concatenate([t.rel for t in triples.values()])
+        ends = {"subjects": np.concatenate([t.src for t in triples.values()]), "objects": np.concatenate([t.dst for t in triples.values()])}
+        distinct = {name: np.bincount(np.unique(node * num_relations + rel) % num_relations, minlength=num_relations) for name, node in ends.items()}
         args.output.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(args.output, **merged, **one, **edges, **distinct)
         print(json.dumps({"rules_with_a_body": len(merged["key"]), "with_support": int((merged["train"] >= MIN_SUPPORT).sum())}))

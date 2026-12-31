@@ -41,11 +41,14 @@ def brute_force(triples):
     for x, a, b in product(range(N), range(2 * R), range(2 * R)):
         ends = {y for z in after.get((x, a), ()) for y in after.get((z, b), ())} - {x}
         for y, r in product(ends, range(R)):
+            if any(e[0] == x and e[1] == r for part in edge.values() for e in part) and any(e[2] == y and e[1] == r for part in edge.values() for e in part):
+                out["reach"][a, b, r] += 1
+                for name in ("valid", "test"):
+                    out[name][a, b, r] += (x, r, y) in edge[name]
             if subjects[x, r] and objects[y, r]:
                 out["body"][a, b, r] += 1
                 out["expected"][a, b, r] += subjects[x, r] * objects[y, r] / sum(e[1] == r for e in train)
-                for name in edge:
-                    out[name][a, b, r] += (x, r, y) in edge[name]
+                out["train"][a, b, r] += (x, r, y) in train
     return out
 
 
@@ -123,8 +126,9 @@ def test_rule_table_and_rates():
     table = small_table(triples, min_support=3)
     assert (table["train"] >= 3).all()
     np.testing.assert_allclose(table["confidence"], table["train"] / table["body"])
-    rates = path_rules.rates(table, np.full(R, 100), np.full(R, 10))
-    np.testing.assert_allclose(rates["held_out_lift"], (table["valid"] + table["test"]) / (table["expected"] / 10))
+    rates = path_rules.rates(table, np.full(R, 100), np.full(R, 10), np.full(R, 600))
+    held = table["valid"] + table["test"]
+    np.testing.assert_allclose(rates["held_out_lift"], held / (table["reach"] - table["train"]) * 50)
     counts = path_rules.sparse_counts(path_rules.count_shard(triples, N, R))
     small = path_rules.rule_table(counts, R, np.array([1000, 1000, 1000, 5]), min_support=1)
     assert not ((small["r"] == 3) | (small["a"] // 2 == 3) | (small["b"] // 2 == 3)).any()
@@ -214,7 +218,7 @@ def test_commands_end_to_end(tmp_path, model, monkeypatch, capsys):
     path_rules.main(["merge", *common, "--shards-dir", str(tmp_path / "counts"), "--output", str(tmp_path / "counts.npz")])
     counts = path_rules.load_arrays(tmp_path / "counts.npz")
     assert counts["edges_train"].sum() == len(triples["train"])
-    assert counts["subjects"][0] == len(np.unique(triples["train"].src[triples["train"].rel == 0]))
+    assert counts["subjects"][0] == len({s for t in triples.values() for s in t.src[t.rel == 0].tolist()})
     for shard in ("0", "1"):
         path_rules.main(["predict", *common, "--shards-dir", str(tmp_path / "ranks"), "--shard", shard, "--split", "test", "--counts", str(tmp_path / "counts.npz"), "--checkpoint-of", str(run)])
     path_rules.main(["merge-ranks", *common, "--shards-dir", str(tmp_path / "ranks"), "--split", "test", "--output", str(tmp_path / "ranks.npz")])
