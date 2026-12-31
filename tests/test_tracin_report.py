@@ -95,7 +95,8 @@ def test_the_command_reports_middles(traced, tmp_path, monkeypatch):
     assert got["targets"] > 0 and 0 <= got["random"]["joined"] <= 1
 
 
-def test_twins_splits_every_model_over_the_same_edges(traced, tmp_path):
+def test_twins_splits_every_model_over_the_same_edges(traced, tmp_path, monkeypatch):
+    monkeypatch.setattr("cleangat.tracin_report.TWIN_OVERLAP", 0.1)  # the small graph has no overlap of a half
     inputs, run = traced["source"]
     main(["twins", f"--inputs-dir={inputs}", "--ranks", f"a={run / 'ranks.npz'}", f"b={run / 'ranks.npz'}", f"--output={tmp_path / 'twins.json'}"])
     got = json.loads((tmp_path / "twins.json").read_text())
