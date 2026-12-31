@@ -1046,6 +1046,10 @@ Detail: [pilot/distmult.md](pilot/distmult.md).
 
 ### 9.12 Do the loose ends of TracIn join through one hidden edge? Barely.
 
+*Caution: the RotatE used here was trained with held-out edges shielded from
+being drawn as false edges, a leak; the held-out numbers are to be redone on
+clean models.*
+
 TracIn's top training edges for a prediction S -r-> O touch S or O and rarely
 form a path. The idea tested: the model predicts by likeness, via a chain
 S - x - S' - O whose middle edge x - S' TracIn cannot see. If so, the far ends

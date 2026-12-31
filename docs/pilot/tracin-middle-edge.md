@@ -4,6 +4,14 @@
 `cleangat.middle_edge_saved` (the four saved results), `cleangat.middle_edge_page`
 (figures and intervals). Numbers: `data/middle_edge/` in the main checkout.*
 
+> **Caution, 31 December 2026.** The RotatE behind sections 1 to 3 was
+> trained with a leak: any false edge drawn in training that was a held-out
+> edge got redrawn, so held-out edges were never called false
+> (`kge.py`, false edges filtered by every split). On FB15k-237 fixing it
+> takes DistMult from 0.591 to 0.263. The held-out numbers here will be
+> redone on clean models. The four saved results come from other code and
+> are not affected by this bug.
+
 For a predicted edge S -r-> O, TracIn's top training edges all touch S or
 touch O, and rarely link up into a path from S to O. The explanation tested:
 RotatE's score depends only on the vectors of S, O and r, so only training

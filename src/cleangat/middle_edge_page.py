@@ -215,12 +215,92 @@ def figure_unrelated(summary: dict, saved: dict, out: Path) -> None:
     plt.close(fig)
 
 
+# --------------------------------------------------------------------------- the direct likeness test across graphs and models
+
+LIKENESS_MEASURES = ("neighbours", "typed", "same_relation", "stand_in")
+
+
+def likeness_test_summary(predictions: list[dict], version: str, k: str, treats: bool | None, which: str, rng: np.random.Generator) -> dict | None:
+    """Per measure: the top k's mean, each control's, and the paired top-minus-control differences, over predictions (all when ``treats`` is None)."""
+    rows = [p[version]["likeness_test"][k][which] for p in predictions
+            if (treats is None or p["treats_like"] == treats) and p[version].get("likeness_test", {}).get(k, {}).get(which) is not None]
+    if not rows:
+        return None
+    out = {"n": len(rows)}
+    for measure in LIKENESS_MEASURES:
+        top = np.array([r["top"][measure] for r in rows])
+        entry = {"top": bootstrap_mean(top, rng)}
+        for kind in CONTROLS:
+            control = np.array([r[kind][measure] for r in rows])
+            entry[kind] = bootstrap_mean(control, rng)
+            entry[f"top_minus_{kind}"] = bootstrap_mean(top - control, rng)
+        out[measure] = entry
+    return out
+
+
+def run_groups(heldout: dict) -> dict[str, bool | None]:
+    """ROBOKOP runs split into treats-like and other edges; a graph with no treats-like edges is one group."""
+    if any(p["treats_like"] for p in heldout["predictions"]):
+        return {"treats-like": True, "other relations": False}
+    return {"all edges": None}
+
+
+def compare_runs(runs: dict[str, dict], seed: int = 0, k: str = "10", version: str = "all") -> list[dict]:
+    """For each run and group: the one-edge joins and the likeness test at one k, with intervals."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for label, heldout in runs.items():
+        for group, treats in run_groups(heldout).items():
+            chosen = [p for p in heldout["predictions"] if treats is None or p["treats_like"] == treats]
+            joins = {}
+            rows = [p[version]["joins"][k] for p in chosen if k in p[version]["joins"]]
+            for category in ("linked", "same", "two_step"):
+                top = np.array([r["top"][category] for r in rows])
+                joins[category] = {"top": bootstrap_mean(top, rng), **{kind: bootstrap_mean(np.array([r[kind][category] for r in rows]), rng) for kind in CONTROLS},
+                                   **{f"top_minus_{kind}": bootstrap_mean(top - np.array([r[kind][category] for r in rows]), rng) for kind in CONTROLS}}
+            out.append({"run": label, "group": group, "predictions": len(chosen), "k": k, "version": version, "joins_n": len(rows), "joins": joins,
+                        "head_to_o": likeness_test_summary(chosen, version, k, None, "head_to_o", rng),
+                        "tail_to_s": likeness_test_summary(chosen, version, k, None, "tail_to_s", rng)})
+    return out
+
+
+def figure_graphs(comparison: list[dict], out: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    labels = [f"{c['run']}\n{c['group']}" for c in comparison]
+    panels = (("joined by one edge", lambda c: c["joins"]["linked"]),
+              ("head side: overlap of Y with O", lambda c: c["head_to_o"]["typed"] if c["head_to_o"] else None),
+              ("tail side: overlap of S' with S", lambda c: c["tail_to_s"]["typed"] if c["tail_to_s"] else None),
+              ("head side: share of Y that stand in for O", lambda c: c["head_to_o"]["stand_in"] if c["head_to_o"] else None),
+              ("tail side: share of S' that stand in for S", lambda c: c["tail_to_s"]["stand_in"] if c["tail_to_s"] else None))
+    fig, axes = plt.subplots(1, len(panels), figsize=(3.3 * len(panels), 4.4))
+    for ax, (title, pick) in zip(axes, panels):
+        for i, c in enumerate(comparison):
+            entry = pick(c)
+            if entry is None:
+                continue
+            for j, kind in enumerate(("top", "random", "degree")):
+                _errorbar(ax, i + (j - 1) * 0.22, entry[kind], COLOURS[kind], LABELS[kind] if i == 0 else None)
+        ax.set_xticks(range(len(labels)), labels, rotation=90, fontsize=7.5)
+        ax.set_title(title, fontsize=9)
+        ax.set_ylim(bottom=0)
+    axes[0].legend(fontsize=7)
+    fig.suptitle(f"k = {comparison[0]['k']} top far nodes against random and degree-matched far nodes; overlap keeps relation and direction", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(out, dpi=150, facecolor="white")
+    plt.close(fig)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Summary and figures for the middle-edge page")
     parser.add_argument("--heldout", type=Path, required=True)
     parser.add_argument("--saved", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
     parser.add_argument("--figures", type=Path, required=True)
+    parser.add_argument("--run", action="append", default=[], metavar="LABEL=PATH", help="a held-out result to compare across graphs and models")
     args = parser.parse_args(argv)
     heldout, saved = json.loads(args.heldout.read_text()), json.loads(args.saved.read_text())
     summary = summarise(heldout, saved)
@@ -231,6 +311,13 @@ def main(argv: list[str] | None = None) -> None:
     figure_likeness(summary, args.figures / "middle-edge-likeness.png", ks)
     figure_saved(summary, args.figures / "middle-edge-saved.png", ks)
     figure_unrelated(summary, saved, args.figures / "middle-edge-unrelated.png")
+    if args.run:
+        runs = {label: json.loads(Path(path).read_text()) for label, path in (item.split("=", 1) for item in args.run)}
+        summary["comparison"] = {k: compare_runs(runs, k=k) for k in ks}
+        summary["comparison_no_hubs"] = {k: compare_runs(runs, k=k, version="no_hubs") for k in ks}
+        summary["saved_likeness_test"] = [{"name": p["name"], "likeness_test": p["all"].get("likeness_test")} for p in saved["predictions"]]
+        args.summary.write_text(json.dumps(summary, indent=1) + "\n")
+        figure_graphs(summary["comparison"]["10" if "10" in ks else ks[0]], args.figures / "middle-edge-graphs.png")
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from cleangat.graph_data import Triples
 def _pyg_model(num_nodes=12, num_relations=3, dim=6, seed=0):
     torch.manual_seed(seed)
     model = PygRotatE(num_nodes, num_relations, dim, margin=2.0).double()
-    ours = me.RotatE(model.node_emb.weight.detach().numpy().copy(), model.node_emb_im.weight.detach().numpy().copy(),
+    ours = me.KGE("rotate", model.node_emb.weight.detach().numpy().copy(), model.node_emb_im.weight.detach().numpy().copy(),
                      model.rel_emb.weight.detach().numpy().copy(), 2.0)
     return model, ours
 
@@ -28,7 +28,7 @@ def _flat_grad(model, h, r, t, true):
 def test_scores_and_gradients_match_pytorch_geometric():
     model, ours = _pyg_model()
     h, r, t = np.array([0, 3, 5]), np.array([1, 0, 2]), np.array([4, 4, 7])
-    f, _ = me.rotate_grads(ours, h, r, t)
+    f, _ = me.score_grads(ours, h, r, t)
     assert np.allclose(f, model(torch.tensor(h), torch.tensor(r), torch.tensor(t)).detach().numpy())
     true = np.array([True, False, True])
     grad = me.loss_gradient(ours, h, r, t, true)
@@ -170,3 +170,60 @@ def test_main_parses_arguments(inputs_dir, tmp_path, monkeypatch):
     monkeypatch.setattr(me, "heldout", lambda *a, **k: seen.update(args=a, kwargs=k))
     me.main(["--inputs-dir", str(inputs_dir), "--checkpoint", "c.pt", "--ranks", "r.npz", "--output", "o.json", "--treats", "3", "--min-degree", "5"])
     assert seen["args"][4] == 3 and seen["kwargs"] == {"min_degree": 5, "max_rank": 10}
+
+
+def test_distmult_gradients_and_tracin_match_pytorch_geometric():
+    from torch_geometric.nn.kge import DistMult as PygDistMult
+
+    torch.manual_seed(1)
+    model = PygDistMult(12, 3, 6).double()
+    ours = me.KGE("distmult", model.node_emb.weight.detach().numpy().copy(), None, model.rel_emb.weight.detach().numpy().copy(), 0.0)
+    h, r, t = np.array([0, 3, 5]), np.array([1, 0, 2]), np.array([4, 4, 7])
+    f, _ = me.score_grads(ours, h, r, t)
+    assert np.allclose(f, model(torch.tensor(h), torch.tensor(r), torch.tensor(t)).detach().numpy())
+
+    def flat(hh, rr, tt, true):
+        model.zero_grad()
+        score = model(torch.tensor(hh), torch.tensor(rr), torch.tensor(tt))
+        F.binary_cross_entropy_with_logits(score, torch.tensor(true, dtype=torch.float64), reduction="sum").backward()
+        return torch.cat([model.node_emb.weight.grad.flatten(), model.rel_emb.weight.grad.flatten()])
+
+    grad = me.loss_gradient(ours, np.array([0]), np.array([1]), np.array([4]), np.array([True]))
+    assert grad.im is None
+    scores = me.tracin_scores(ours, grad, h, r, t, np.array([True, False, True]), np.arange(3), 3)
+    reference = flat(np.array([0]), np.array([1]), np.array([4]), np.array([1.0]))
+    expected = [float(reference @ flat(h[i : i + 1], r[i : i + 1], t[i : i + 1], np.array([1.0 if i != 1 else 0.0]))) for i in range(3)]
+    assert np.allclose(scores, expected)
+
+
+def test_load_kge_vectors_reads_both_kinds_and_refuses_others(inputs_dir, tmp_path):
+    from cleangat.kge import KGEConfig, train_kge
+
+    for kind in ("rotate", "distmult", "mlp"):
+        run = tmp_path / kind
+        train_kge(KGEConfig(inputs_dir=inputs_dir, output_dir=run, model=kind, dim=4, epochs=1, batch_size=64, eval_triples=10, eval_candidates=5, device="cpu"))
+        checkpoint = next(run.glob("checkpoint_epoch_*.pt"))
+        if kind == "mlp":
+            with pytest.raises(ValueError, match="only RotatE and DistMult"):
+                me.load_kge_vectors(checkpoint)
+        else:
+            loaded = me.load_kge_vectors(checkpoint)
+            assert loaded.kind == kind and (loaded.im is None) == (kind == "distmult") and loaded.re.shape == (60, 4)
+
+
+def test_likeness_test_finds_stand_ins_and_compares_controls():
+    from cleangat.lipids import neighbourhood_matrix
+
+    rng = np.random.default_rng(0)
+    # reference O = 0 has neighbours 30..33 by relation 1. Far nodes at S = 1: 2, 3 copy O exactly; 4..9 are linked to unrelated nodes.
+    src = np.r_[np.zeros(4, int), np.full(4, 2), np.full(4, 3), np.arange(4, 10)]
+    dst = np.r_[np.arange(30, 34), np.arange(30, 34), np.arange(30, 34), np.arange(40, 46)]
+    rel = np.ones(len(src), dtype=np.int64)
+    adj = me.adjacency(src, dst, 50)
+    typed = neighbourhood_matrix(Triples(src, rel, dst), 50, 2)[0]
+    key = np.array([0, 0, 2, 2, 2, 2, 2, 2])  # 2, 3 reached by relation 0 forwards; the rest by relation 1
+    s = me.Side(np.arange(2, 10), -np.arange(8.0), key)
+    out = me.likeness_test(adj, typed, 0, s, 2, 0, np.ones(50, dtype=int), rng, draws=5)
+    assert out["top"] == {"neighbours": 1.0, "typed": 1.0, "same_relation": 1.0, "stand_in": 1.0}
+    assert out["random"]["stand_in"] < 1.0 and out["relation"]["same_relation"] == 1.0
+    assert me.likeness_test(adj, typed, 0, s, 5, 0, np.ones(50, dtype=int), rng) is None

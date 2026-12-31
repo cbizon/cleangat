@@ -105,6 +105,18 @@ def test_compute_and_page_end_to_end(inputs_dir, tmp_path):
     page.main(["--heldout", str(hj), "--saved", str(sj), "--summary", str(tmp_path / "sum.json"), "--figures", str(tmp_path / "fig")])
     assert sorted(f.name for f in (tmp_path / "fig").iterdir()) == ["middle-edge-joins.png", "middle-edge-likeness.png", "middle-edge-saved.png",
                                                                     "middle-edge-unrelated.png"]
+    # the comparison across runs: a run with treats-like edges is split in two; one without is a single group
+    other = json.loads(json.dumps(heldout))
+    for entry in other["predictions"]:
+        entry["treats_like"] = False
+    oj = tmp_path / "o.json"
+    oj.write_text(json.dumps(other))
+    page.main(["--heldout", str(hj), "--saved", str(sj), "--summary", str(tmp_path / "sum.json"), "--figures", str(tmp_path / "fig"),
+               "--run", f"one={hj}", "--run", f"two={oj}"])
+    compared = json.loads((tmp_path / "sum.json").read_text())["comparison"]["5"]
+    assert [(c["run"], c["group"]) for c in compared] == [("one", "treats-like"), ("one", "other relations"), ("two", "all edges")]
+    assert compared[2]["head_to_o"]["n"] == 2 and "stand_in" in compared[2]["tail_to_s"]
+    assert (tmp_path / "fig" / "middle-edge-graphs.png").exists()
     ms.main([str(files[0]), "--inputs-dir", str(inputs_dir), "--output", str(tmp_path / "o.json")])
     assert json.loads((tmp_path / "o.json").read_text())["predictions"][0]["name"] == "a"
 

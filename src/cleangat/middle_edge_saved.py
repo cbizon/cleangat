@@ -31,6 +31,8 @@ import numpy as np
 
 from cleangat import middle_edge as me
 from cleangat.features import load_node_table, load_relation_names
+from cleangat.graph_data import Triples
+from cleangat.lipids import neighbourhood_matrix
 
 PATHS_SHOWN = 10
 PATH_TOP = 20
@@ -202,6 +204,7 @@ def compute(files: list[Path], inputs_dir: Path, dump: Path | None, seed: int = 
     saved = [load_saved(f) for f in files]
     graph = stand_in(inputs_dir, saved)
     adj = me.adjacency(graph.src, graph.dst, len(graph.ids))
+    typed = neighbourhood_matrix(Triples(graph.src, graph.rel, graph.dst), len(graph.ids), len(graph.predicates))[0]
     degree = me.degrees(adj)
     found = dump_pairs(dump, {x for s in saved for x in set(s.head) | set(s.tail)}) if dump is not None else None
     out = {"stand_in_edges": int(graph.graph_edges), "file_edges": int(len(graph.src) - graph.graph_edges), "hub_degree": me.HUB_DEGREE,
@@ -217,7 +220,7 @@ def compute(files: list[Path], inputs_dir: Path, dump: Path | None, seed: int = 
         dst = np.concatenate([t, graph.dst[at]])
         rels = np.concatenate([rel, graph.rel[at]])
         score = np.concatenate([s.score, np.full(len(at), -np.inf)])
-        entry = me.read_prediction(adj, degree, si, oi, src, rels, dst, score, rng)
+        entry = me.read_prediction(adj, typed, degree, si, graph.predicates.index(s.relation), oi, src, rels, dst, score, rng)
         entry.update({"name": s.name, "s_id": s.s, "o_id": s.o, "s_label": s.s_label, "o_label": s.o_label, "relation": s.relation,
                       "coverage": coverage(s, graph, found), "unrelated": unrelated_scores(s, graph, adj, si, oi),
                       "paths": completed_paths(s, graph, adj, si, oi),

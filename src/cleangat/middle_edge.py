@@ -1,4 +1,4 @@
-"""Do the disconnected top TracIn edges of a prediction join up through one hidden training edge?
+"""Do the disconnected top TracIn edges of a prediction join up through one hidden training edge, or point to look-alikes?
 
 For a predicted edge S -r-> O, TracIn's top training edges touch S or touch O,
 and rarely form a path from S to O. The explanation tested here: a RotatE
@@ -34,7 +34,18 @@ Terms
     relation and direction; this one is used so that the saved results, whose
     predicates do not map onto ours, are read the same way).
 
-RotatE's TracIn, with one checkpoint
+The direct likeness test (``likeness_test``)
+  If the model copies from look-alikes, a top head-side edge (S, q, Y) should
+  have Y like O, ideally a stand-in (S, r, Y) with Y a near-twin of O, and a
+  top tail-side edge (S', q, O) should have S' like S. Measured against the
+  same controls as the joins.
+
+  For DistMult this holds in vector space by construction: the score of
+  (S, q, Y) on (S, r, O) is sigmoid(-f_pred) sigmoid(-f_edge) times
+  sum(w_r * w_q * O * Y), plus a relation term when q = r. So the test asks
+  whether likeness of vectors is likeness in the graph.
+
+RotatE's and DistMult's TracIn, with one checkpoint
   f(h, r, t) = margin - |h * e^{i theta_r} - t|, and the loss of one triple is
   binary cross-entropy on f as a logit: dL/df = -sigmoid(-f) for a true edge
   and sigmoid(f) for a false one. The TracIn score of a training example on
@@ -57,12 +68,14 @@ import numpy as np
 from scipy import sparse
 
 from cleangat.graph_data import KnownTriples, RelationPools, Triples
+from cleangat.lipids import neighbourhood_matrix
 
 HUB_DEGREE = 1_000
 KS = (5, 10, 20, 50)
 CONTROL_DRAWS = 10
 CATEGORIES = ("same", "linked", "two_step", "none")
 CONTROLS = ("random", "relation", "degree")
+STAND_IN_OVERLAP = 0.5
 TREATS_LIKE = ("treats", "treats_or_applied_or_studied_to_treat", "applied_to_treat", "ameliorates_condition", "preventative_for_condition")
 
 
@@ -159,17 +172,21 @@ def matched_draw(targets: np.ndarray, candidates: np.ndarray, exact: bool, rng: 
     return np.array(chosen, dtype=np.int64), mismatches
 
 
+def control_index(kind: str, s: Side, k: int, degree: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, int]:
+    """Positions in the side of k far nodes of a control kind, drawn from the whole side, and the mismatches of a matched draw."""
+    if kind == "random":
+        return rng.choice(len(s.far), size=k, replace=False), 0
+    if kind == "relation":
+        return matched_draw(s.key[:k], s.key, exact=True, rng=rng)
+    if kind == "degree":
+        bins = degree_bin(degree[s.far])
+        return matched_draw(bins[:k], bins, exact=False, rng=rng)
+    raise ValueError(f"Unknown control {kind!r}")
+
+
 def control_far(kind: str, s: Side, k: int, degree: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, int]:
     """k far nodes of a control kind, drawn from the whole side; returns them and the mismatches of a matched draw."""
-    if kind == "random":
-        return s.far[rng.choice(len(s.far), size=k, replace=False)], 0
-    if kind == "relation":
-        picks, bad = matched_draw(s.key[:k], s.key, exact=True, rng=rng)
-    elif kind == "degree":
-        bins = degree_bin(degree[s.far])
-        picks, bad = matched_draw(bins[:k], bins, exact=False, rng=rng)
-    else:
-        raise ValueError(f"Unknown control {kind!r}")
+    picks, bad = control_index(kind, s, k, degree, rng)
     return s.far[picks], bad
 
 
@@ -229,30 +246,68 @@ def likeness_means(adj: sparse.csr_matrix, reference: int, s: Side, k: int) -> d
     return {"top": float(overlap[:k].mean()), "all": float(overlap.mean())}
 
 
-# --------------------------------------------------------------------------- RotatE's TracIn
+def likeness_test(adj: sparse.csr_matrix, typed: sparse.csr_matrix, reference: int, s: Side, k: int, stand_in_key: int, degree: np.ndarray,
+                  rng: np.random.Generator, draws: int = CONTROL_DRAWS) -> dict | None:
+    """Is each top far node like the node at the other end, the one it could stand in for? The top k against each control.
+
+    For a set of far nodes: their mean neighbour-set overlap with ``reference`` (``neighbours``); their mean overlap of (relation,
+    direction, neighbour) sets, the project's look-alike measure (``typed``); the share reached by the prediction's own relation in
+    the prediction's direction, ``stand_in_key`` (``same_relation``); and the share that are stand-ins, meaning that and a typed
+    overlap of at least ``STAND_IN_OVERLAP`` (``stand_in``). The relation-matched control matches ``same_relation`` by construction.
+    """
+    if len(s.far) < 2 * k or not np.isfinite(s.score[:k]).all():
+        return None
+    plain, kinds = jaccard(adj, reference, s.far), jaccard(typed, reference, s.far)
+    same = s.key == stand_in_key
+    stand = same & (kinds >= STAND_IN_OVERLAP)
+
+    def measures(index: np.ndarray) -> dict[str, float]:
+        return {"neighbours": float(plain[index].mean()), "typed": float(kinds[index].mean()), "same_relation": float(same[index].mean()),
+                "stand_in": float(stand[index].mean())}
+
+    out = {"top": measures(np.arange(k))}
+    for kind in CONTROLS:
+        drawn = [measures(control_index(kind, s, k, degree, rng)[0]) for _ in range(draws)]
+        out[kind] = {name: float(np.mean([d[name] for d in drawn])) for name in drawn[0]}
+    return out
+
+
+# --------------------------------------------------------------------------- RotatE's and DistMult's TracIn
 
 
 @dataclass(frozen=True)
-class RotatE:
-    re: np.ndarray  # float64 (N, d)
-    im: np.ndarray
-    theta: np.ndarray  # (R, d)
-    margin: float
+class KGE:
+    """The vectors of a RotatE or DistMult checkpoint, as float64."""
+
+    kind: str  # "rotate" or "distmult"
+    re: np.ndarray  # (N, d) node vectors; RotatE's real parts
+    im: np.ndarray | None  # (N, d) RotatE's imaginary parts; None for DistMult
+    theta: np.ndarray  # (R, d) relation vectors; RotatE's angles
+    margin: float  # RotatE only
 
 
-def load_rotate(checkpoint: Path) -> RotatE:
+def load_kge_vectors(checkpoint: Path) -> KGE:
     import torch
 
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
-    if saved["model_config"]["model"] != "rotate":
-        raise ValueError(f"{checkpoint} is a {saved['model_config']['model']} checkpoint, not RotatE")
+    kind = saved["model_config"]["model"]
     state = saved["model_state"]
-    return RotatE(state["node_emb.weight"].double().numpy(), state["node_emb_im.weight"].double().numpy(), state["rel_emb.weight"].double().numpy(),
-                  float(saved["model_config"]["margin"]))
+    if kind == "rotate":
+        return KGE(kind, state["node_emb.weight"].double().numpy(), state["node_emb_im.weight"].double().numpy(), state["rel_emb.weight"].double().numpy(),
+                   float(saved["model_config"]["margin"]))
+    if kind == "distmult":
+        return KGE(kind, state["node_emb.weight"].double().numpy(), None, state["rel_emb.weight"].double().numpy(), 0.0)
+    raise ValueError(f"{checkpoint} is a {kind} checkpoint; only RotatE and DistMult are handled")
 
 
-def rotate_grads(model: RotatE, h: np.ndarray, r: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """The score f of each triple and its gradient with respect to the head's, the tail's and the relation's rows."""
+def score_grads(model: KGE, h: np.ndarray, r: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """The score f of each triple and its gradient with respect to the head's, the tail's and the relation's rows.
+
+    DistMult: f = sum(h * w_r * t). RotatE: f = margin - |h * e^{i theta_r} - t|.
+    """
+    if model.kind == "distmult":
+        hv, w, tv = model.re[h], model.theta[r], model.re[t]
+        return (hv * w * tv).sum(axis=1), {"h_re": w * tv, "t_re": hv * w, "theta": hv * tv}
     cos, sin = np.cos(model.theta[r]), np.sin(model.theta[r])
     hr, hi, tr, ti = model.re[h], model.im[h], model.re[t], model.im[t]
     d_re = hr * cos - hi * sin - tr
@@ -277,31 +332,34 @@ def loss_slope(f: np.ndarray, true: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class SparseGrad:
-    """A loss gradient over RotatE's rows: the nodes it touches with their real and imaginary parts, the relations with theirs."""
+    """A loss gradient over the model's rows: the nodes it touches (with RotatE's imaginary parts, else None), the relations it touches."""
 
     nodes: np.ndarray
     re: np.ndarray
-    im: np.ndarray
+    im: np.ndarray | None
     rels: np.ndarray
     theta: np.ndarray
 
 
-def loss_gradient(model: RotatE, h: np.ndarray, r: np.ndarray, t: np.ndarray, true: np.ndarray) -> SparseGrad:
+def loss_gradient(model: KGE, h: np.ndarray, r: np.ndarray, t: np.ndarray, true: np.ndarray) -> SparseGrad:
     """The gradient of the summed loss of the given triples."""
-    f, g = rotate_grads(model, h, r, t)
+    f, g = score_grads(model, h, r, t)
     slope = loss_slope(f, true)[:, None]
     nodes, inverse = np.unique(np.concatenate([h, t]), return_inverse=True)
     d = model.re.shape[1]
-    re, im = np.zeros((len(nodes), d)), np.zeros((len(nodes), d))
+    re = np.zeros((len(nodes), d))
     np.add.at(re, inverse, np.concatenate([slope * g["h_re"], slope * g["t_re"]]))
-    np.add.at(im, inverse, np.concatenate([slope * g["h_im"], slope * g["t_im"]]))
+    im = None
+    if model.im is not None:
+        im = np.zeros((len(nodes), d))
+        np.add.at(im, inverse, np.concatenate([slope * g["h_im"], slope * g["t_im"]]))
     rels, rinv = np.unique(r, return_inverse=True)
     theta = np.zeros((len(rels), d))
     np.add.at(theta, rinv, slope * g["theta"])
     return SparseGrad(nodes, re, im, rels, theta)
 
 
-def tracin_scores(model: RotatE, prediction: SparseGrad, h: np.ndarray, r: np.ndarray, t: np.ndarray, true: np.ndarray, owner: np.ndarray,
+def tracin_scores(model: KGE, prediction: SparseGrad, h: np.ndarray, r: np.ndarray, t: np.ndarray, true: np.ndarray, owner: np.ndarray,
                   num_examples: int, chunk: int = 200_000) -> np.ndarray:
     """<grad L_prediction, grad L_example> for each training example, whose triples are (h, r, t, true) and belong to ``owner``.
 
@@ -320,12 +378,14 @@ def tracin_scores(model: RotatE, prediction: SparseGrad, h: np.ndarray, r: np.nd
         if not len(hit):
             continue
         hh, rr, tt, tr, ow = hh[hit], rr[hit], tt[hit], tr[hit], ow[hit]
-        f, g = rotate_grads(model, hh, rr, tt)
+        f, g = score_grads(model, hh, rr, tt)
         total = np.zeros(len(hit))
         for node, part in ((hh, "h"), (tt, "t")):
             at = node_at[node]
             m = at >= 0
-            total[m] += (g[f"{part}_re"][m] * prediction.re[at[m]]).sum(axis=1) + (g[f"{part}_im"][m] * prediction.im[at[m]]).sum(axis=1)
+            total[m] += (g[f"{part}_re"][m] * prediction.re[at[m]]).sum(axis=1)
+            if prediction.im is not None:
+                total[m] += (g[f"{part}_im"][m] * prediction.im[at[m]]).sum(axis=1)
         at = rel_at[rr]
         m = at >= 0
         total[m] += (g["theta"][m] * prediction.theta[at[m]]).sum(axis=1)
@@ -381,9 +441,12 @@ def auc(positive: np.ndarray, negative: np.ndarray) -> float | None:
 # --------------------------------------------------------------------------- one prediction, read with any edge scores
 
 
-def read_prediction(adj: sparse.csr_matrix, degree: np.ndarray, s: int, o: int, src: np.ndarray, rel: np.ndarray, dst: np.ndarray, score: np.ndarray,
-                    rng: np.random.Generator, ks: tuple[int, ...] = KS, draws: int = CONTROL_DRAWS) -> dict:
-    """Joins and likeness for one prediction whose scored edges at S and O are given; with and without hubs."""
+def read_prediction(adj: sparse.csr_matrix, typed: sparse.csr_matrix, degree: np.ndarray, s: int, r: int, o: int, src: np.ndarray, rel: np.ndarray,
+                    dst: np.ndarray, score: np.ndarray, rng: np.random.Generator, ks: tuple[int, ...] = KS, draws: int = CONTROL_DRAWS) -> dict:
+    """Joins and likeness for one prediction whose scored edges at S and O are given; with and without hubs.
+
+    ``typed`` is the (relation, direction, neighbour) matrix of ``lipids.neighbourhood_matrix`` over the same graph.
+    """
     head, tail = side(s, src, rel, dst, score, {o}), side(o, src, rel, dst, score, {s})
     out = {"s": int(s), "o": int(o), "head_far": len(head.far), "tail_far": len(tail.far)}
     for name, (h, t) in {"all": (head, tail), "no_hubs": (without_hubs(head, degree), without_hubs(tail, degree))}.items():
@@ -391,6 +454,9 @@ def read_prediction(adj: sparse.csr_matrix, degree: np.ndarray, s: int, o: int, 
             "joins": compare_joins(adj, h, t, (s, o), degree, rng, ks, draws),
             "likeness": {str(k): {"tail_to_s": likeness_percentile(adj, s, t, k), "head_to_o": likeness_percentile(adj, o, h, k),
                                   "tail_to_s_means": likeness_means(adj, s, t, k), "head_to_o_means": likeness_means(adj, o, h, k)} for k in ks},
+            # a stand-in for O is reached from S by (S, r, O'): key 2r; one for S reaches O by (S', r, O): key 2r + 1
+            "likeness_test": {str(k): {"head_to_o": likeness_test(adj, typed, o, h, k, 2 * r, degree, rng, draws),
+                                       "tail_to_s": likeness_test(adj, typed, s, t, k, 2 * r + 1, degree, rng, draws)} for k in ks},
             "head_far": len(h.far), "tail_far": len(t.far),
         }
     return out
@@ -415,7 +481,7 @@ def choose_predictions(ranks_file: Path, relation_names: list[str], degree: np.n
     return Triples(src[chosen].astype(np.int64), rel[chosen].astype(np.int64), dst[chosen].astype(np.int64))
 
 
-def full_tracin(model: RotatE, prediction: tuple[int, int, int], train: Triples, examples: tuple[np.ndarray, ...], test_negatives: Triples,
+def full_tracin(model: KGE, prediction: tuple[int, int, int], train: Triples, examples: tuple[np.ndarray, ...], test_negatives: Triples,
                 adj: sparse.csr_matrix) -> dict:
     """TracIn over every training edge in three versions, and how the edges sharing nothing with the prediction score in each."""
     s, r, o = prediction
@@ -461,9 +527,10 @@ def heldout(inputs_dir: Path, checkpoint: Path, ranks_file: Path, output: Path, 
     train, n = inputs.triples["train"], inputs.num_nodes
     relation_names = load_relation_names(inputs_dir)
     adj = adjacency(train.src, train.dst, n)
+    typed = neighbourhood_matrix(train, n, inputs.num_relations)[0]
     degree = degrees(adj)
     predictions = choose_predictions(ranks_file, relation_names, degree, count_treats, count_other, rng, max_rank, min_degree)
-    model = load_rotate(checkpoint)
+    model = load_kge_vectors(checkpoint)
     print(f"loaded ({time.time() - started:.0f}s)", flush=True)
 
     known = KnownTriples.from_triples(list(inputs.triples.values()), n, inputs.num_relations)
@@ -474,14 +541,14 @@ def heldout(inputs_dir: Path, checkpoint: Path, ranks_file: Path, output: Path, 
         examples = examples_with_negatives(train, negatives, ~unusable, num_negatives)
         print(f"negatives sampled ({time.time() - started:.0f}s)", flush=True)
 
-    result = {"checkpoint": str(checkpoint), "seed": seed, "hub_degree": HUB_DEGREE, "hubs": int((degree >= HUB_DEGREE).sum()), "ks": list(KS),
+    result = {"checkpoint": str(checkpoint), "model": model.kind, "seed": seed, "hub_degree": HUB_DEGREE, "hubs": int((degree >= HUB_DEGREE).sum()), "ks": list(KS),
               "control_draws": CONTROL_DRAWS, "relation_names": relation_names, "predictions": [], "full": []}
     for i in range(len(predictions)):
         s, r, o = int(predictions.src[i]), int(predictions.rel[i]), int(predictions.dst[i])
         at = np.flatnonzero((train.src == s) | (train.dst == s) | (train.src == o) | (train.dst == o))
         grad = loss_gradient(model, np.array([s]), np.array([r]), np.array([o]), np.array([True]))
         scores = tracin_scores(model, grad, train.src[at], train.rel[at], train.dst[at], np.ones(len(at), dtype=bool), np.arange(len(at)), len(at))
-        entry = read_prediction(adj, degree, s, o, train.src[at], train.rel[at], train.dst[at], scores, rng)
+        entry = read_prediction(adj, typed, degree, s, r, o, train.src[at], train.rel[at], train.dst[at], scores, rng)
         entry["rel"] = r
         entry["treats_like"] = relation_names[r] in TREATS_LIKE
         result["predictions"].append(entry)
