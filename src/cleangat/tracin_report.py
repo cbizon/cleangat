@@ -11,6 +11,10 @@ kept too.
 by edge, which kind's change goes with the change in lead and in reciprocal
 rank.
 
+``collect`` gathers what every run scored: its validation curve, its best
+epoch, and the MRR of that epoch's checkpoint on every edge of each split
+ranked.
+
 ``middles`` asks whether what matters forms paths: for the true edges with
 the most credit at the head (``S - x``) and at the tail (``S' - O``) of a
 traced edge, how often ``x`` and ``S'`` are joined by a training edge.
@@ -186,6 +190,48 @@ def best_epoch(run_dir: Path) -> int:
     return max(rows, key=lambda row: row["valid"]["mrr"])["epoch"]
 
 
+def collect(root: Path) -> dict:
+    """Every run under ``root`` (laid out as in slurm/hatteras/negative-rules.sh): curve, best epoch, and the MRR of its rank files."""
+    out = {"rules": {}, "traces": {}, "robokop": {}, "tuning": {}}
+    places = {"rules": ("runs/*/*", lambda run: root / "ranks" / run.parent.name, lambda run, split: run.name + ("" if split == "valid" else "-test")),
+              "traces": ("traces/fb_*", lambda run: root / "ranks" / "traces", lambda run, split: f"{run.name}_{split}"),
+              "robokop": ("traces/robokop_*", lambda run: root / "ranks" / "robokop", lambda run, split: f"{run.name.removeprefix('robokop_')}_{split}"),
+              "tuning": ("tuning/*", lambda run: run, lambda run, split: f"ranks_{split}")}
+    for group, (pattern, directory, name) in places.items():
+        for run in sorted(root.glob(pattern)):
+            rows = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
+            entry = {"epochs": rows[-1]["epoch"], "best_epoch": max((r for r in rows if "valid" in r), key=lambda r: r["valid"]["mrr"])["epoch"],
+                     "curve": [[r["epoch"], round(r["valid"]["mrr"], 5)] for r in rows if "valid" in r]}
+            for split in ("valid", "test"):
+                path = directory(run) / f"{name(run, split)}.json"
+                if path.exists():
+                    scored = json.loads(path.read_text())
+                    entry[split] = {k: scored[k] for k in ("mrr", "hits_at_1", "hits_at_10", "relation_mean_mrr", "num_triples", "epoch")}
+            out[group][f"{run.parent.name}/{run.name}" if group == "rules" else run.name] = entry
+    counts = root / "ranks" / "robokop"
+    out["counts"] = {path.stem.removeprefix("count_"): json.loads(path.read_text()) for path in sorted(counts.glob("count_*.json"))}
+    return out
+
+
+def twin_scores(inputs_dir: Path, ranks: dict[str, Path]) -> dict:
+    """The MRR of each rank file on the edges with a twin and on the rest, over the same edges in the same graph."""
+    triples, num_nodes, num_relations = load_edges(inputs_dir)
+    files = {name: np.load(path) for name, path in ranks.items()}
+    first = next(iter(files.values()))
+    edges = Triples(*(first[k] for k in ("src", "rel", "dst")))
+    rng = np.random.default_rng(0)
+    chosen = np.sort(rng.choice(len(edges), size=min(30_000, len(edges)), replace=False))
+    matrix, _ = neighbourhood_matrix(triples["train"], num_nodes, num_relations)
+    picked = edges.take(chosen)
+    overlap = edge_twins(matrix, KnownTriples.from_triples([triples["train"]], num_nodes, num_relations), picked)["best"]
+    has = overlap >= TWIN_OVERLAP
+    out = {"edges": len(picked), "with_twin": float(has.mean()), "models": {}}
+    for name, path in ranks.items():
+        reciprocal = reciprocal_ranks(path, picked, num_nodes, num_relations)
+        out["models"][name] = {"all": float(reciprocal.mean()), "twin": float(reciprocal[has].mean()), "no_twin": float(reciprocal[~has].mean())}
+    return out
+
+
 def load_trace(run_dir: Path) -> dict:
     with np.load(run_dir / "trace.npz") as saved:
         return {name: saved[name] for name in saved.files}
@@ -204,9 +250,19 @@ def main(argv: list[str] | None = None) -> None:
     two.add_argument("--inputs-dir", type=Path, required=True, help="the larger graph")
     two.add_argument("--runs", type=Path, nargs=2, required=True)
     two.add_argument("--ranks", type=Path, nargs=2, required=True)
-    for command in (one, two):
+    three = commands.add_parser("collect")
+    three.add_argument("--root", type=Path, required=True)
+    four = commands.add_parser("twins")
+    four.add_argument("--inputs-dir", type=Path, required=True)
+    four.add_argument("--ranks", nargs="+", required=True, help="name=ranks.npz")
+    for command in (one, two, three, four):
         command.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command in ("collect", "twins"):
+        result = collect(args.root) if args.command == "collect" else twin_scores(args.inputs_dir, {name: Path(path) for name, path in (word.split("=", 1) for word in args.ranks)})
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(result) + "\n")
+        return
     triples, num_nodes, num_relations = load_edges(args.inputs_dir)
     if args.command == "split":
         trace = load_trace(args.run)

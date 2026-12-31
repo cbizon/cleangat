@@ -93,3 +93,36 @@ def test_the_command_reports_middles(traced, tmp_path, monkeypatch):
     main(["split", f"--inputs-dir={inputs}", f"--run={run}", "--middles", f"--output={tmp_path / 'm.json'}"])
     got = json.loads((tmp_path / "m.json").read_text())["middles"]
     assert got["targets"] > 0 and 0 <= got["random"]["joined"] <= 1
+
+
+def test_twins_splits_every_model_over_the_same_edges(traced, tmp_path):
+    inputs, run = traced["source"]
+    main(["twins", f"--inputs-dir={inputs}", "--ranks", f"a={run / 'ranks.npz'}", f"b={run / 'ranks.npz'}", f"--output={tmp_path / 'twins.json'}"])
+    got = json.loads((tmp_path / "twins.json").read_text())
+    a, share = got["models"]["a"], got["with_twin"]
+    assert a == got["models"]["b"] and 0 < share < 1
+    assert a["all"] == pytest.approx(share * a["twin"] + (1 - share) * a["no_twin"])
+
+
+def test_collect_reads_each_run_with_its_own_rank_files(tmp_path):
+    def run(path, mrrs):
+        path.mkdir(parents=True)
+        (path / "metrics.jsonl").write_text("".join(json.dumps({"epoch": i + 1, **({"valid": {"mrr": m}} if m else {})}) + "\n" for i, m in enumerate(mrrs)))
+
+    def ranks(path, mrr):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"mrr": mrr, "hits_at_1": 0, "hits_at_10": 0, "relation_mean_mrr": 0, "num_triples": 1, "epoch": 2}))
+
+    run(tmp_path / "runs" / "train_plain" / "seed0", [None, 0.3, 0.2])
+    ranks(tmp_path / "ranks" / "train_plain" / "seed0.json", 0.31)
+    ranks(tmp_path / "ranks" / "train_plain" / "seed0-test.json", 0.32)
+    run(tmp_path / "traces" / "robokop_all_pairs", [0.1])
+    ranks(tmp_path / "ranks" / "robokop" / "all_pairs_test.json", 0.41)
+    (tmp_path / "ranks" / "robokop" / "count_all.json").write_text('{"swaps": 3}')
+    run(tmp_path / "tuning" / "x", [0.5])
+    main(["collect", f"--root={tmp_path}", f"--output={tmp_path / 'all.json'}"])
+    got = json.loads((tmp_path / "all.json").read_text())
+    entry = got["rules"]["train_plain/seed0"]
+    assert entry["best_epoch"] == 2 and entry["curve"] == [[2, 0.3], [3, 0.2]] and entry["valid"]["mrr"] == 0.31 and entry["test"]["mrr"] == 0.32
+    assert got["robokop"]["robokop_all_pairs"]["test"]["mrr"] == 0.41 and "valid" not in got["robokop"]["robokop_all_pairs"]
+    assert got["counts"] == {"all": {"swaps": 3}} and got["tuning"]["x"]["best_epoch"] == 1
