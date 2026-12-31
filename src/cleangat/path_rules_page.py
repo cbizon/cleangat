@@ -350,7 +350,7 @@ def figure_closeness(graphs: dict[str, dict], out: Path) -> None:
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, len(graphs), figsize=(6.4 * len(graphs), 4.0), sharey=True, squeeze=False)
-    labels = ["One step: relations\nthat imply each other", "Two steps: best tenth\nby confidence", "Two steps: best tenth\nby lift over popularity", "Two steps: best tenth by\nheld-out precision", "Two steps: best tenth by\nedges explained"]
+    labels = ["One step: relations that\nmean nearly the same", "Two steps: most often\ntrue in training", "Two steps: furthest\nabove chance", "Two steps: most often\nright on hidden links", "Two steps: explain\nthe most links"]
     for ax, (graph, q) in zip(axes[0], graphs.items()):
         rows = [(q["one_step"]["distmult"], q["one_step"]["shuffled"])] + [(q["two_step"][by]["distmult"]["distmult"], q["two_step"][by]["shuffled"]) for by in ("confidence", "lift", "held_out_precision", "explained")]
         for y, (value, control) in enumerate(rows):
@@ -361,7 +361,7 @@ def figure_closeness(graphs: dict[str, dict], out: Path) -> None:
         ax.set_yticks(range(5), labels, fontsize=9)
         ax.set_ylim(4.6, -0.6)
         ax.set_xlim(0.3, 1.03)
-        ax.set_xlabel("AUC: chance a good rule is ranked above another (0.5 is guessing)", fontsize=9, color=MUTED)
+        ax.set_xlabel("How often a good rule is ranked above another (0.5 is guessing)", fontsize=9, color=MUTED)
         _title(ax, graph)
         _style(ax, "x")
     _save(fig, out, legend_from=axes[0][0])
@@ -376,11 +376,11 @@ def figure_first(graphs: dict[str, dict], out: Path) -> None:
         first = q["first_rules"]
         k = first["per_head"]
         take = lambda rows: [row["held_out_precision"] for row in rows]
-        ax.plot(k, take(first["counting"]), color=BLUE, linewidth=2, marker="o", markersize=5, label="Counting, by confidence")
-        ax.plot(k, take(first["counting_lift"]), color=BLUE, linewidth=2, linestyle="--", label="Counting, by lift")
-        ax.plot(k, take(first["distmult"]), color=ORANGE, linewidth=2, marker="o", markersize=5, label="DistMult's closeness")
+        ax.plot(k, take(first["counting"]), color=BLUE, linewidth=2, marker="o", markersize=5, label="Counting: most often true")
+        ax.plot(k, take(first["counting_lift"]), color=BLUE, linewidth=2, linestyle="--", label="Counting: furthest above chance")
+        ax.plot(k, take(first["distmult"]), color=ORANGE, linewidth=2, marker="o", markersize=5, label="DistMult")
         control = take(first["shuffled"])
-        ax.fill_between(k, [c["low"] for c in control], [c["high"] for c in control], color=GREY, alpha=0.3, linewidth=0, label="20 shuffles")
+        ax.fill_between(k, [c["low"] for c in control], [c["high"] for c in control], color=GREY, alpha=0.3, linewidth=0, label="Shuffled DistMult (20 times)")
         ax.set_xscale("log")
         ax.set_xticks(k, [str(v) for v in k])
         ax.minorticks_off()
@@ -388,7 +388,7 @@ def figure_first(graphs: dict[str, dict], out: Path) -> None:
         ax.set_xlabel("Rules kept per relation", fontsize=9, color=MUTED)
         _title(ax, graph)
         _style(ax)
-    axes[0][0].set_ylabel("Share of the rules' new pairs that are held-out edges", fontsize=9, color=MUTED)
+    axes[0][0].set_ylabel("How often the rules are right on hidden links", fontsize=9, color=MUTED)
     _save(fig, out, legend_from=axes[0][0])
 
 
@@ -397,18 +397,18 @@ def figure_proposals(graphs: dict[str, dict], out: Path) -> None:
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, 2 * len(graphs), figsize=(4.6 * 2 * len(graphs), 4.2), sharey=True, squeeze=False)
-    panels = [(f"{graph}: {what}", part) for graph, q in graphs.items() for what, part in (("all compositions", q["proposals"]), ("head's fact not in the body", q["proposals"]["without_head"]))]
+    panels = [(f"{graph}: {what}", part) for graph, q in graphs.items() for what, part in (("all rules", q["proposals"]), ("without rules that reuse the relation", q["proposals"]["without_head"]))]
     for ax, (title, part) in zip(axes[0], panels):
-        ax.plot(PROPOSED, part["distmult"], color=ORANGE, linewidth=2, marker="o", markersize=5, label="DistMult's closest")
-        ax.plot(PROPOSED, [c["mean"] for c in part["shuffled"]], color=GREY, linewidth=1.5, label="Shuffled weights (mean and range of 20)")
+        ax.plot(PROPOSED, part["distmult"], color=ORANGE, linewidth=2, marker="o", markersize=5, label="DistMult's top rules")
+        ax.plot(PROPOSED, [c["mean"] for c in part["shuffled"]], color=GREY, linewidth=1.5, label="Shuffled DistMult (mean and range of 20)")
         ax.fill_between(PROPOSED, [c["low"] for c in part["shuffled"]], [c["high"] for c in part["shuffled"]], color=GREY, alpha=0.3, linewidth=0)
-        ax.axhline(part["good"] / part["compositions"], color=INK, linewidth=1, linestyle=":", label="Any composition")
+        ax.axhline(part["good"] / part["compositions"], color=INK, linewidth=1, linestyle=":", label="Any rule")
         ax.set_xscale("log")
         ax.set_ylim(0, None)
-        ax.set_xlabel("Closest compositions taken", fontsize=9, color=MUTED)
+        ax.set_xlabel("Number of top rules taken", fontsize=9, color=MUTED)
         _title(ax, title)
         _style(ax)
-    axes[0][0].set_ylabel(f"Share with confidence of {GOOD_CONFIDENCE} or more", fontsize=9, color=MUTED)
+    axes[0][0].set_ylabel(f"Share that hold at least {GOOD_CONFIDENCE:.0%} of the time", fontsize=9, color=MUTED)
     _save(fig, out, legend_from=axes[0][0])
 
 
@@ -419,15 +419,15 @@ def figure_prune(graphs: dict[str, dict], out: Path) -> None:
     fig, axes = plt.subplots(1, len(graphs), figsize=(6.4 * len(graphs), 4.2), squeeze=False)
     for ax, (graph, q) in zip(axes[0], graphs.items()):
         part = q["prune_then_count"]
-        ax.plot(PREDICTIONS, part["no_pruning"], color=BLUE, linewidth=2, marker="o", markersize=5, label="Every counted rule, no pruning")
-        ax.plot(PREDICTIONS, part["euclidean"], color=ORANGE, linewidth=2, marker="o", markersize=5, label="Pruned by DistMult's distance")
-        ax.fill_between(PREDICTIONS, [c["low"] for c in part["shuffled"]], [c["high"] for c in part["shuffled"]], color=GREY, alpha=0.3, linewidth=0, label="Pruned by shuffled weights (20)")
+        ax.plot(PREDICTIONS, part["no_pruning"], color=BLUE, linewidth=2, marker="o", markersize=5, label="All rules kept")
+        ax.plot(PREDICTIONS, part["euclidean"], color=ORANGE, linewidth=2, marker="o", markersize=5, label="DistMult picks 6.5% to keep")
+        ax.fill_between(PREDICTIONS, [c["low"] for c in part["shuffled"]], [c["high"] for c in part["shuffled"]], color=GREY, alpha=0.3, linewidth=0, label="Shuffled DistMult picks (20 times)")
         ax.set_xscale("log")
         ax.set_ylim(0, None)
-        ax.set_xlabel("New pairs predicted, most confident rules first", fontsize=9, color=MUTED)
+        ax.set_xlabel("Links predicted, most reliable rules first", fontsize=9, color=MUTED)
         _title(ax, graph)
         _style(ax)
-    axes[0][0].set_ylabel("Share that are held-out edges", fontsize=9, color=MUTED)
+    axes[0][0].set_ylabel("Share that are hidden links", fontsize=9, color=MUTED)
     _save(fig, out, legend_from=axes[0][0])
 
 
@@ -436,23 +436,23 @@ def figure_overlap(valid: dict, test: dict, out: Path, min_edges: int = 50) -> N
     import matplotlib.pyplot as plt
 
     fig, (left, right) = plt.subplots(1, 2, figsize=(13, 5))
-    lines = [("distmult", "DistMult", ORANGE, "-"), ("lookup", "Similarity lookup", INK, ":"), (chosen(valid, "counting", False), "Rules found by counting", BLUE, "-"),
-             (chosen(valid, "distmult", False), "Rules chosen by DistMult", PURPLE, "--"), (chosen(valid, "shuffled", False), "Rules chosen by shuffled weights", GREY, "--")]
+    lines = [("distmult", "DistMult", ORANGE, "-"), ("lookup", "Similarity lookup", INK, ":"), (chosen(valid, "counting", False), "Rules from counting", BLUE, "-"),
+             (chosen(valid, "distmult", False), "Rules from DistMult", PURPLE, "--"), (chosen(valid, "shuffled", False), "Rules from shuffled DistMult", GREY, "--")]
     curve = lambda key: [b for b in test["scores"][key]["by_overlap"] if b["edges"] >= min_edges]
     for key, name, colour, dash in lines:
         if key in test["scores"]:
             left.plot(midpoints(curve(key)), [b["mrr"] for b in curve(key)], color=colour, linestyle=dash, linewidth=2, label=name)
     base = [b["mrr"] for b in curve("distmult")]
-    for key, name, colour, dash in (("counting", "Found by counting", BLUE, "-"), ("distmult", "Chosen by DistMult", PURPLE, "--"), ("shuffled", "Chosen by shuffled weights", GREY, "--")):
+    for key, name, colour, dash in (("counting", "Rules from counting", BLUE, "-"), ("distmult", "Rules from DistMult", PURPLE, "--"), ("shuffled", "Rules from shuffled DistMult", GREY, "--")):
         rows = curve(chosen(valid, key, True))
         right.plot(midpoints(rows), [b["mrr"] - was for b, was in zip(rows, base)], color=colour, linestyle=dash, linewidth=2, marker="o", markersize=4, label=name)
     right.axhline(0, color=INK, linewidth=1)
-    left.set_ylabel("MRR, test edges", fontsize=9, color=MUTED)
-    right.set_ylabel("Change in DistMult's MRR when the rules are added", fontsize=9, color=MUTED)
+    left.set_ylabel("Score on test links (MRR)", fontsize=9, color=MUTED)
+    right.set_ylabel("Change in DistMult's score when rules are added", fontsize=9, color=MUTED)
     for ax, title in ((left, "Each predictor alone"), (right, "Rules added to DistMult's score")):
         ax.axvline(TWIN_OVERLAP, color=GRID, linewidth=1.5, zorder=0)
         ax.set_xticks(np.arange(0, 1.01, 0.1))
-        ax.set_xlabel("Best stand-in overlap of the edge (a twin from 0.5)", fontsize=9, color=MUTED)
+        ax.set_xlabel("How close the best look-alike is (close from 0.5)", fontsize=9, color=MUTED)
         ax.legend(frameon=False, fontsize=9, loc="best")
         _title(ax, title)
         _style(ax)
@@ -463,8 +463,8 @@ def figure_gain(valid: dict, test: dict, names: list[str], out: Path, shown: int
     """What each rule set adds to DistMult on test edges with no twin, and the relations it comes from. ``valid`` and ``test`` map a set to its scores."""
     import matplotlib.pyplot as plt
 
-    rows = [("counting_lift", "Counting, by lift", BLUE), ("counting", "Counting, by confidence", BLUE), ("distmult", "DistMult's closeness", ORANGE),
-            ("repeats", "By lift, body holds the head's fact", PURPLE), ("new", "By lift, body does not", PURPLE)] + [(f"shuffled{i}", f"Shuffle {n}", GREY) for n, i in enumerate(("", "_1", "_2", "_3", "_4"), 1)]
+    rows = [("counting_lift", "Counting: furthest above chance", BLUE), ("counting", "Counting: most often true", BLUE), ("distmult", "DistMult", ORANGE),
+            ("repeats", "Only rules that reuse the relation", PURPLE), ("new", "Only rules that do not", PURPLE)] + [(f"shuffled{i}", f"Shuffled DistMult {n}", GREY) for n, i in enumerate(("", "_1", "_2", "_3", "_4"), 1)]
     fig, (left, right) = plt.subplots(1, 2, figsize=(13, 4.8))
     for y, (key, _, colour) in enumerate(rows):
         gain, error = test[key][chosen({"scores": valid[key]}, key, True)]["gain_no_twin"]
@@ -473,18 +473,18 @@ def figure_gain(valid: dict, test: dict, names: list[str], out: Path, shown: int
     left.set_yticks(range(len(rows)), [name for _, name, _ in rows], fontsize=9)
     left.set_ylim(len(rows) - 0.4, -0.8)
     left.axvline(0, color=INK, linewidth=1)
-    left.set_xlabel("Change in MRR when added to DistMult (two standard errors)", fontsize=9, color=MUTED)
+    left.set_xlabel("Change in DistMult's score (bars: two standard errors)", fontsize=9, color=MUTED)
     by_relation = next(v["no_twin_by_relation"] for k, v in test["counting_lift"].items() if k.startswith(f"counting_lift/{max(path_rules.SET_SIZES)}/fitted+") and "no_twin_by_relation" in v)
     total = sum(n for n, _ in by_relation.values())
     parts = sorted(((n * gain / total, names[int(r)], n, gain) for r, (n, gain) in by_relation.items()), reverse=True)[:shown]
     right.barh(range(len(parts)), [p[0] for p in parts], color=BLUE, height=0.6)
     for y, (part, _, n, gain) in enumerate(parts):
-        right.annotate(f"{gain:+.2f} on {n:,} edges", (part, y), xytext=(5, 0), textcoords="offset points", va="center", fontsize=8.5, color=INK)
+        right.annotate(f"{gain:+.2f} on {n:,} links", (part, y), xytext=(5, 0), textcoords="offset points", va="center", fontsize=8.5, color=INK)
     right.set_yticks(range(len(parts)), [p[1] for p in parts], fontsize=9)
     right.invert_yaxis()
     right.set_xlim(0, parts[0][0] * 1.7)
-    right.set_xlabel("Part of the total change, in MRR", fontsize=9, color=MUTED)
-    for ax, title in ((left, "Edges with no twin, by who chose the rules"), (right, "Where it comes from (counting, by lift)")):
+    right.set_xlabel("Part of the total gain", fontsize=9, color=MUTED)
+    for ax, title in ((left, "Links with no close look-alike"), (right, "Which relations the gain comes from")):
         _title(ax, title)
         _style(ax, "x")
     _save(fig, out)
@@ -495,7 +495,7 @@ def figures(data_dir: Path, inputs_dir: Path, docs_dir: Path) -> None:
     robokop, collapsed, fb = read("robokop/quality.json"), read("robokop/quality_collapsed.json"), read("fb15k237/quality.json")
     docs_dir.mkdir(parents=True, exist_ok=True)
     figure_closeness({"ROBOKOP": robokop, "FB15k-237": fb}, docs_dir / "distmult-rules-closeness.png")
-    figure_first({"ROBOKOP": robokop, "ROBOKOP, near-duplicates collapsed": collapsed, "FB15k-237": fb}, docs_dir / "distmult-rules-first.png")
+    figure_first({"ROBOKOP": robokop, "ROBOKOP, look-alikes merged": collapsed, "FB15k-237": fb}, docs_dir / "distmult-rules-first.png")
     figure_proposals({"ROBOKOP": robokop, "FB15k-237": fb}, docs_dir / "distmult-rules-proposals.png")
     figure_prune({"ROBOKOP": robokop, "FB15k-237": fb}, docs_dir / "distmult-rules-prune.png")
     by_set = lambda split: {name: read(f"robokop/scores_{split}{suffix}.json")["scores"] for kind, suffix in (("main", ""), ("controls", "_controls")) for name in path_rules.SET_NAMES[kind]}

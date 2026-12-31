@@ -1,227 +1,206 @@
-# Does DistMult find useful rules, and do rules predict what copying cannot?
+# Can we read rules off DistMult, and do rules help predict hidden links?
 
-*Written 31 December 2026. Follows [why DistMult wins](distmult.md). Overlap,
-stand-in and twin are defined in [what we learned](../what-we-learned.md).
-Numbers come from `cleangat.path_rules` and `cleangat.path_rules_page`; the
-figures are drawn by `python -m cleangat.path_rules_page figures`.*
+*Written 31 December 2026. Follows [why DistMult wins](distmult.md). The code
+names and settings are at the end.*
+
+## The question
+
+A **rule** here is a two-step path that implies a direct link. For example: a
+gene is linked to a disease, and that disease has a symptom, so the gene is
+linked to the symptom.
+
+[The paper that introduced DistMult](https://arxiv.org/abs/1412.6575) says such
+rules can be read off the trained model. We tested that on ROBOKOP, and on
+FB15k-237, a graph of general knowledge like the one the paper used.
+
+We also asked whether rules can predict hidden links. Every model so far mostly
+copies from look-alike nodes, and does badly on a link that has no close
+look-alike. A rule describes how two nodes are connected, so it might do better.
 
 ## The answer
 
-**Does DistMult find useful rules? Partly, and counting finds them better.**
+**Can you read good rules off DistMult? Not really.**
 
-- Its relation weights show very well which relations say the same thing (one
-  step). For rules of two steps they are close to guessing, on ROBOKOP and on
-  FB15k-237.
-- It does put a few of ROBOKOP's largest rules at the top. Those are what
-  matters for prediction, so as a set to predict with its choice of rules is
-  worth about as much as counting's.
-- Counting every two-step rule exactly takes about a minute on 64 cores. We
-  found no reason to use DistMult for this.
+- It can tell when two relations mean nearly the same thing. On two-step rules
+  it is close to guessing.
+- Counting how often each path holds in the graph finds much better rules. It
+  takes about a minute on 64 cores of the cluster.
 
-**Do rules predict what copying cannot? Some of it.**
+**Do rules help predict hidden links? Not alone, but they help DistMult.**
 
-- Rules alone are poor: MRR 0.21 on ROBOKOP, against 0.54 for DistMult and
-  0.37 for the similarity lookup. On edges with no twin they beat the lookup
-  slightly (0.161 against 0.146) and are well below DistMult (0.275).
-- **Added to DistMult they help, and most where there is no twin:** 0.275 to
-  0.331 there, and 0.543 to 0.579 over all test edges.
-- **Nearly all of that comes from rules that pass the same relation along**, for
-  example up the Gene Ontology. Rules made only of other relations add 0.006.
-- **Nearly half of that gain is on one relation, `has_phenotype`, and there the
-  main rule is bookkeeping.** ROBOKOP says a gene has a phenotype when the gene is associated with a disease that
-  has the phenotype. 97% of its gene-phenotype edges are exactly that path.
-- `regulates`, at chance for every model so far, is not helped (+0.003).
+| Score on ROBOKOP test links | All links | No close look-alike |
+|---|---|---|
+| Copying from look-alikes, no model | 0.37 | 0.15 |
+| Rules alone | 0.21 | 0.16 |
+| DistMult | 0.54 | 0.27 |
+| DistMult with rules added | 0.58 | 0.33 |
 
-## Terms
+The score is MRR: 1 if the right answer is always ranked first, 1/2 if always
+second, and so on.
 
-- **Two-step rule**: if x is joined to z by relation a, and z to y by relation
-  b, then x is joined to y by relation r (the *head*). Each step may be walked
-  forwards or backwards; ⁻¹ marks backwards.
-- **Confidence**: of the pairs the two steps join, the share that have r.
-  Training edges only. Pairs count only if x is a subject of r somewhere in
-  training and y an object.
-- **Lift**: confidence divided by what popularity alone would give. Paths often
-  end at hubs, and hubs have every relation.
-- **Held-out precision**: of the pairs a rule adds that are not training edges,
-  the share that are validation or test edges. About 10% of edges are held out,
-  so even a perfect rule may add pairs that are true and not in the graph.
-- **Closeness**: the cosine between `w_a * w_b` and `w_r`, DistMult's relation
-  weights. DistMult cannot tell direction, so all ways of walking a and b share
-  one closeness.
-- **Shuffled weights**: the control. Each relation is given another relation's
-  trained weights.
+**Is that new biology? Mostly not.**
 
-## 1. Closeness finds synonyms, not compositions
+- Nearly all of the improvement comes from passing a link we already have to a
+  neighbouring node. If a gene is involved in a process, it is also involved in
+  the broader process that contains it.
+- Nearly half of the improvement on links with no close look-alike is on
+  `has_phenotype`. For genes, 97% of those links match the
+  gene, disease, symptom path above. They look as if they were generated that
+  way.
 
-![How well closeness picks out good rules](figures/distmult-rules-closeness.png)
+## How the test works
 
-**What was done.** Rules were counted exactly over every training path, with
-no sampling. Relations with fewer than 100 training edges were left out, and a
-rule had to explain at least 20. That leaves 38,227 two-step rules on ROBOKOP
-and 6,838 on FB15k-237. The figure asks how often closeness ranks a good rule
-above another: one-step rules over all pairs of relations, two-step rules
-within each head relation and then averaged. A good one-step rule has
-confidence of at least 0.5. Good two-step rules are the best tenth for their
-head, by four measures.
+- About 10% of each graph's links were hidden before training: roughly half for
+  tuning and half for the final scores. All paths use only the links that were
+  left.
+- For each hidden link, one end is removed. The model ranks the right answer
+  against up to 999 wrong ones, and then the same for the other end. Every model
+  in this project gets the same wrong answers.
+- A link **has a close look-alike** if another node, sharing at least half its
+  connections with one end of the link, already has the same link. (Other pages
+  call this having a twin.) About 55% of ROBOKOP's hidden links have none.
+- **Shuffled DistMult** is our check against luck. DistMult learns 256 numbers
+  for each relation. We hand each relation another relation's numbers and repeat
+  the test. If the real numbers do no better, they were not telling us anything.
 
-**What came out.**
+## 1. Can you read rules off DistMult?
 
-- **One step: 0.85 on ROBOKOP and 0.99 on FB15k-237.** Relations that hold
-  between the same nodes get similar weights.
-- **Two steps: 0.52 to 0.58.** By confidence and by held-out precision, that is
-  inside or level with the range of 20 shuffles on both graphs. By lift it is
-  just above it. By edges explained it is above it on ROBOKOP only.
-- **Other ways of reading the weights do not rescue it.** Euclidean distance,
-  weighting by the size of the node vectors, and rescaling so the answer does
-  not depend on DistMult's free scale give 0.36 to 0.57.
+**What was done.** To ask DistMult whether relation A then relation B implies
+relation C, we multiply A's 256 numbers by B's, position by position, and see
+how closely the result resembles C's. That is the paper's idea. It gives
+DistMult's ranking of the rules.
 
-One-step rules cannot predict anything on ROBOKOP. Its split hides node pairs
-whole, so a hidden pair never has another edge in training. They matter here
-only for saying which relations are near-synonyms.
+Separately we checked every rule against the graph, with no model. For each one
+we found all the pairs of nodes joined by its two steps, and counted how many
+also have the direct link. We kept rules that explain at least 20 links, which
+leaves 38,227 on ROBOKOP and 6,838 on FB15k-237.
 
-## 2. Picking rules for each relation, counting wins
+![How often DistMult ranks a good rule above another](figures/distmult-rules-closeness.png)
 
-![Held-out precision of the first rules for each relation](figures/distmult-rules-first.png)
+Orange dots: DistMult. Grey bars: the range of 20 shuffles. The four two-step
+rows use four ways of saying what a good rule is.
 
-**What was done.** Every method ranked the same supported rules for each head
-relation. The figure shows the held-out precision of the first 1 to 50,
-averaged over heads. The middle panel keeps one node of each family of
-near-duplicates (50% overlap, `cleangat.twins`) and counts again.
+- **Near-synonyms: yes.** DistMult ranks two relations that mean nearly the same
+  above another pair 85% of the time on ROBOKOP and 99% on FB15k-237.
+- **Two-step rules: barely.** It ranks a good rule above another 52% to 58% of
+  the time, where guessing gives 50%. Shuffled numbers often do as well.
+- We tried three other ways of comparing the numbers. None was better than 57%.
 
-**What came out.**
+![How often each method's top rules are right on hidden links](figures/distmult-rules-first.png)
 
-- **The rule counting puts first is right 21% of the time on ROBOKOP;
-  DistMult's is right 2% of the time**, like shuffled weights. On FB15k-237 it
-  is 27% against 15%, again like shuffled weights.
-- **Collapsing near-duplicates changes little** (20% and 2%). Good two-step
-  rules are not a product of the lipid families: 37,884 of the 38,227 rules
-  keep at least half their confidence.
-- **DistMult does not find good rules that counting underrates.** Counting
-  lists every supported rule, so it cannot miss one, only rank it low. Among
-  rules of similar confidence, closeness says nothing about held-out precision
-  (partial rank correlation -0.02 on ROBOKOP and -0.03 on FB15k-237, with
-  standard errors of 0.01 and 0.03).
+Left to right in each panel: keeping only the best rule for each relation, up to
+the best 50.
 
-![Of the compositions DistMult finds closest, how many are good rules](figures/distmult-rules-proposals.png)
+- **For each relation's top rule, counting is right on 21% of the new links it
+  predicts on ROBOKOP. DistMult is right on 2%**, the same as when shuffled. On
+  FB15k-237 it is 27% against 15%, and shuffled also gives 15%.
+- These percentages understate all the methods: a predicted link counts as wrong
+  if it is true but missing from the graph.
+- **Look-alikes are not the reason some rules are good.** The middle panel keeps
+  one node from each group of look-alikes and counts again. Little changes.
+- **DistMult does not spot good rules that counting underrates.** Between rules
+  that hold equally often in training, its ranking says nothing about which will
+  be right on hidden links.
 
-**With no counting at all, DistMult is better than nothing on ROBOKOP.** Here
-it chose from all 117,401 compositions that have any path, and each was judged
-by its best direction. Of its 100 closest, 38% have confidence of 0.1 or more,
-against 9% for shuffled weights and 2% overall. A third of those 100 contain
-the head relation itself, such as "similar to a drug that treats Y, so treats
-Y". That is copying, written as a rule. Without compositions that hold the
-head's fact it is 22% against 2%. On FB15k-237 there is no such effect.
+**It is better than nothing if you do not count at all.** On ROBOKOP, 38 of
+DistMult's 100 favourite rules hold at least 10% of the time, against 9 for
+shuffled numbers and 2 for rules taken at random. But a third of its favourites
+simply reuse the relation they predict: "similar to a drug that treats Y, so
+treats Y". On FB15k-237 it does no better than shuffled.
 
-## 3. The paper's own recipe
+![How many of DistMult's top rules are any good](figures/distmult-rules-proposals.png)
 
-![Closeness prunes, counting ranks](figures/distmult-rules-prune.png)
+### The paper's own method
 
-[Yang et al.](https://arxiv.org/abs/1412.6575) do not rank rules by closeness.
-They use Euclidean distance to cut about 60,000 possible rules to 3,900, then
-rank those by counted confidence, and compare with AMIE.
+The paper does not use DistMult to rank rules. It uses it to throw most of them
+away, keeping about 6.5%, and then ranks the rest by counting. We did the same.
 
-**What was done.** The same: keep the closest 6.5%, rank by confidence, and
-take the first N new pairs predicted. The control prunes with shuffled weights.
-The blue line does not prune.
+![DistMult picks which rules to keep, counting ranks them](figures/distmult-rules-prune.png)
 
-**What came out.**
+- **On FB15k-237 DistMult keeps good rules.** Of the first 3,000 links
+  predicted, 68% are hidden links, against 27% on average for shuffled numbers.
+  The advantage is gone by 10,000.
+- **Keeping every rule is still better**, at 90%.
+- **On ROBOKOP DistMult throws the best rules away**: 3%, against 98% when every
+  rule is kept.
 
-- **On FB15k-237 the pruning keeps good rules:** 68% of the first 3,000
-  predictions are held-out edges, above all 20 shuffles (27% on average, 50%
-  at best). By 10,000 it is inside their range.
-- **Not pruning is better at every point**: 90% at 3,000.
-- **On ROBOKOP the pruning throws the best rules away**: 3% at 3,000, below
-  every shuffle, against 98% with no pruning.
+So the paper's effect is there on the kind of graph it used, but its benefit was
+having fewer rules to count, and counting is now cheap. This is not an exact
+repeat of the paper: its graph, its vector size and its training were different.
+We also did not run AMIE, the rule finder it compared with.
 
-So the method shows a real effect about where the paper reports one, but its
-gain is in having fewer rules to count. Counting them all is now cheap. This is
-not a replication: the paper used FB15k-401, 100 numbers per node, node vectors
-held at unit length and a margin loss. AMIE itself was not run.
+## 2. Do rules help predict hidden links?
 
-## 4. Rules as a predictor
+**What was done.** For each relation we took up to 100 top rules and looked at
+which of them connect the known end of a hidden link to each candidate answer. A
+small statistical model, fitted on training links, decided how much each rule
+should count. We then ranked the candidates by rules alone, by DistMult alone,
+and by the two scores added together. We also tried simpler ways of combining
+the rules. The best way, and how much weight the rules got beside DistMult, were
+chosen on the tuning links. All scores here are on the test links.
 
-![Test MRR by best stand-in overlap on ROBOKOP](figures/distmult-rules-overlap.png)
+![Scores by how close the best look-alike is](figures/distmult-rules-overlap.png)
 
-**What was done.** For each relation, each method's first 5, 20 or 100 rules
-scored the same candidates every other model ranks. Rules were combined in four
-ways: the best rule's confidence, treating rules as independent chances,
-counting paths, and a logistic model per relation fitted on training edges. The
-number of rules, the combination and the weight given to rules beside DistMult
-were chosen on validation; everything below is test. Overall MRR is on all
-369,619 test edges, and the split by overlap on 30,000 of them. Our DistMult
-ranks match the saved ones on more than 99.99% of queries.
+Left to right in each panel: links with little to copy from, up to links with a
+near-identical node to copy from.
 
-| ROBOKOP, test MRR | All edges | Twin | No twin | No stand-in at all |
-|---|---|---|---|---|
-| Similarity lookup | 0.373 | 0.659 | 0.146 | 0.006 |
-| Rules by counting (confidence) | 0.206 | 0.261 | 0.161 | 0.173 |
-| Rules chosen by DistMult | 0.191 | 0.233 | 0.162 | 0.163 |
-| DistMult | 0.543 | 0.881 | 0.275 | 0.163 |
-| DistMult + rules by counting (lift) | 0.579 | 0.893 | 0.331 | 0.272 |
-| DistMult + rules chosen by DistMult | 0.577 | 0.892 | 0.327 | 0.254 |
+- **Rules alone are poor.** For about three quarters of the searches with no
+  close look-alike, some rule does reach the right answer. It reaches many wrong
+  ones too.
+- **Added to DistMult, they help most where there is least to copy**, and not at
+  all where there is a near-identical node.
+- **`regulates` is not helped.** It is still close to chance for every model.
+- For comparison, doubling DistMult's vectors to 512 numbers gives about the
+  same scores as adding rules (0.59 overall and 0.33 with no close look-alike,
+  on the tuning links).
 
-There are 16,561 edges with no twin in the sample, and 586 with no stand-in.
+![What each set of rules adds, and where it comes from](figures/distmult-rules-gain.png)
 
-- **Rules reach most edges but rank them badly.** Some rule leads to the true
-  answer for 74% of queries with no twin.
-- **The gain is largest at low overlap** and gone above 0.8, where DistMult is
-  already near 1.
-- For scale: DistMult with 512 numbers per node scores 0.585 overall and 0.325
-  with no twin on validation, and free vectors plus text 0.562 and 0.304
-  ([why DistMult wins](distmult.md)). Rules were not added to either.
+Left: how much each set of rules adds to DistMult on links with no close
+look-alike. Right: the relations that gain comes from.
 
-![What each rule set adds on edges with no twin](figures/distmult-rules-gain.png)
+- **Nearly all of the gain is from rules that reuse the relation they predict**:
+  0.056, against 0.006 for rules that do not. Reusing it means taking a link
+  that is already there and passing it to a neighbour. That is still a kind of
+  copying, from a neighbour instead of a look-alike.
+- **Rules that do not reuse it help where there is nothing at all to copy**:
+  0.16 to 0.22, on the 2% of links that no other node shares.
+- **DistMult's rules help as much as counting's here** (0.053 each), and more
+  than any of five shuffles (0.010 to 0.036). It is poor at ranking rules in
+  general, but it puts a few of the very largest first, and those do most of the
+  work.
 
-Left: test edges with no twin, bars of two standard errors over edges. Right:
-the relations the gain comes from. "Holds the head's fact" means that one of
-the two steps is the head relation, or one that records much the same fact.
+On FB15k-237 rules add only 0.006, and it hardly matters which method chose
+them.
 
-- **Nearly all of the gain comes from rules that pass the head relation along**: +0.056
-  from rules with the head's fact in the body, +0.006 from rules without. An
-  example is "a gene is involved in a process that is a kind of Y, so it is
-  involved in Y". This is still taking an edge that is already there and moving
-  it, but to a neighbour and not to a look-alike.
-- **Rules built only from other relations help where there is nothing to copy.**
-  On the 586 edges with no stand-in they take DistMult from 0.163 to 0.222.
-- **DistMult's choice of rules is worth as much as counting by confidence**
-  (+0.053 each), and more than any of five shuffles (+0.010 to +0.036). It ranks
-  the largest rules of `has_phenotype`, `actively_involved_in` and `catalyzes`
-  at or near the top. Those carry the prediction, and an average over all rules
-  hides them.
-- **Where it comes from.** `has_phenotype` alone gives 45% of the gain (+0.21
-  on its 2,038 edges). Leaving that relation out, the gain is 0.035.
-  `actively_involved_in` is next, through the Gene Ontology hierarchy.
+![The same on FB15k-237](figures/distmult-rules-overlap-fb15k237.png)
 
-### The rule behind the largest gain
+### The rule that matters most
 
-A gene associated with a disease that has a phenotype has the phenotype:
-confidence 0.80, held-out precision 0.46. DistMult ranks it third of 686 rules
-for `has_phenotype`.
+*If a gene is associated with a disease, and the disease has a phenotype, the
+gene has that phenotype.* (A phenotype is a symptom or other observable trait.)
 
-Over the whole graph, 97% of the 255,981 edges from a gene to something it "has
-as a phenotype" are such a path, and 88% of the pairs such a path joins are
-edges. We take this to mean the edges were made by joining the other two sets.
-We did not check the source files. A model that fills these in has rediscovered
-a join, not predicted biology.
+- In the whole graph, 97% of the 255,981 `has_phenotype` links from genes match
+  this path. In the other direction, 88% of the gene and phenotype pairs the
+  path joins are linked.
+- We take this to mean the links were generated by joining the other two sets.
+  We have not checked the source files.
+- A model that fills these in has worked out how the data was built. It has not
+  predicted biology.
 
-### FB15k-237
+## 3. What the rules look like
 
-![Test MRR by best stand-in overlap on FB15k-237](figures/distmult-rules-overlap-fb15k237.png)
+These are the 20 most reliable rules, after leaving out the uninteresting ones.
+Each explains at least 100 links, does at least five times better than chance,
+survives merging look-alikes, and does not reuse the relation it predicts. Each
+example is a hidden link from the first node to the last, with the node between.
 
-- Rules alone score 0.24 against DistMult's 0.59. Added, they give +0.006.
-- Rules chosen by shuffled weights do as well. Most relations have fewer than
-  100 supported rules, so at that size the methods hold nearly the same rules.
+- **⁻¹** means the step is walked backwards.
+- **True in training**: how often the direct link exists where the path does.
+- **Right on hidden links**: how often a new link it predicts is a hidden one.
+- **DistMult's rank**: 0 means DistMult puts it first for that relation, 1 last.
 
-## 5. The rules themselves
-
-The 20 most confident rules that explain at least 100 edges, beat popularity
-and random held-out pairs five times over, keep half their confidence with
-near-duplicates collapsed, and have no body relation that records the head's
-own fact. 902 rules pass; near-repeats are shown once. "DistMult's place" is
-the share of the head's rules that DistMult ranks above it: 0 is first, 0.5 is
-guessing. The example is a held-out edge from x to y, with the node between.
-
-| | Rule | Confidence | Held-out precision | DistMult's place | Example: x, middle, y |
+| | Rule | True in training | Right on hidden links | DistMult's rank | Example: first, middle, last |
 |---|---|---|---|---|---|
 | 1 | `subclass_of` then `precedes` implies `regulates:activity_or_abundance:upregulated` | 1.00 | 0.95 | 0.77 | positive regulation of cell fate specification; regulation of cell fate specification; cell fate specification |
 | 2 | `subclass_of⁻¹` then `regulates:activity_or_abundance:upregulated` implies `precedes` | 1.00 | 0.97 | 0.58 | regulation of protein catabolic process in the vacuole; positive regulation of protein catabolic process in the vacuole; protein catabolic process in the vacuole |
@@ -244,42 +223,52 @@ guessing. The example is a held-out edge from x to y, with the node between.
 | 19 | `gene_product_of` then `related_to` implies `affects:activity:increased` | 0.65 | 0.16 | 0.25 | ciliary neurotrophic factor; CNTF; IL6ST |
 | 20 | `has_input⁻¹` then `has_output` implies `physically_interacts_with` | 0.70 | 0.20 | 0.93 | PARK7; PIAS2-1 SUMOylates PARK7 with SUMO1 (Homo sapiens); UBE2I |
 
-**These look like how the data was assembled, more than like biology.**
+**Most of these describe how the data was put together, not biology.** This is
+our reading of the names. We did not trace the sources.
 
-- **1 to 7 and 10, 12, 13, 16 to 18 restate ontology structure.** The Gene
-  Ontology has terms such as "positive regulation of X", placed under
-  "regulation of X", with links from both to X.
-- **8 looks like the same kind of thing for diseases:** a mitochondrial disease
-  is linked to the mitochondrion, and its genes are located there.
-- **11 and 20 are reactions**: two genes that take part in one reaction
-  interact physically.
-- **9, 14, 15 and 19 are pharmacology**, and the closest to a biological
-  statement: IL-23 is the product of IL23A, which acts on IL23R. But 9, 15 and
-  19 join a protein stored as a gene to the same protein stored as a molecule,
-  so they mostly say that one fact was entered twice. 14 says that a drug's
-  target is a target for the disease the drug treats, which may be how such
-  targets are defined.
-- DistMult's median place for the 902 rules is 0.36, a little better than
-  guessing.
+- **Rules 1 to 7, 10, 12, 13 and 16 to 18 restate how ontologies are
+  organised**, mainly the Gene Ontology. It has terms such as "positive
+  regulation of X" filed under "regulation of X", and links both to X.
+- **Rule 8** looks similar, for diseases: a mitochondrial disease is linked to
+  the mitochondrion, and its genes are found there.
+- **Rules 11 and 20** say that two genes in the same reaction interact.
+- **Rules 9, 15 and 19** link a gene to the protein it makes, stored as a
+  separate molecule. They mostly show one fact entered twice.
+- **Rule 14** says that what a drug acts on is a target for the disease the drug
+  treats. That may simply be how targets are defined.
 
-These readings are ours, from the names. We did not trace the sources.
+## What this means
 
-## What remains unknown
+Some links with no close look-alike can be predicted, but largely because
+ROBOKOP contains links that follow from other links. Those should be found, and
+removed or scored separately, before judging a model on this graph.
 
-- **Whether the gain is special to rules.** We did not add the similarity
-  lookup, text or a larger vector to the same mix, so we cannot say rules bring
-  something those would not.
-- **Longer rules, and rules that name a node** ("anything linked to the liver").
-  Published rule miners lean on the second kind. Neither was tried.
-- **Whether a model trained as the paper's was would give better weights.** Unit
-  length node vectors were not tried.
-- **How many other ROBOKOP relations are stored joins.** We checked one.
-- One DistMult per graph, one seed.
+## What we do not know
 
-## Where things are
+- **How many other relations are generated from others.** We checked one.
+- **Whether rules are special.** Adding something else to DistMult, such as the
+  text about each node, might help as much. We did not try it.
+- **What richer rules would do**, such as three-step paths, or rules about one
+  particular node ("anything linked to the liver").
+- **Whether DistMult trained the paper's way would give better rules.**
+- **How much would change with another training run.** We used one model for each
+  graph.
 
-- Code: `src/cleangat/path_rules.py` (counting, choosing, ranking) and
-  `path_rules_page.py` (analysis, figures); `slurm/hatteras/path-rules.sh` runs
-  it.
-- Data: `data/distmult_rules/<graph>/` in the main checkout, not in git. Rank
-  files are on Hatteras under `~/cleangat/distmult-rules/<graph>/`.
+## Details
+
+- **One-step rules** ("A implies B") cannot predict any hidden link in ROBOKOP.
+  When a pair of nodes was hidden, every link between them was hidden together.
+  They are used here only to find relations that mean nearly the same.
+- **Relations with fewer than 100 training links** were left out.
+- **"Better than chance"** compares a rule with what popularity alone would give.
+  Paths often end at very well connected nodes, which have every kind of link.
+- **Sample.** Scores for all links use all 369,619 test links. Scores by
+  look-alike use 30,000 of them, 16,561 with no close look-alike.
+- **Check.** Our DistMult ranks match the ones saved earlier for more than 99.99%
+  of ROBOKOP's searches.
+- **Code.** `src/cleangat/path_rules.py` counts, chooses and ranks.
+  `src/cleangat/path_rules_page.py` does the comparisons, and `python -m
+  cleangat.path_rules_page figures` draws the figures.
+  `slurm/hatteras/path-rules.sh` runs it on the cluster.
+- **Data.** `data/distmult_rules/<graph>/` in the main checkout, not in git. The
+  rank files are on Hatteras in `~/cleangat/distmult-rules/<graph>/`.
