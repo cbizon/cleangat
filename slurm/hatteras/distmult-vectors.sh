@@ -10,6 +10,8 @@
 # SET is which training the vectors come from. "clean" (the default) is trained with false edges checked against training edges
 # only. "leaky" is how every run before 31 December 2026 was trained: false edges were checked against the held-out edges too,
 # so a held-out edge was the one kind of missing edge that training never called false. It is kept only to show what the leak did.
+# "leaky_short" is trained that way too but for 6 epochs, the clean model's best epoch: the leaky model's was its 48th, so
+# comparing those two alone would mix up the leak with the length of training.
 # The first seed's checkpoint is read where an earlier session left it and is not written to.
 #
 #   cd ~/cleangat/distmult-vectors/checkout && slurm/hatteras/distmult-vectors.sh          # everything
@@ -21,10 +23,11 @@ set -euo pipefail
 
 ROOT=${ROOT:-/home/bizon/cleangat/distmult-vectors}
 INPUTS=${INPUTS:-$ROOT/inputs}
-SET=${SET:-clean}
+SET=${SET:-clean} EPOCHS=50 SEEDS="1 2"
 case $SET in
   clean) TRAINED=/home/bizon/cleangat/clean-models/runs/robokop/distmult_lr0.001 FILTER=train ;;
   leaky) TRAINED=/home/bizon/cleangat/other-models/runs/distmult_lr0.001 FILTER=all ;;
+  leaky_short) TRAINED=$ROOT/runs/leaky_short/seed0 FILTER=all EPOCHS=6 SEEDS="0" ;;
   *) echo "unknown SET $SET" >&2; exit 1 ;;
 esac
 FIRST=${FIRST:-$TRAINED}
@@ -56,9 +59,19 @@ job() {
 }
 
 # DistMult again from two other seeds: everything else is the run every page reports (seed 0, other-models/runs/distmult_lr0.001).
-for seed in 1 2; do
-  job seed$seed - 16 24G cleangat.kge --inputs-dir="$INPUTS" --output-dir="$RUNS/seed$seed" --model=distmult --dim=256 --learning-rate=0.001 --epochs=50 --seed=$seed --negative-filter=$FILTER --device=cpu
+for seed in $SEEDS; do
+  job seed$seed - 16 24G cleangat.kge --inputs-dir="$INPUTS" --output-dir="$RUNS/seed$seed" --model=distmult --dim=256 --learning-rate=0.001 --epochs=$EPOCHS --seed=$seed --negative-filter=$FILTER --device=cpu
 done
+
+if [[ $SET == leaky_short ]]; then
+  # Only what the comparison of trainings needs.
+  MEASURE=cleangat.distmult_vectors_run FAMILIES=$ROOT/families RESULTS=$ROOT/results/$SET SAES=$ROOT/sae/$SET
+  job scores-seed0 seed0 16 48G $MEASURE scores --inputs-dir="$INPUTS" --checkpoint="$FIRST" --output="$RESULTS/scores_seed0.json"
+  job concepts-distmult seed0 8 64G $MEASURE concepts --inputs-dir="$INPUTS" --families-dir="$FAMILIES" --checkpoint="$FIRST" --output="$RESULTS/concepts_distmult.json"
+  job sae-seed0-all-1024-32 seed0 16 32G cleangat.sae --checkpoint="$FIRST" --output="$SAES/seed0-all-1024-32.pt" --features=1024 --k=32
+  job measure-seed0-all-1024-32 sae-seed0-all-1024-32 16 64G $MEASURE sae --inputs-dir="$INPUTS" --families-dir="$FAMILIES" --sae="$SAES/seed0-all-1024-32.pt" --output="$RESULTS/sae_seed0-all-1024-32.json"
+  exit
+fi
 
 MEASURE="cleangat.distmult_vectors_run"
 FAMILIES=$ROOT/families SAES=$ROOT/sae/$SET RESULTS=$ROOT/results/$SET

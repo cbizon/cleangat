@@ -97,6 +97,14 @@ def test_the_leaky_set_is_trained_the_old_way_and_kept_apart(tmp_path, monkeypat
             assert "/leaky" in str(getattr(args, "output", None) or args.output_dir), name
 
 
+def test_the_short_leaky_model_differs_from_the_clean_seeds_in_the_filter_and_length_only(tmp_path, monkeypatch, jobs):
+    short = submitted(tmp_path, which="leaky_short")
+    args, clean = parsed(*short["seed0"][1:], monkeypatch), parsed(*jobs["seed1"][1:], monkeypatch)
+    different = {key for key in vars(args) if vars(args)[key] != vars(clean)[key]}
+    assert different == {"seed", "epochs", "negative_filter", "inputs_dir", "output_dir"} and (args.epochs, args.negative_filter) == (6, "all")
+    assert set(short) == {"seed0", "scores-seed0", "concepts-distmult", "sae-seed0-all-1024-32", "measure-seed0-all-1024-32"} and all(after for name, (after, *_) in short.items() if name != "seed0")
+
+
 def test_an_unknown_set_is_refused(tmp_path):
     with pytest.raises(subprocess.CalledProcessError):
         submitted(tmp_path, which="other")
