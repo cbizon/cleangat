@@ -1047,7 +1047,7 @@ with no layers had 50 epochs and the GATs 20; each is at its best epoch.
 
 Detail: [pilot/distmult.md](pilot/distmult.md).
 
-### 9.12 Can DistMult's vectors be read? Not position by position; partly with a sparse autoencoder.
+### 9.12 Can DistMult's vectors be read? Open: the clean model has not been labelled.
 
 Full page: [pilot/distmult-vectors.md](pilot/distmult-vectors.md). Everything here
 is from a DistMult retrained without the training leak (validation MRR 0.245;
@@ -1057,10 +1057,17 @@ the leaky one scored 0.540), except where it says leaky.
 channels. DistMult scores an edge position by position, so its 256 positions
 are units the model itself uses, and might be easier to read.
 
+**What this does not settle.** Interpretability is decided here by blind labels scored
+on held-out nodes. That was done only for 40 units of the leaky model, and no
+kind of unit was clearly better than its control. Everything below on the clean
+model is a label-free screen. "Named sets" are groups we made with a script:
+98% of them are "every node joined to node X by relation R". They are training
+edges, which DistMult was trained to reproduce, so overlapping one is weak
+evidence of meaning.
+
 **What we did with single positions.** We mixed positions together to see whether
 the model depends on them, counted how many each prediction is spread over, and
-compared each position's strongest nodes with 17,679 named sets of nodes from
-the graph. Random directions carrying the same scores were the control. We
+compared each position's strongest nodes with those 17,679 groups. Random directions carrying the same scores were the control. We
 trained two more runs to see whether the same positions come back.
 
 ![Best-matching node set for every unit, DistMult and both GATs](pilot/figures/distmult-vectors-concepts.png)
@@ -1070,7 +1077,7 @@ trained two more runs to see whether the same positions come back.
 - It does not use them one at a time. A prediction is spread over about 72 of the
   256, against 102 random directions, and removing any one costs at most 0.003.
 - 7 of 256 positions match a named set, and 13 random directions do. So single
-  positions are no more readable than random mixtures, as with the GAT.
+  positions overlap these groups no more than random mixtures do.
 - Another run does not give the same positions. At most 2 of 256 have a close
   partner.
 - Relations differ mainly in which positions they weight positively and which

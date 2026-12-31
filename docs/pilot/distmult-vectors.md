@@ -27,32 +27,53 @@ here are from a DistMult trained without the leak, unless marked "leaky".
 Section 6 says what the leak had changed. The clean model scores 0.245 on
 validation, where the leaky one scored 0.540.
 
-## The answer
+## What we did, and what it can and cannot say
 
-We took the 256 positions one at a time, listed the nodes that are strongest on
-each, and compared those lists with 17,679 sets of nodes that have a name in
-the graph, such as "compounds that decrease the activity of EGFR". Seven of the
-256 positions matched one of these sets reasonably well. Random mixtures of the
-positions did it 13 times. So the positions are no more readable than random
-mixtures, which is also what we found for the GAT.
+This project decides whether a unit is interpretable in one way. Labellers who do
+not know what they are looking at describe the unit in words and as a rule, the
+rule is scored on nodes they never saw, and the scores are compared with those
+of control units labelled in the same way.
 
-We then trained a sparse autoencoder, which rewrites each node's vector as a sum
-of a few directions chosen from a larger set it learns. Of its 1,024 learned
-directions, 410 matched a named set. The same autoencoder before training
-matched 21. Many of these directions turned up again when DistMult was trained
-from another random start, which the positions did not. So the vectors do hold
-readable structure, and the autoencoder finds it where single positions do not.
+**That has not been done for the clean model.** It was done for 40 units of the
+leaky one: ten autoencoder features, ten features of an untrained autoencoder,
+ten positions and ten random directions. The typical label explained almost
+nothing beyond node type for any of the four kinds, and no kind was clearly
+better than its control. Four of the ten autoencoder features were described
+well. So by the project's own method, whether DistMult's positions or
+autoencoder features are interpretable is **open**.
 
-The model still works with the rewritten vectors, though not quite as well where it
-counts. With 4,096 directions and 32 used per node, edges with no lipid score
-0.205, against 0.226 for the original vectors. Over all edges the rewritten
-vectors score slightly higher (0.254 against 0.245), but only because they do
-better on the lipid edges.
+What we did on the clean model needs no labels, and is of two kinds.
 
-The limit on all this is what the readable directions are about. Almost all of
-them are groups of nodes that share an edge to the same node, which is what
-DistMult was trained on. They make the model easier to read. They are not new
-biology.
+*Measurements of how the model uses its positions.* We mixed the positions of the
+node vectors together and scored the model again; MRR fell from 0.245 to 0.029.
+We divided each prediction's score over the 256 positions and counted how many
+it is spread over; it is about 72. We trained DistMult twice more and paired up
+the positions of the different runs; at most 2 of 256 have a close partner.
+These do not depend on any idea of what a position should mean.
+
+*A screen against node sets that we made ourselves.* A script went through the
+training graph and wrote down 17,679 groups of nodes. 17,389 of them, 98%, are
+"every node joined to node X by relation R", for each X and R with at least 100
+such nodes. The rest are 19 node types, 172 "every subject (or object) of
+relation R", 94 families of near-duplicates and 5 lipid groups. We then took
+the strongest nodes of each unit and looked for the group that overlaps them
+most. 7 of 256 positions overlap a group well, and 13 random directions do. Of
+1,024 autoencoder features 410 do, and 21 of an untrained autoencoder's.
+
+**The screen is not a test of interpretability**, for three reasons.
+
+- It can only find what we put on the list. A unit that means something else
+  counts as a failure.
+- The list is almost entirely training edges, and DistMult was trained to
+  reproduce training edges. A feature that overlaps "compounds that decrease
+  EGFR" may show no more than that the model learned its training data.
+- Nobody read the units. "Overlaps a group" is not the same as "a person can say
+  what this is and be right about new nodes".
+
+What it does support is narrower: the autoencoder's directions line up with
+single-edge groups far more than its random start does, and DistMult's positions
+do not line up with them any more than random directions do. That makes the
+autoencoder features worth labelling. It does not replace labelling them.
 
 ## Two choices that affect every measurement
 
@@ -126,12 +147,11 @@ average size, and scored again. That gives 0.220 of the original 0.245. Keeping
 the sizes and dropping the signs gives 0.037. So most of what a relation has
 learned is a pattern of 256 pluses and minuses.
 
-## 3. Do single positions correspond to anything with a name?
+## 3. Do single positions overlap the groups on our list?
 
-**What we did.** We built 17,679 named sets of nodes from the training graph: each
-node type, each end of each relation, all the nodes linked to one particular
-node by one relation, the lipid pathway series, and the large families of
-near-duplicate nodes. Every set has at least 100 nodes.
+**What we did.** We used the list of 17,679 node groups described at the top. We
+made it for this page; it is not part of the graph or of the project's earlier
+method. "Matches a named set" below means "overlaps a group on our list".
 
 For each position we took its strongest nodes at each end, in lists of 50 to
 50,000, and measured how well each list agrees with each set. The measure is
@@ -154,14 +174,14 @@ training.
 **What came out.** Seven of 256 positions match a named set, and 13 random
 directions do. Shuffling the nodes among others of their type also leaves 7, so
 those few matches are no more than node type would give. The untrained model
-has none, and section 5 shows that training does put named structure into the
-vectors. It is just not lined up with the positions.
+has none, and section 5 shows that directions which do overlap our groups exist
+in the trained vectors. They are not lined up with the positions.
 
 The GAT's channels match named sets far more often: 213 of 256 in the plain
 model and 80 in the residual one. But random mixtures of its channels do nearly
 as well (190 and 59), and so do channels of an untrained GAT (141 and 62). In
-both kinds of model, then, the model's own units are about as readable as
-random mixtures of them.
+both kinds of model, then, the model's own units overlap our groups about as
+often as random mixtures of them do.
 
 **How many of the important positions are just the lipid families?** We ranked
 positions by the score lost when each is removed, and looked at the 200
@@ -237,7 +257,7 @@ Even away from the lipids, the autoencoder keeps far more of the score than
 keeping the same number of each node's largest positions or largest principal
 directions, as the figure shows.
 
-### Are the features readable, and do they come back?
+### Do the features overlap the groups on our list, and do they come back?
 
 ![Autoencoder features: best node set, sets found, and agreement between runs](figures/distmult-vectors-sae-units.png)
 
@@ -249,7 +269,7 @@ or the pathways that contain one particular fatty-acid chain.
 
 With 4,096 features, 761 match, and the other 3,335 mostly do not. The typical
 feature is then no better than in the untrained control. So a larger
-autoencoder finds more readable features among many more unreadable ones.
+autoencoder finds more features that overlap a group, among many more that do not.
 
 Training on one node per family found slightly fewer matching features (379
 against 410) and cut the features devoted to lipids from 127 to 55. The scores
@@ -301,8 +321,8 @@ apart we also trained a leaky model for 6 epochs.
 **What came out.** At the same 6 epochs the leak nearly doubles the score, from
 0.245 to 0.467. It hardly changes the vectors by the other measures: a
 prediction is spread over 72 positions in both, and about as many autoencoder
-features match a named set (410 and 428). In all three models the positions are
-no more readable than random directions.
+features match a named set (410 and 428). In all three models the positions
+overlap groups on our list no more than random directions do.
 
 Two things did change.
 
@@ -318,6 +338,8 @@ Two things did change.
 
 ## What we still do not know
 
+- Whether the clean model's autoencoder features are interpretable by the project's
+  method. They have not been labelled.
 - Whether the features say anything the graph does not already say directly.
   Almost every match is a set of nodes sharing one edge.
 - What the unmatched features are. They could be combinations of sets we did not
