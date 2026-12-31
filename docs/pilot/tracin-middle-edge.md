@@ -9,8 +9,8 @@
 > edge got redrawn, so held-out edges were never called false
 > (`kge.py`, false edges filtered by every split). On FB15k-237 fixing it
 > takes DistMult from 0.591 to 0.263. The held-out numbers here will be
-> redone on clean models. The four saved results come from other code and
-> are not affected by this bug.
+> redone on clean models. The source code of the four saved results was not
+> found, so whether they were affected is unknown.
 
 For a predicted edge S -r-> O, TracIn's top training edges all touch S or
 touch O, and rarely link up into a path from S to O. The explanation tested:
