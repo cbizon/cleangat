@@ -24,8 +24,10 @@ def results(tmp_path):
     files = {"scores_seed0": {"mrr": 0.5, "controls": {"untrained": 0.01}, "untrained": cell, "bases": {"positions": [cell], "random": [cell, cell], "principal": [cell]},
                               "rotations": [{"block": b, "grouping": g, "scale": "equal", "mrr": m} for b in (2, 4) for g in ("alike", "at random") for m in (0.1, 0.3)]
                               + [{"block": 4, "grouping": "at random", "scale": "as trained", "mrr": 0.9}]}}
+    files["scores_seed0"] |= {"train_edges": [5000, 10, 2000, 3000], "relation_names": ["a", "small", "b", "c"], "weights": rng.standard_normal((4, UNITS)).tolist()}
     for name in {file for file, *_ in page.CONCEPT_SETS}:
         files[f"concepts_{name}"] = {"block_share": 0.15, "sets": {kind: measures(rng) for kind in ("units", "random", "shuffled within type")}}
+    files["concepts_distmult"] |= {"names": [f"set|{i}" for i in range(UNITS)], "examples": {"units": {end: [["x", "y|z", "w", "v", "u"]] * UNITS for end in ("1", "-1")}}}
     values = {name: rng.random(UNITS).tolist() for name in ("matched", "matched_random_basis", "predicted", "profile")}
     files["agreement"] = {"pairs": [{"first": 0, "second": 1, **values}, {"first": 1, "second": 0, **values}]}
     for name in ("random", "seed0-all", "seed0-one"):
@@ -44,8 +46,12 @@ def results(tmp_path):
 
 
 def test_every_figure_is_drawn(results, tmp_path):
-    page.main(["--results-dir", str(results), "--figures-dir", str(tmp_path / "figures")])
+    page.main(["--results-dir", str(results), "--figures-dir", str(tmp_path / "figures"), "--positions-page", str(tmp_path / "positions.md")])
     assert {path.stem for path in (tmp_path / "figures").iterdir()} == set(page.FIGURES)
+    rows = [line for line in (tmp_path / "positions.md").read_text().splitlines() if line.startswith("| ") and line[2].isdigit()]
+    assert len(rows) == UNITS and all(row.count("|") == 7 for row in rows)
+    lost = [float(row.split("|")[2]) for row in rows]
+    assert lost == sorted(lost, reverse=True) and "small" not in "".join(rows)
 
 
 def test_rotations_average_over_draws_and_leave_the_other_scale_out(results):

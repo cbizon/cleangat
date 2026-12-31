@@ -150,6 +150,7 @@ def scores(args: argparse.Namespace) -> None:
               "controls": {"untrained": dv.score_vectors(*untrained, held_out).mrr,
                            "nodes shuffled": dv.score_vectors(nodes[rng.permutation(len(nodes))], weights, held_out).mrr,
                            "nodes shuffled within type": dv.score_vectors(nodes[shuffled_within(types, rng)], weights, held_out).mrr},
+              "weights_only": {part: dv.score_vectors(nodes, kept, held_out).mrr for part, kept in dv.weight_parts(weights).items()},
               "rotations": rotations_of(nodes, weights, raw, held_out), "bases": {}, "relation_names": names,
               "train_edges": np.bincount(inputs.triples["train"].rel, minlength=len(names)), "weights": weights.numpy()}
     for name, drawn in bases(nodes).items():

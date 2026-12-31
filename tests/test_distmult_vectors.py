@@ -126,6 +126,11 @@ def test_block_rotation_mixes_only_inside_blocks():
         assert i == j or frozenset((i, j)) in allowed
 
 
+def test_weights_split_into_signs_and_sizes():
+    parts = dv.weight_parts(torch.tensor([[1.0, -3.0], [-2.0, -2.0]]))
+    assert parts["signs"].tolist() == [[2, -2], [-2, -2]] and parts["sizes"].tolist() == [[1, 3], [2, 2]]
+
+
 def test_similar_positions_are_put_together():
     rng = np.random.default_rng(0)
     a, b = rng.standard_normal((2, 30))

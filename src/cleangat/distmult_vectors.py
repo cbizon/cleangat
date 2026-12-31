@@ -95,6 +95,11 @@ def score_vectors(nodes: torch.Tensor, weights: torch.Tensor, eval_set: EvalSet)
     return evaluate_embeddings(Product(weights), nodes, eval_set)
 
 
+def weight_parts(weights: torch.Tensor) -> dict[str, torch.Tensor]:
+    """Relation weights with only their signs left, every size being the relation's average, and with only their sizes left, every sign being plus."""
+    return {"signs": torch.sign(weights) * weights.abs().mean(dim=1, keepdim=True), "sizes": weights.abs()}
+
+
 def block_rotation(size: int, block: int, order: np.ndarray, generator: torch.Generator) -> torch.Tensor:
     """A rotation that mixes positions only within blocks of ``block``, taken in ``order``. A last block may be smaller."""
     from cleangat.rotate import random_rotation
