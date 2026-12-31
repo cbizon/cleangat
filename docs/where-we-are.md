@@ -1044,6 +1044,40 @@ with no layers had 50 epochs and the GATs 20; each is at its best epoch.
 
 Detail: [pilot/distmult.md](pilot/distmult.md).
 
+### 9.12 Why do irrelevant copies hurt? Because the score they hurt was inflated.
+
+Adding clones that offer nothing to copy lowered DistMult on FB15k-237 from
+0.591 to 0.425. Looking for the reason turned up a fault in how every model
+here had been trained. When a made-up edge turned out to be a held-out edge,
+the training code threw it away and drew another. So a held-out edge was the
+one kind of absent edge the model was never told is false, and it learned to
+spot them. We call this shielding.
+
+- We retrained DistMult on the unchanged graph with only training edges
+  thrown away. It scores 0.262, level with the similarity lookup (0.263).
+- With 15,995 made-up edges shielded in place of the validation edges,
+  DistMult ranked those at 0.195, against 0.041 when they were not shielded.
+  Nothing true can be learned about them.
+- Without the shield, clones of every node cost 0.007 (0.262 to 0.256). Two
+  seeds differ by 0.001.
+- With the shield, clones hurt because a clone's version of a held-out edge
+  is not shielded and does get called false. Held-out edges with neither end
+  cloned fell by 0.03, with one end by 0.08, with both by 0.14 (half the nodes
+  cloned). With those versions ruled out as well, the falls were 0.03, 0.02
+  and 0.02. That last run uses the held-out edges, so it is a diagnostic and
+  not a method.
+- Added nodes that resemble nobody also cost a shielded model about as much,
+  but spread evenly over all edges. Why was not measured.
+- On ROBOKOP, DistMult falls from 0.543 to 0.245 without the shield, below
+  the lookup's 0.374. Never swapping a node for a near-duplicate when making
+  false edges, which uses training edges only, raises it to 0.296. The gain is
+  all on edges with a twin (0.38 to 0.50).
+
+The scores of trained models in 9.7 to 9.11 were all made with the shield.
+The lookup has no training and is not affected.
+
+Detail: [pilot/distmult-tracin.md](pilot/distmult-tracin.md).
+
 ## 10. Where this leaves the project, and what needs deciding
 
 **What now looks settled:**
@@ -1176,6 +1210,7 @@ Detail: [pilot/distmult.md](pilot/distmult.md).
   [the same analysis on other graphs](pilot/other-graphs.md),
   [other kinds of model on the same edges](pilot/other-models.md),
   [why DistMult wins](pilot/distmult.md),
+  [why irrelevant copies hurt it](pilot/distmult-tracin.md),
   [what a second seed and a no-text run show](pilot/runs.md),
   [what "already clean" can mean](pilot/clean.md) with its tables for
   [relations](pilot/relations.md) and [seed-stable directions](pilot/stable.md),

@@ -2,7 +2,7 @@
 
 Read from ``data/distmult_tracin/``: ``collected.json`` (every run's scores),
 ``fb_<filter>_<graph>.json`` and ``robokop_<filter>_plain.json`` (credit by
-kind), ``compare_<filter>_<dose>.json``, ``ends_<filter>_<dose>.json`` and
+kind), ``ends_all_<dose>.json``, ``ends_scrambled_<dose>.json`` and
 ``robokop_twins.json``; and from ``data/graph_surgery/clones_none.json`` the
 earlier DistMult runs on the cloned graphs.
 """
@@ -60,10 +60,11 @@ def figure_rules(collected: dict, surgery: dict, out: Path) -> None:
             if rule in curves:
                 ax.plot(PERCENT, curves[rule], color=colour, linestyle=dash, linewidth=2, marker="o", markersize=6, label=name)
         ax.axhline(lookup, color=INK, linewidth=1, linestyle=":")
-        ax.annotate(f"similarity lookup {lookup:.2f}", (100, lookup), xytext=(0, 6), textcoords="offset points", fontsize=8.5, color=MUTED, ha="right")
+        ax.annotate(f"similarity lookup {lookup:.2f}", (100, lookup), xytext=(0, 8), textcoords="offset points", fontsize=8.5, color=MUTED, ha="right")
         ax.annotate(f"{curves['plain'][0]:.3f}", (0, curves["plain"][0]), xytext=(4, 9), textcoords="offset points", fontsize=9, color=INK)
-        ax.annotate(f"{curves['plain'][-1]:.3f}", (100, curves["plain"][-1]), xytext=(0, 8 if chosen == "all" else -15), textcoords="offset points", fontsize=9, color=INK, ha="right")
+        ax.annotate(f"{curves['plain'][-1]:.3f}", (100, curves["plain"][-1]), xytext=(9, -3), textcoords="offset points", fontsize=9, color=INK, annotation_clip=False)
         ax.set_xticks(PERCENT)
+        ax.set_xlim(-4, 110)
         ax.set_xlabel("Percent of nodes given a clone", fontsize=9, color=MUTED)
         ax.set_ylim(0, 0.68)
         _title(ax, FILTERS[chosen])
@@ -108,9 +109,10 @@ def figure_ends(ends: dict[str, dict], out: Path) -> None:
 
     fig, axes = plt.subplots(1, len(ends), figsize=(4.2 * len(ends), 4.3), sharey=True)
     for ax, (dose, table) in zip(axes, ends.items()):
-        for shift, key, colour, name in ((-0.19, "plain", ORANGE, "clones' versions may be drawn as false"), (0.19, "heldout", BLUE, "clones' versions of held-out edges ruled out")):
+        for shift, key, colour, name in ((-0.27, "plain", ORANGE, "clones"), (0, "heldout", BLUE, "clones, their versions of held-out edges never drawn as false"),
+                                         (0.27, "scrambled", MUTED, "added nodes that resemble nobody")):
             values = table["change"][key]
-            ax.bar(np.arange(3) + shift, [v["mean"] for v in values], width=0.36, color=colour, label=name)
+            ax.bar(np.arange(3) + shift, [v["mean"] for v in values], width=0.25, color=colour, label=name)
             ax.errorbar(np.arange(3) + shift, [v["mean"] for v in values], yerr=[2 * v["se"] for v in values], fmt="none", ecolor=INK, elinewidth=1)
         ax.axhline(0, color=INK, linewidth=0.8)
         ax.set_xticks(range(3), [f"neither\n({table['edges'][0]:,} edges)", f"one\n({table['edges'][1]:,})", f"both\n({table['edges'][2]:,})"])
@@ -118,8 +120,7 @@ def figure_ends(ends: dict[str, dict], out: Path) -> None:
         _title(ax, f"{int(dose)}% of nodes cloned")
         _style(ax)
     axes[0].set_ylabel("Change in mean reciprocal rank", fontsize=9, color=MUTED)
-    axes[0].legend(fontsize=8.5, frameon=False, loc="lower left", labelcolor=INK)
-    _save(fig, out)
+    _save(fig, out, legend_from=axes[0])
 
 
 def grouped(table: dict) -> list[float]:
@@ -136,7 +137,7 @@ def _group_bars(ax, series: list[tuple[str, list[float], str]]) -> None:
             ax.annotate(f"{value:+.1f}", (value, y), xytext=(4 if value >= 0 else -4, 0), textcoords="offset points", va="center", ha="left" if value >= 0 else "right", fontsize=8, color=INK)
     ax.axvline(0, color=INK, linewidth=0.8)
     ax.set_yticks(range(len(GROUPS)), [name for name, _ in GROUPS])
-    ax.invert_yaxis()
+    ax.set_ylim(len(GROUPS) - 0.5, -0.5)  # not invert_yaxis: panels share the axis, and a second call would turn it back
     ax.margins(x=0.16)
     _style(ax, grid="x")
 
@@ -151,8 +152,7 @@ def figure_lead(splits: dict[str, dict], out: Path) -> None:
                          for name, graph, colour in (("unchanged", "seed0", INK), ("25% of nodes cloned", "train_025", BLUE), ("every node cloned", "train_100", ORANGE))])
         ax.set_xlabel("Credit towards a held-out edge's lead over wrong answers", fontsize=9, color=MUTED)
         _title(ax, FILTERS[chosen])
-    axes[0].legend(fontsize=9, frameon=False, labelcolor=INK, loc="lower right")
-    _save(fig, out)
+    _save(fig, out, legend_from=axes[0])
 
 
 def figure_robokop(twins: dict, collected: dict, lookup: dict, out: Path) -> None:
@@ -195,8 +195,7 @@ def figure_robokop_lead(splits: dict[str, dict], out: Path) -> None:
         _group_bars(ax, [(name, grouped(groups[key]["lead"]), colour) for key, name, colour in (("twin", "edges with a twin", ORANGE), ("no_twin", "edges without", BLUE))])
         ax.set_xlabel("Credit towards a held-out edge's lead over wrong answers", fontsize=9, color=MUTED)
         _title(ax, f"{FILTERS[chosen]}, epoch {splits[f'robokop_{chosen}_plain']['epoch']}")
-    axes[0].legend(fontsize=9, frameon=False, labelcolor=INK, loc="lower right")
-    _save(fig, out)
+    _save(fig, out, legend_from=axes[0])
 
 
 def figure_middles(splits: dict[str, dict], out: Path) -> None:
@@ -238,7 +237,7 @@ def figure_tuning(collected: dict, out: Path) -> None:
     ax.set_yticks(range(len(rows)), [r[0] for r in rows])
     ax.set_xlim(0, 0.35)
     ax.set_xlabel("MRR of the best epoch by validation", fontsize=9, color=MUTED)
-    ax.legend(fontsize=9, frameon=False, labelcolor=INK, loc="lower left")
+    ax.legend(fontsize=9, frameon=False, labelcolor=INK, loc="upper left")
     _style(ax, grid="x")
     _save(fig, out)
 
@@ -259,7 +258,10 @@ def main(argv: list[str] | None = None) -> None:
     out = lambda name: args.figures_dir / f"distmult-tracin-{name}.png"
     figure_rules(collected, surgery, out("rules"))
     figure_shield(collected, surgery, out("shield"))
-    figure_ends({dose: read(f"ends_all_{dose}") for dose in ("010", "025", "050")}, out("ends"))
+    ends = {dose: read(f"ends_all_{dose}") for dose in ("010", "025", "050")}
+    for dose, table in ends.items():
+        table["change"] |= read(f"ends_scrambled_{dose}")["change"]
+    figure_ends(ends, out("ends"))
     figure_lead(splits, out("lead"))
     figure_robokop(twins, collected, lookup, out("robokop"))
     figure_robokop_lead(splits, out("robokop-lead"))

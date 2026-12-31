@@ -34,6 +34,7 @@ def results(tmp_path):
     for dose in DOSES[:3]:
         change = [{"mean": -0.1, "se": 0.01}] * 3
         write(data / f"ends_all_{dose}.json", {"edges": [3, 2, 1], "before": [0.5] * 3, "change": {"plain": change, "heldout": change}})
+        write(data / f"ends_scrambled_{dose}.json", {"edges": [3, 2, 1], "before": [0.5] * 3, "change": {"scrambled": change}})
     write(data / "robokop_twins.json", {"models": {f"{f}_{r}": {"all": 0.3, "twin": 0.5, "no_twin": 0.1} for f in FILTERS for r in ("plain", "pairs")}})
     write(tmp_path / "surgery.json", {"variants": {name: {"groups": {"all": {"gat": 0.6 - i / 10, "lookup": 0.26}}} for i, name in enumerate(["fb15k237_seed0", *(f"fb15k237_train_{d}" for d in DOSES)])}})
     write(tmp_path / "look.json", {"scores": {"similarity": {"mrr": 0.37, "mrr_with_twin": 0.6, "mrr_without_twin": 0.1}}})
