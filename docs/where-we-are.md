@@ -1044,34 +1044,47 @@ with no layers had 50 epochs and the GATs 20; each is at its best epoch.
 
 Detail: [pilot/distmult.md](pilot/distmult.md).
 
-### 9.12 Do rules predict what copying cannot? Partly, and DistMult is not needed to find them.
+### 9.12 Do rules help predict hidden links? Added to DistMult, yes, but mostly not by finding new biology.
 
-A rule here is a path of two relations that implies a third. Every such rule
-was counted exactly over ROBOKOP's training edges, and compared with the rules
-DistMult's relation weights suggest, as in the paper that introduced DistMult.
+A rule here is a two-step path that implies a direct link. For example: a gene
+is linked to a disease, and that disease has a symptom, so the gene is linked to
+the symptom. The paper that introduced DistMult says such rules can be read off
+the trained model. We tested that, and whether rules help on links that have no
+close look-alike to copy from.
 
-![What each set of rules adds on edges with no twin](pilot/figures/distmult-rules-gain.png)
+| Score (MRR) on ROBOKOP test links | All links | No close look-alike |
+|---|---|---|
+| Copying from look-alikes, no model | 0.37 | 0.15 |
+| Rules alone | 0.21 | 0.16 |
+| DistMult | 0.54 | 0.27 |
+| DistMult with rules added | 0.58 | 0.33 |
 
-Change in test MRR on edges with no twin when a set of rules is added to
-DistMult's score.
+![What each set of rules adds, and where it comes from](pilot/figures/distmult-rules-gain.png)
 
-- **DistMult's weights show which relations mean the same, not which compose.**
-  They rank a pair of near-synonyms above another pair 85% of the time (99% on
-  FB15k-237; 50% is guessing). For good two-step rules it is 52% to 58%. The first rule counting picks
-  for a relation is right on 21% of its new pairs, DistMult's on 2%.
-- **It does rank the few largest rules high**, so its set predicts about as well
-  as counting's.
-- **Rules alone predict badly** (0.21). **Added to DistMult they help**: 0.543 to
-  0.579 on test, and 0.275 to 0.331 on edges with no twin.
-- **Nearly all of the gain comes from rules that pass the same relation along**, such
-  as up the Gene Ontology. Other rules add 0.006.
-- **Nearly half of it is on `has_phenotype`, where the main rule is a stored join.** 97% of the edges from a gene to a
-  phenotype are "gene, associated disease, its phenotype". Filling those in is
-  not predicting biology.
-- `regulates` stays at chance. The most convincing rules mostly restate how
-  the ontologies were built.
-- Not known: whether text, the lookup or a larger vector added the same way
-  would give the same gain, and what longer rules would do.
+Left: how much each set of rules adds to DistMult on links with no close
+look-alike. "Shuffled DistMult" is the check against luck: each relation is
+given another relation's learned numbers. Right: the relations the gain comes
+from.
+
+- **You cannot really read good rules off DistMult.** It can tell when two
+  relations mean nearly the same thing, but is close to guessing on two-step
+  rules. Counting how often each path holds in the graph works much better. For
+  each relation's top rule, counting is right on 21% of the new links it
+  predicts and DistMult on 2%.
+- **DistMult does put a few of the largest rules first.** Those do most of the
+  work, so its rules help prediction about as much as counting's.
+- **Nearly all of the gain comes from passing a link we already have to a
+  neighbouring node.** If a gene is involved in a process, it is also involved
+  in the broader process that contains it. Other rules add only 0.006.
+- **Nearly half of the gain is on `has_phenotype`.** For genes, 97% of those
+  links match the gene, disease, symptom path. They look as if they were
+  generated that way, though we have not checked the source files.
+- **`regulates` is not helped.** It is still close to chance for every model.
+- **What to do about it:** find the links that simply follow from other links,
+  and remove them or score them separately, before judging a model on ROBOKOP.
+  We checked only one relation.
+- **Not known:** whether adding something else to DistMult, such as the text
+  about each node, would help as much.
 
 Detail: [pilot/distmult-rules.md](pilot/distmult-rules.md).
 
