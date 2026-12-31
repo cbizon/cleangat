@@ -210,7 +210,7 @@ def test_every_job_runs_end_to_end(lipid_inputs, checkpoints, tmp_path, monkeypa
         run.main(["concepts", *inputs, *kept, *source, "--output", str(tmp_path / f"{name}.json")])
     own = json.loads((tmp_path / "own.json").read_text())
     assert set(own["sets"]) == {"units", "random", "shuffled within type", "principal"} and own["layer"]["shape"] == [8, 260]
-    assert len(own["sets"]["units"]["all"]["f1"]) == 8 and set(own["sets"]["units"]["ends"]) == {"1", "-1"}
+    assert len(own["sets"]["units"]["all"]["kappa"]) == 8 and set(own["sets"]["units"]["ends"]) == {"1", "-1"}
 
     for steps in ("30", "0"):
         sae.main(["--checkpoint", first, "--output", str(tmp_path / f"sae{steps}.pt"), "--features", "16", "--k", "3", "--steps", steps, "--batch-size", "64"])

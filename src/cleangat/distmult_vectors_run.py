@@ -242,7 +242,7 @@ def concepts(args: argparse.Namespace) -> None:
               "names": known.names, "kinds": known.kind.tolist(), "sizes": known.size, "lipid_share": known.lipid_share, "block_share": float(block.mean()), "sets": {}}
     for name, columns in units.items():
         result["sets"][name] = concept_measures(np.ascontiguousarray(columns), known, representatives, block, family, types)
-        print(f"{name}: median best F1 {np.median(result['sets'][name]['all']['f1']):.3f}, one node per family {np.median(result['sets'][name]['one_per_family']['f1']):.3f}", flush=True)
+        print(f"{name}: median best kappa {np.median(result['sets'][name]['all']['kappa']):.3f}, one node per family {np.median(result['sets'][name]['one_per_family']['kappa']):.3f}", flush=True)
     facts, text = build_graph_facts(args.inputs_dir), np.load(args.inputs_dir / "text_embeddings.npy", mmap_mode="r")
     result["layer"] = analyse_layer(values.T, facts, text, np.random.default_rng([0, 3]))
     result["type_spread"] = spread(standardise(values.T), types, None, reference_gram(types, None), np.random.default_rng(0))
@@ -303,10 +303,10 @@ def sae_measures(args: argparse.Namespace) -> None:
     result["units"] = unit_measures(nodes, weights, sae.decoder.detach(), held_out, groups, code.multiply(length.numpy()).tocsr().astype(np.float32))
     result["sets"] = {"units": concept_measures(code.tocsc(), known, representatives, block, family, types)}
     alive = active > 0
-    f1 = {which: np.median(result["sets"]["units"][which]["f1"][alive]) for which in ("all", "one_per_family")}
+    kappa = {which: np.median(result["sets"]["units"][which]["kappa"][alive]) for which in ("all", "one_per_family")}
     result["concepts"], result["concept_names"], result["concept_kinds"] = len(known.names), known.names, known.kind.tolist()
     result["examples"] = [[str(table.names[n])[:80] for n in row if n >= 0] for row in result["sets"]["units"]["ends"][1]["examples"]]
-    print(f"MRR {result['rebuilds']['sae']['mrr']:.3f} of {result['mrr']:.3f}; {int(alive.sum())} features alive; median best F1 {f1}", flush=True)
+    print(f"MRR {result['rebuilds']['sae']['mrr']:.3f} of {result['mrr']:.3f}; {int(alive.sum())} features alive; median best kappa {kappa}", flush=True)
     write(result, args.output)
 
 

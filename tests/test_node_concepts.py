@@ -45,16 +45,16 @@ def test_a_unit_that_is_a_concept_matches_it_at_either_end(concepts):
     values[:10, 1] -= 5
     found = nc.best_matches(values, concepts, tops=(5, 10, 20))
     names = [concepts.names[c] for c in found["concept"]]
-    assert found["f1"][:2].tolist() == [1, 1] and names[0] in ("subject of treats", "treats to node 0") and names[1] == "type Gene"
+    assert found["kappa"][:2].tolist() == [1, 1] and names[0] in ("subject of treats", "treats to node 0") and names[1] == "type Gene"
     assert found["end"][:2].tolist() == [1, -1] and found["top"][:2].tolist() == [10, 10] and found["precision"][0] == found["recall"][0] == 1
-    assert found["f1"][2] < 0.8 and found["by_kind"]["type"][1] == 1
+    assert found["kappa"][2] < 0.8 and found["by_kind"]["type"][1] == 1
 
 
 def test_sparse_units_match_on_their_active_nodes_only(concepts):
     values = np.zeros((40, 2), dtype=np.float32)
     values[30:36, 0] = np.arange(1, 7)
     found = nc.best_matches(sparse.csc_matrix(values), concepts, tops=(5, 20))
-    assert found["f1"].tolist() == [1, 0] and found["top"][0] == 6 and found["concept"][1] == -1
+    assert found["kappa"].tolist() == [1, 0] and found["top"][0] == 6 and found["concept"][1] == -1
     assert nc.ranked_active(sparse.csc_matrix(values), 8).tolist() == [[35, 34, 33, 32, 31, 30, -1, -1], [-1] * 8]
 
 
@@ -63,7 +63,15 @@ def test_restricting_the_rows_shrinks_the_concepts_too(concepts):
     values[30:36, 0] = 1
     rows = np.r_[np.arange(31), np.arange(36, 40)]  # one node of the family left
     found = nc.best_matches(values, concepts, rows, tops=(1, 10))
-    assert found["f1"][0] == 1 and found["top"][0] == 1
+    assert found["kappa"][0] == 1 and found["top"][0] == 1
+
+
+def test_a_large_concept_is_no_match_for_an_unrelated_set():
+    n = 20_000
+    member = sparse.csr_matrix((np.arange(n) % 2 == 0).astype(np.float32)[:, None])
+    half = nc.Concepts(member, ["half"], np.array(["type"], dtype=object), np.zeros(1))
+    values = np.random.default_rng(0).standard_normal((n, 2))
+    assert np.abs(nc.best_matches(values, half, tops=(1000, 10_000))["kappa"]).max() < 0.03
 
 
 def test_makeup_of_an_end():

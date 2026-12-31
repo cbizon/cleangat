@@ -9,11 +9,13 @@ A **concept** is a set of nodes that can be named from the graph:
   - every near-duplicate family (``cleangat.twins``) that is large enough.
 
 A **unit** is a column of numbers over nodes. At each end of it, take its n
-strongest nodes for several n, and compare that set with each concept by F1:
-the harmonic mean of how much of the set is in the concept and how much of
-the concept is in the set. The unit's match is the best F1 over ends, n and
-concepts. With thousands of concepts to choose from chance is not zero, so a
-match means something only beside the same number for controls. The lipid
+strongest nodes for several n, and compare that set with each concept by
+Cohen's kappa: how far the two sets agree beyond what two unrelated sets of
+their sizes would, 0 at chance and 1 when they are the same set. (Plain F1 will
+not do: a concept holding half the nodes overlaps any large set, and untrained
+vectors then score 0.24.) The unit's match is the best kappa over ends, n and
+concepts. The best of thousands of concepts is above 0 by luck, so a match
+means something only beside the same number for controls. The lipid
 families are both concepts and nearly a sixth of the nodes, so every match
 is also computed over one node per near-duplicate family.
 """
@@ -100,8 +102,8 @@ def best_matches(values: np.ndarray | sparse.csc_matrix, concepts: Concepts, row
     """Each unit's best concept. ``values`` is (nodes, units): dense, both ends are tried; sparse (an SAE's activations), only the active nodes.
 
     ``rows`` restricts nodes and concepts to some nodes, such as one per
-    near-duplicate family. Returns per unit the best F1, precision, recall,
-    concept index, n and end, and the best F1 within each kind of concept.
+    near-duplicate family. Returns per unit the best kappa, precision, recall,
+    concept index, n and end, and the best kappa within each kind of concept.
     """
     member = concepts.member if rows is None else concepts.member[rows]
     if rows is not None:
@@ -111,7 +113,7 @@ def best_matches(values: np.ndarray | sparse.csc_matrix, concepts: Concepts, row
     n_nodes, units = values.shape
     tops = [n for n in tops if n <= n_nodes]
     ends = {1: ranked_active(values, max(tops))} if sparse.issparse(values) else {sign: strongest(values, max(tops), sign) for sign in (1, -1)}
-    best = {name: np.zeros(units) for name in ("f1", "precision", "recall")} | {name: np.full(units, -1) for name in ("concept", "top", "end")}
+    best = {name: np.zeros(units) for name in ("kappa", "precision", "recall")} | {name: np.full(units, -1) for name in ("concept", "top", "end")}
     by_kind = {kind: np.zeros(units) for kind in KINDS}
     columns = {kind: np.flatnonzero((concepts.kind == kind) & usable) for kind in KINDS}
     for sign, ranked in ends.items():
@@ -121,15 +123,16 @@ def best_matches(values: np.ndarray | sparse.csc_matrix, concepts: Concepts, row
             count = real.sum(axis=1)
             chosen = sparse.csr_matrix((np.ones(int(real.sum()), dtype=np.float32), taken[real], np.r_[0, np.cumsum(count)]), shape=(units, n_nodes))
             hits = np.asarray((chosen @ member).todense())
-            f1 = 2 * hits / np.maximum(count[:, None] + size[None, :], 1)
-            f1[:, ~usable] = 0.0
+            both = 2.0 * count[:, None] * size[None, :]
+            kappa = (2.0 * hits * n_nodes - both) / np.maximum(n_nodes * (count[:, None] + size[None, :]) - both, 1)
+            kappa[:, ~usable] = 0.0
             for kind, chosen_columns in columns.items():
                 if len(chosen_columns):
-                    by_kind[kind] = np.maximum(by_kind[kind], f1[:, chosen_columns].max(axis=1))
-            at = f1.argmax(axis=1)
-            value = f1[np.arange(units), at]
-            better = value > best["f1"]
-            best["f1"][better], best["concept"][better], best["top"][better], best["end"][better] = value[better], at[better], count[better], sign
+                    by_kind[kind] = np.maximum(by_kind[kind], kappa[:, chosen_columns].max(axis=1))
+            at = kappa.argmax(axis=1)
+            value = kappa[np.arange(units), at]
+            better = value > best["kappa"]
+            best["kappa"][better], best["concept"][better], best["top"][better], best["end"][better] = value[better], at[better], count[better], sign
             hit = hits[np.arange(units), at]
             best["precision"][better] = hit[better] / count[better]
             best["recall"][better] = hit[better] / size[at[better]]
