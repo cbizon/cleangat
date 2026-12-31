@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# The runs behind docs/pilot/distmult-rules.md: count every two-step rule, then rank the held-out edges with the best ones.
+#
+# Layout, all under /home/bizon/cleangat/distmult-rules:
+#   checkout/   this branch with its .venv (uv sync --frozen --python 3.12, on the login node)
+#   excluded/   <graph>.npy: all but one node of each near-duplicate family (cleangat.twins), only for the collapsed counts
+#   <graph>/    counts.npz, counts_collapsed.npz, ranks_valid.npz, ranks_test.npz, and the shards they were merged from
+#
+# From the checkout on the login node:
+#   slurm/hatteras/path-rules.sh count GRAPH INPUTS SHARDS            # counts, and collapsed counts where excluded/<graph>.npy exists
+#   slurm/hatteras/path-rules.sh predict GRAPH INPUTS SHARDS RUN      # needs counts.npz; RUN is a DistMult run directory
+set -euo pipefail
+
+ROOT=${ROOT:-/home/bizon/cleangat/distmult-rules}
+STAGE=${1:-} GRAPH=${2:-} INPUTS=${3:-} SHARDS=${4:-} RUN=${5:-}
+HERE=$(cd "$(dirname "$0")" && pwd)
+OUT=$ROOT/$GRAPH
+[[ -n $SHARDS ]] || { echo "usage: $0 count|predict GRAPH INPUTS SHARDS [RUN]" >&2; exit 2; }
+mkdir -p "$OUT" "$ROOT/logs"
+
+# sharded NAME SHARDS_DIR MERGE_COMMAND OUTPUT COMMAND ARGS...: one single-core task per shard, then the merge.
+sharded() {
+  local name=$1 shards_dir=$2 merge=$3 output=$4 command=$5 array
+  shift 5
+  array=$(sbatch --parsable --job-name="pr-$GRAPH-$name" --output="$ROOT/logs/%x-%A_%a.out" --array="0-$((SHARDS - 1))" --cpus-per-task=1 --mem=24G \
+    "$HERE/path-rules.sbatch" "$command" --inputs-dir="$INPUTS" --shards-dir="$shards_dir" --num-shards="$SHARDS" "$@")
+  sbatch --parsable --job-name="pr-$GRAPH-$name-merge" --output="$ROOT/logs/%x-%j.out" --dependency="afterok:$array" --cpus-per-task=1 --mem=48G \
+    "$HERE/path-rules.sbatch" "$merge" --inputs-dir="$INPUTS" --shards-dir="$shards_dir" --num-shards="$SHARDS" --output="$output" "${MERGE_ARGS[@]}"
+}
+
+case $STAGE in
+count)
+  MERGE_ARGS=(--num-shards="$SHARDS")
+  sharded count "$OUT/count" merge "$OUT/counts.npz" count
+  if [[ -e $ROOT/excluded/$GRAPH.npy ]]; then
+    MERGE_ARGS=(--exclude-nodes="$ROOT/excluded/$GRAPH.npy")
+    sharded collapsed "$OUT/count_collapsed" merge "$OUT/counts_collapsed.npz" count --exclude-nodes="$ROOT/excluded/$GRAPH.npy"
+  fi
+  ;;
+predict)
+  [[ -n $RUN ]] || { echo "predict needs a DistMult run directory" >&2; exit 2; }
+  for split in valid test; do
+    MERGE_ARGS=(--split=$split)
+    sharded "$split" "$OUT/predict_$split" merge-ranks "$OUT/ranks_$split.npz" predict --split=$split --counts="$OUT/counts.npz" --checkpoint-of="$RUN"
+  done
+  ;;
+*)
+  echo "unknown stage $STAGE" >&2
+  exit 2
+  ;;
+esac
