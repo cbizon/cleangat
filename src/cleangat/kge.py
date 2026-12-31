@@ -40,9 +40,9 @@ from torch.nn import functional as F
 from torch_geometric.nn.kge import DistMult, KGEModel, RotatE
 
 from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, Scorer, sampled_ranking
-from cleangat.graph_data import KnownTriples, RelationPools, Triples, load_inputs
+from cleangat.graph_data import KnownTriples, RelationPools, Triples, load_inputs, without_nodes
 from cleangat.model import NODE_VECTOR_INITS
-from cleangat.train import CHECKPOINT_NAME, pick_device, sample_negatives
+from cleangat.train import CHECKPOINT_NAME, add_negative_arguments, negative_rules, pick_device, sample_negatives
 
 MODELS = ("rotate", "distmult", "mlp")
 
@@ -84,9 +84,13 @@ class KGEConfig:
     # How the node vectors start. None is each model's own: PyTorch Geometric's small uniform draw for RotatE and DistMult,
     # a standard normal for the free vectors under the scorer. "normal" and "xavier" (model.NODE_VECTOR_INITS) set it for any model.
     node_init: str | None = None
+    eval_exclude_nodes: Path | None = None  # nodes trained on but left out of the validation edges and their candidates, as in cleangat.train
+    negative_filter: str = "all"  # these three are train.negative_rules
+    never_false: Path | None = None
+    near_duplicates: Path | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self) | {"inputs_dir": str(self.inputs_dir), "output_dir": str(self.output_dir)}
+        return {name: str(value) if isinstance(value, Path) else value for name, value in asdict(self).items()}
 
 
 def build_kge(model: str, num_nodes: int, num_relations: int, dim: int, margin: float, node_init: str | None = None) -> KGEModel | FreeVectorScorer:
@@ -125,7 +129,8 @@ def optimizers(model: torch.nn.Module, learning_rate: float) -> list[torch.optim
 
 
 def train_epoch(model: torch.nn.Module, optimizer: list[torch.optim.Optimizer], train: Triples, pools: RelationPools, known: KnownTriples,
-                config: KGEConfig, rng: np.random.Generator, device: torch.device) -> dict:
+                config: KGEConfig, rng: np.random.Generator, device: torch.device,
+                near_duplicates: np.ndarray | None = None, trace: "Trace | None" = None) -> dict:
     model.train()
     order = rng.permutation(len(train))
     batches = range(0, len(order), config.batch_size)
@@ -134,26 +139,31 @@ def train_epoch(model: torch.nn.Module, optimizer: list[torch.optim.Optimizer], 
     total_loss, total_examples, dropped, started = 0.0, 0, 0, time.time()
     for start in batches:
         positives = train.take(order[start : start + config.batch_size])
-        negatives, unusable = sample_negatives(positives, pools, known, config.num_negatives, rng)
+        negatives, unusable = sample_negatives(positives, pools, known, config.num_negatives, rng, near_duplicates=near_duplicates)
         dropped += int(unusable.sum())
         # A "negative" that is really a known edge is a wrong label: leave it out.
         keep = np.concatenate([np.ones(len(positives), dtype=bool), ~unusable])
         src, rel, dst = (torch.as_tensor(np.concatenate([getattr(positives, name), getattr(negatives, name)])[keep], device=device) for name in ("src", "rel", "dst"))
         target = torch.zeros(len(src), device=device)
         target[: len(positives)] = 1.0
-        loss = F.binary_cross_entropy_with_logits(model(src, rel, dst), target)
+        logits = model(src, rel, dst)
+        loss = F.binary_cross_entropy_with_logits(logits, target)
         for one in optimizer:
             one.zero_grad(set_to_none=True)
         loss.backward()
+        if trace is not None:
+            trace.before_step(src, rel, dst, target, logits.detach(), order[start : start + config.batch_size])
         for one in optimizer:
             one.step()
+        if trace is not None:
+            trace.after_step()
         total_loss += loss.item() * len(target)
         total_examples += len(target)
     return {"loss": total_loss / max(total_examples, 1), "scored_examples": total_examples, "negatives_dropped_as_true": dropped,
             "seconds": round(time.time() - started, 1)}
 
 
-def train_kge(config: KGEConfig) -> dict:
+def train_kge(config: KGEConfig, trace: "Trace | None" = None) -> dict:
     """Train, validate after every epoch, and keep the checkpoint of the best epoch; returns the last epoch's summary."""
     from cleangat.extract import code_version
 
@@ -168,6 +178,9 @@ def train_kge(config: KGEConfig) -> dict:
     train = inputs.triples["train"]
     known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
     pools = RelationPools.from_train(train, inputs.num_relations)
+    not_false, near_duplicates = negative_rules(inputs.triples, inputs.num_nodes, inputs.num_relations, config.negative_filter, config.never_false, config.near_duplicates)
+    validated = without_nodes(inputs, config.eval_exclude_nodes).triples
+    valid_pools = RelationPools.from_train(validated["train"], inputs.num_relations)
 
     torch.manual_seed(config.seed)
     model_config = {"model": config.model, "num_nodes": inputs.num_nodes, "num_relations": inputs.num_relations, "dim": config.dim, "margin": config.margin,
@@ -179,10 +192,10 @@ def train_kge(config: KGEConfig) -> dict:
 
     summary, best_mrr, best_path = {}, -1.0, None
     for epoch in range(1, config.epochs + 1):
-        summary = {"epoch": epoch, **train_epoch(model, optimizer, train, pools, known, config, rng, device)}
+        summary = {"epoch": epoch, **train_epoch(model, optimizer, train, pools, not_false, config, rng, device, near_duplicates, trace)}
         model.eval()
         with torch.no_grad():
-            metrics = sampled_ranking(model, inputs.triples["valid"], pools, known, rng, inputs.num_relations, config.eval_triples, config.eval_candidates, device)[1]
+            metrics = sampled_ranking(model, validated["valid"], valid_pools, known, rng, inputs.num_relations, config.eval_triples, config.eval_candidates, device)[1]
         summary["valid"] = metrics.to_dict()
         with open(config.output_dir / "metrics.jsonl", "a") as log:
             log.write(json.dumps(summary) + "\n")
@@ -213,6 +226,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--device", default=defaults.device)
     parser.add_argument("--max-batches-per-epoch", type=int, default=None)
     parser.add_argument("--node-init", choices=NODE_VECTOR_INITS, default=None, help="how the node vectors start; by default each model's own")
+    parser.add_argument("--eval-exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out of the validation edges and their candidates; they are still trained on")
+    add_negative_arguments(parser)
 
 
 def main(argv: list[str] | None = None) -> None:

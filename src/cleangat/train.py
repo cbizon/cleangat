@@ -26,6 +26,21 @@ edge touches one and none is a candidate. That is how a graph with nodes
 added to it (``cleangat.graph_surgery``) is validated on the original graph's
 edges against the original graph's candidates.
 
+Which made-up edges may be used as false ones is set by three options, shared
+with ``cleangat.kge`` (``negative_rules``):
+
+  - ``--negative-filter all`` (the default, and what every run before the
+    option did) redraws a made-up edge that is an edge of *any* split. A
+    held-out edge is then the only kind of absent edge that training never
+    calls false, which tells the model something about it. ``train`` redraws
+    training edges only, so held-out edges are drawn as false like any other
+    absent edge. That is all a model may know when the held-out edges are
+    really unknown.
+  - ``--never-false`` names a file of further edges never to use
+    (``cleangat.negatives`` writes them).
+  - ``--near-duplicates`` names a file of node pairs. A node is then never
+    swapped for one it is paired with.
+
 Checkpoints hold model, optimizer, epoch and RNG state, so a restart resumes
 where it left off. A checkpoint whose config differs from the current one is
 an error rather than something to work around.
@@ -42,11 +57,12 @@ import torch
 from torch.nn import functional as F
 
 from cleangat.evaluate import DEFAULT_NUM_CANDIDATES, RankingMetrics, embedding_scorer, sampled_ranking
-from cleangat.graph_data import GraphInputs, KnownTriples, MessageGraph, RelationPools, Triples, build_message_graph, load_inputs, without_nodes
+from cleangat.graph_data import GraphInputs, KnownTriples, MessageGraph, RelationPools, Triples, build_message_graph, load_inputs, load_triple_file, pair_keys, without_nodes
 from cleangat.inference import DEFAULT_MAX_BLOCK_EDGES, full_forward
 from cleangat.model import ENCODERS, NODE_VECTOR_INITS, SCORERS, GATLinkPredictor, ModelConfig, node_features
 from cleangat.sampler import sample_subgraph
 
+NEGATIVE_FILTERS = ("all", "train")
 CHECKPOINT_NAME = "checkpoint_epoch_{epoch:04d}.pt"
 
 
@@ -78,6 +94,9 @@ class TrainConfig:
     exclude_nodes: Path | None = None
     eval_exclude_nodes: Path | None = None  # further nodes left out of the validation edges and their candidates only
     uniform_negatives: float = 0.0
+    negative_filter: str = "all"  # the edges a negative may not be: those of every split, or of training only
+    never_false: Path | None = None  # further edges a negative may not be
+    near_duplicates: Path | None = None  # node pairs that may not be swapped for each other
     node_vectors: bool = False  # a learned vector per node, added to the input
     features: bool = True  # read each node's text and categories
     scorer: str = "mlp"  # or "distmult": DistMult's score over the encoder's vectors
@@ -86,8 +105,8 @@ class TrainConfig:
     def to_dict(self) -> dict:
         out = asdict(self)
         out["inputs_dir"], out["output_dir"] = str(self.inputs_dir), str(self.output_dir)
-        out["exclude_nodes"] = None if self.exclude_nodes is None else str(self.exclude_nodes)
-        out["eval_exclude_nodes"] = None if self.eval_exclude_nodes is None else str(self.eval_exclude_nodes)
+        for name in ("exclude_nodes", "eval_exclude_nodes", "never_false", "near_duplicates"):
+            out[name] = None if out[name] is None else str(out[name])
         return out
 
     def model_config(self, in_dim: int, num_relations: int, num_nodes: int) -> ModelConfig:
@@ -121,6 +140,23 @@ def pick_device(name: str = "auto") -> torch.device:
 DEFAULT_MAX_ROUNDS = 16
 
 
+def negative_rules(triples: dict[str, Triples], num_nodes: int, num_relations: int, negative_filter: str = "all", never_false: Path | None = None,
+                   near_duplicates: Path | None = None) -> tuple[KnownTriples, np.ndarray | None]:
+    """What ``sample_negatives`` may not draw: the edges, and the sorted keys of the node pairs not to swap."""
+    if negative_filter not in NEGATIVE_FILTERS:
+        raise ValueError(f"Unknown negative_filter {negative_filter!r}; expected one of {NEGATIVE_FILTERS}")
+    parts = list(triples.values()) if negative_filter == "all" else [triples["train"]]
+    if never_false is not None:
+        parts.append(load_triple_file(never_false, num_nodes, num_relations))
+    pairs = None
+    if near_duplicates is not None:
+        listed = np.load(near_duplicates)
+        if listed.ndim != 2 or listed.shape[1] != 2 or not len(listed) or listed.min() < 0 or listed.max() >= num_nodes:
+            raise ValueError(f"{near_duplicates} must hold a non-empty (P, 2) array of node indices below {num_nodes}")
+        pairs = np.unique(pair_keys(listed[:, 0], listed[:, 1], num_nodes))
+    return KnownTriples.from_triples(parts, num_nodes, num_relations), pairs
+
+
 def sample_negatives(
     positives: Triples,
     pools: RelationPools,
@@ -129,6 +165,7 @@ def sample_negatives(
     rng: np.random.Generator,
     max_rounds: int = DEFAULT_MAX_ROUNDS,
     uniform_share: float = 0.0,
+    near_duplicates: np.ndarray | None = None,
 ) -> tuple[Triples, np.ndarray]:
     """Corrupt each positive ``num_negatives`` times; returns the negatives and which are still true.
 
@@ -143,6 +180,10 @@ def sample_negatives(
     uniformly from all nodes instead. That is what benchmark protocols that
     rank against every entity assume; with the default of 0 nothing changes,
     including the random stream.
+
+    ``near_duplicates`` are the sorted ``pair_keys`` of nodes too alike to be
+    swapped for each other: such a draw is redrawn like one that lands on a
+    real edge, and left out of the loss if it is still one at the end.
     """
     src = np.repeat(positives.src, num_negatives)
     rel = np.repeat(positives.rel, num_negatives)
@@ -158,6 +199,11 @@ def sample_negatives(
         src[todo] = np.where(corrupt_subject, drawn, src[todo])
         dst[todo] = np.where(corrupt_subject, dst[todo], drawn)
         still_true = known.contains(src[todo], rel[todo], dst[todo])
+        if near_duplicates is not None:
+            replaced = np.where(corrupt_subject, positives.src[todo // num_negatives], positives.dst[todo // num_negatives])
+            pair = pair_keys(replaced, drawn, known.num_nodes)
+            at = np.minimum(np.searchsorted(near_duplicates, pair), len(near_duplicates) - 1)
+            still_true |= near_duplicates[at] == pair
         todo = todo[still_true]
         if not len(todo):
             break
@@ -205,6 +251,7 @@ def train_epoch(
     config: TrainConfig,
     rng: np.random.Generator,
     device: torch.device,
+    near_duplicates: np.ndarray | None = None,
 ) -> dict:
     """One pass over the training triples in a random order."""
     model.train()
@@ -219,7 +266,7 @@ def train_epoch(
     total_loss, total_examples, dropped, started = 0.0, 0, 0, time.time()
     for start in batches:
         positives = train.take(order[start : start + config.batch_size])
-        negatives, unusable = sample_negatives(positives, pools, known, config.num_negatives, rng, uniform_share=config.uniform_negatives)
+        negatives, unusable = sample_negatives(positives, pools, known, config.num_negatives, rng, uniform_share=config.uniform_negatives, near_duplicates=near_duplicates)
         dropped += int(unusable.sum())
         scored = Triples(
             np.concatenate([positives.src, negatives.src]),
@@ -311,6 +358,7 @@ def train(config: TrainConfig) -> dict:
     config.output_dir.mkdir(parents=True, exist_ok=True)
     inputs = load_inputs(config.inputs_dir)
     known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
+    not_false, near_duplicates = negative_rules(inputs.triples, inputs.num_nodes, inputs.num_relations, config.negative_filter, config.never_false, config.near_duplicates)
     inputs = without_nodes(inputs, config.exclude_nodes)
     graph = build_message_graph(inputs.triples["train"], inputs.num_nodes, inputs.num_relations)
     pools = RelationPools.from_train(inputs.triples["train"], inputs.num_relations)
@@ -345,7 +393,7 @@ def train(config: TrainConfig) -> dict:
     (config.output_dir / "config.json").write_text(json.dumps(recorded, indent=2) + "\n")
     summary = {}
     for epoch in range(start_epoch + 1, config.epochs + 1):
-        summary = {"epoch": epoch, **train_epoch(model, optimizer, inputs, tensors, graph, pools, known, config, rng, device)}
+        summary = {"epoch": epoch, **train_epoch(model, optimizer, inputs, tensors, graph, pools, not_false, config, rng, device, near_duplicates)}
         if config.eval_every and epoch % config.eval_every == 0:
             metrics = evaluate_split(
                 model, tensors, graph, validated.triples["valid"], valid_pools, known, config, rng, device, limit=config.eval_triples
@@ -395,6 +443,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--scorer", choices=SCORERS, default=defaults.scorer, help="distmult scores the encoder's vectors with a diagonal bilinear form per relation")
     parser.add_argument("--uniform-negatives", type=float, default=defaults.uniform_negatives,
                         help="share of negatives corrupted with a node drawn uniformly from all nodes instead of from the relation's own")
+
+
+    add_negative_arguments(parser)
+
+
+def add_negative_arguments(parser: argparse.ArgumentParser) -> None:
+    """The options of ``negative_rules``, the same for every trainer."""
+    parser.add_argument("--negative-filter", choices=NEGATIVE_FILTERS, default="all",
+                        help="the edges never used as false ones: those of every split, or of training only")
+    parser.add_argument("--never-false", type=Path, default=None, help="an .npz of further edges (src, rel, dst) never to use as false ones")
+    parser.add_argument("--near-duplicates", type=Path, default=None, help="an .npy of node pairs (P, 2) never to swap for each other when making a false edge")
 
 
 def main(argv: list[str] | None = None) -> None:

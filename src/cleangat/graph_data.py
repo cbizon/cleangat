@@ -99,6 +99,16 @@ def load_inputs(inputs_dir: Path) -> GraphInputs:
     return GraphInputs(text=text, categories=categories, triples=triples, num_relations=num_relations)
 
 
+def load_triple_file(path: Path, num_nodes: int, num_relations: int) -> Triples:
+    """Edges saved as parallel ``src``, ``rel`` and ``dst`` arrays (.npz)."""
+    with np.load(path) as saved:
+        triples = Triples(*(saved[name].astype(np.int64) for name in ("src", "rel", "dst")))
+    if len(triples) and (min(triples.src.min(), triples.dst.min(), triples.rel.min()) < 0 or max(triples.src.max(), triples.dst.max()) >= num_nodes
+                         or triples.rel.max() >= num_relations):
+        raise ValueError(f"{path} holds edges outside {num_nodes} nodes and {num_relations} relations")
+    return triples
+
+
 def load_excluded(excluded: Path, num_nodes: int) -> np.ndarray:
     """The node indices listed in an ``--exclude-nodes`` file."""
     nodes = np.load(excluded)
