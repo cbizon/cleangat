@@ -60,8 +60,8 @@ def spread_over_relations(triples: Triples, per_relation: int, rng: np.random.Ge
     return triples.take(by_relation[position < per_relation])
 
 
-def eval_sets(inputs, rank_triples: int) -> tuple[EvalSet, EvalSet]:
-    """The fixed validation edges, and training edges spread over relations for ordering units without looking at validation.
+def eval_sets(inputs, rank_triples: int) -> tuple[EvalSet, EvalSet, EvalSet]:
+    """The fixed validation edges, training edges spread over relations for ordering units without looking at validation, and test edges.
 
     The loss edges are the ones the replacement, rotation and relation tests used.
     """
@@ -69,7 +69,8 @@ def eval_sets(inputs, rank_triples: int) -> tuple[EvalSet, EvalSet]:
     known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
     seen = spread_over_relations(inputs.triples["train"], PER_RELATION, np.random.default_rng(1))
     return (build_eval_set(inputs.triples["valid"], pools, known, 0, num_rank_triples=rank_triples),
-            build_eval_set(seen, pools, known, 1, num_loss_triples=1, num_rank_triples=len(seen), num_candidates=100))
+            build_eval_set(seen, pools, known, 1, num_loss_triples=1, num_rank_triples=len(seen), num_candidates=100),
+            build_eval_set(inputs.triples["test"], pools, known, 0, num_loss_triples=1, num_rank_triples=rank_triples))
 
 
 def bases(nodes: torch.Tensor, draws: int = DRAWS) -> dict[str, list[torch.Tensor]]:
@@ -137,7 +138,7 @@ def scores(args: argparse.Namespace) -> None:
     from cleangat.relations import edge_groups
 
     inputs, table, names = load_inputs(args.inputs_dir), load_node_table(args.inputs_dir), load_relation_names(args.inputs_dir)
-    held_out, seen = eval_sets(inputs, args.rank_triples)
+    held_out, seen, _ = eval_sets(inputs, args.rank_triples)
     raw = dv.load_vectors(args.checkpoint)
     nodes, weights = dv.normalise(*raw)
     types = np.asarray(table.primary_type)
@@ -282,7 +283,7 @@ def sae_measures(args: argparse.Namespace) -> None:
     from cleangat.sae import encode, load_sae, unit_length
 
     inputs, table, names = load_inputs(args.inputs_dir), load_node_table(args.inputs_dir), load_relation_names(args.inputs_dir)
-    held_out, _ = eval_sets(inputs, args.rank_triples)
+    held_out, _, test = eval_sets(inputs, args.rank_triples)
     sae, saved = load_sae(args.sae)
     nodes, weights = dv.normalise(*dv.load_vectors(Path(saved["settings"]["checkpoint"])))
     x, length = unit_length(nodes)
@@ -295,10 +296,15 @@ def sae_measures(args: argparse.Namespace) -> None:
         own = x[torch.as_tensor(rows)]
         return float((own - y[torch.as_tensor(rows)]).square().sum() / (own - own.mean(dim=0)).square().sum())
 
+    def mrrs(y: torch.Tensor) -> dict:
+        """MRR of these vectors on the validation edges, on those that touch no lipid of the block, and on the test edges."""
+        ranks = dv.score_vectors(y, weights, held_out).reciprocal_rank.reshape(-1, 2)
+        return {"mrr": ranks.mean(), "mrr_off_lipids": ranks[~(block[held_out.rank_src] | block[held_out.rank_dst])].mean(), "mrr_test": dv.score_vectors(y, weights, test).mrr}
+
     every, k = np.arange(len(x)), sae.k
     rebuilds = {"sae": rebuilt, "largest positions": few_positions(x, k), "principal, fixed": few_directions(x, k, False), "principal, each node's own": few_directions(x, k, True)}
-    result = {"sae": str(args.sae), "config": saved["config"], "settings": saved["settings"], "log": saved["log"], "mrr": dv.score_vectors(nodes, weights, held_out).mrr,
-              "rebuilds": {name: {"mrr": dv.score_vectors(y * length, weights, held_out).mrr, "unexplained": unexplained(y, every), "unexplained_one_per_family": unexplained(y, representatives),
+    result = {"sae": str(args.sae), "config": saved["config"], "settings": saved["settings"], "log": saved["log"], **mrrs(nodes),
+              "rebuilds": {name: {**mrrs(y * length), "unexplained": unexplained(y, every), "unexplained_one_per_family": unexplained(y, representatives),
                                   "unexplained_lipid": unexplained(y, np.flatnonzero(block)), "unexplained_other": unexplained(y, np.flatnonzero(~block))} for name, y in rebuilds.items()}}
     del rebuilds
     active = np.asarray((code > 0).sum(axis=0)).ravel()

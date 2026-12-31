@@ -223,6 +223,7 @@ def test_every_job_runs_end_to_end(lipid_inputs, checkpoints, tmp_path, monkeypa
     run.main(["sae", *inputs, *kept, "--sae", str(tmp_path / "sae30.pt"), "--rank-triples", "200", "--output", str(tmp_path / "sae.json")])
     found = json.loads((tmp_path / "sae.json").read_text())
     assert set(found["rebuilds"]) == {"sae", "largest positions", "principal, fixed", "principal, each node's own"} and len(found["active_nodes"]) == 16
+    assert all({"mrr", "mrr_off_lipids", "mrr_test"} <= set(row) for row in (found, *found["rebuilds"].values()))
     run.main(["sae-agreement", *inputs, *kept, "--saes", str(tmp_path / "sae30.pt"), str(tmp_path / "sae30.pt"), str(tmp_path / "sae0.pt"), "--output", str(tmp_path / "both.json")])
     same, other = json.loads((tmp_path / "both.json").read_text())["pairs"]
     assert min(same["matched"]) == pytest.approx(1, abs=1e-4) and np.mean(other["matched"]) < 1
