@@ -13,14 +13,14 @@ from cleangat import distmult_vectors_run, kge, sae
 SCRIPT = Path(__file__).resolve().parent.parent / "slurm" / "hatteras" / "distmult-vectors.sh"
 
 
-def submitted(tmp_path, *arguments):
+def submitted(tmp_path, *arguments, which="clean"):
     """{name: (jobs waited for, module, arguments)} for each job handed to sbatch; a job's id is its name."""
     fake = tmp_path / "bin" / "sbatch"
     fake.parent.mkdir()
-    fake.write_text('#!/bin/bash\nprintf "%s\\n" "$(printf "%q " "$@")" >> "$RECORD"\nfor a in "$@"; do case $a in --job-name=*) echo "${a#--job-name=dv-}";; esac; done\n')
+    fake.write_text('#!/bin/bash\nprintf "%s\\n" "$(printf "%q " "$@")" >> "$RECORD"\nfor a in "$@"; do case $a in --job-name=*) echo "${a#--job-name=dv-$SET-}";; esac; done\n')
     fake.chmod(0o755)
     record = tmp_path / "record"
-    environment = os.environ | {"PATH": f"{fake.parent}:{os.environ['PATH']}", "RECORD": str(record), "ROOT": str(tmp_path / "root"), "FIRST": str(tmp_path / "first")}
+    environment = os.environ | {"PATH": f"{fake.parent}:{os.environ['PATH']}", "RECORD": str(record), "ROOT": str(tmp_path / "root"), "FIRST": str(tmp_path / "first"), "SET": which}
     subprocess.run(["bash", str(SCRIPT), *arguments], check=True, env=environment, capture_output=True)
     jobs = {}
     for line in record.read_text().splitlines():
@@ -28,7 +28,7 @@ def submitted(tmp_path, *arguments):
         at = next(i for i, word in enumerate(words) if word.endswith("run.sbatch"))
         options = dict(word[2:].split("=", 1) for word in words[:at] if "=" in word)
         after = options["dependency"].removeprefix("afterok:").split(":") if "dependency" in options else []
-        name = options["job-name"].removeprefix("dv-")
+        name = options["job-name"].removeprefix(f"dv-{which}-")
         assert name not in jobs
         jobs[name] = (after, words[at + 1], words[at + 2:])
     return jobs
@@ -74,7 +74,7 @@ def test_the_other_seeds_differ_from_the_first_run_only_in_the_seed(jobs, monkey
     first, second = (parsed(*jobs[f"seed{seed}"][1:], monkeypatch) for seed in (1, 2))
     assert (first.seed, second.seed) == (1, 2)
     for args in (first, second):
-        assert (args.model, args.dim, args.learning_rate, args.epochs, args.batch_size, args.num_negatives, args.node_init) == ("distmult", 256, 0.001, 50, 4096, 4, None)
+        assert (args.model, args.dim, args.learning_rate, args.epochs, args.batch_size, args.num_negatives, args.node_init, args.negative_filter) == ("distmult", 256, 0.001, 50, 4096, 4, None, "train")
 
 
 def test_the_control_autoencoders_are_not_trained(jobs, monkeypatch):
@@ -85,3 +85,18 @@ def test_the_control_autoencoders_are_not_trained(jobs, monkeypatch):
 
 def test_a_filter_submits_only_matching_jobs(tmp_path):
     assert list(submitted(tmp_path, "^seed")) == ["seed1", "seed2"]
+
+
+def test_the_leaky_set_is_trained_the_old_way_and_kept_apart(tmp_path, monkeypatch, jobs):
+    leaky = submitted(tmp_path, which="leaky")
+    assert set(leaky) == set(jobs)
+    assert parsed(*leaky["seed1"][1:], monkeypatch).negative_filter == "all"
+    for name, (_, module, argv) in leaky.items():
+        if name != "families" and "--gat" not in " ".join(argv):
+            args = parsed(module, argv, monkeypatch)
+            assert "/leaky" in str(getattr(args, "output", None) or args.output_dir), name
+
+
+def test_an_unknown_set_is_refused(tmp_path):
+    with pytest.raises(subprocess.CalledProcessError):
+        submitted(tmp_path, which="other")

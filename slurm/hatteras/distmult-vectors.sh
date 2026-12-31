@@ -3,10 +3,13 @@
 #
 # Layout, all under /home/bizon/cleangat/distmult-vectors:
 #   checkout/   a clone at the commit being run, with its .venv (uv sync --frozen --python 3.12, on the login node)
-#   runs/       seed1/ and seed2/, DistMult retrained from other seeds; logs/ holds each job's output
+#   runs/$SET/  seed1/ and seed2/, DistMult retrained from other seeds; runs/logs/ holds each job's output
 #   inputs/     links to other-models/inputs, with nodes.tsv and categories.json copied from the laptop
 #   gat/        layer_3.npy of the two GATs, trained and untrained, copied from data/activations/
-#   families/ sae/ results/   what the jobs below write
+#   families/ sae/$SET/ results/$SET/ results/gat/   what the jobs below write
+# SET is which training the vectors come from. "clean" (the default) is trained with false edges checked against training edges
+# only. "leaky" is how every run before 31 December 2026 was trained: false edges were checked against the held-out edges too,
+# so a held-out edge was the one kind of missing edge that training never called false. It is kept only to show what the leak did.
 # The first seed's checkpoint is read where an earlier session left it and is not written to.
 #
 #   cd ~/cleangat/distmult-vectors/checkout && slurm/hatteras/distmult-vectors.sh          # everything
@@ -18,11 +21,18 @@ set -euo pipefail
 
 ROOT=${ROOT:-/home/bizon/cleangat/distmult-vectors}
 INPUTS=${INPUTS:-$ROOT/inputs}
-FIRST=${FIRST:-/home/bizon/cleangat/other-models/runs/distmult_lr0.001}
-RUNS=$ROOT/runs
+SET=${SET:-clean}
+case $SET in
+  clean) TRAINED=/home/bizon/cleangat/clean-models/runs/robokop/distmult_lr0.001 FILTER=train ;;
+  leaky) TRAINED=/home/bizon/cleangat/other-models/runs/distmult_lr0.001 FILTER=all ;;
+  *) echo "unknown SET $SET" >&2; exit 1 ;;
+esac
+FIRST=${FIRST:-$TRAINED}
+RUNS=$ROOT/runs/$SET
+LOGS=$ROOT/runs/logs
 ONLY=${1:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
-mkdir -p "$RUNS/logs"
+mkdir -p "$RUNS" "$LOGS"
 SUBMITTED=""
 
 job() {
@@ -39,7 +49,7 @@ job() {
       done
     done
   fi
-  id=$(sbatch --parsable --job-name="dv-$name" --cpus-per-task="$cpus" --mem="$mem" --output="$RUNS/logs/%x-%j.out" \
+  id=$(sbatch --parsable --job-name="dv-$SET-$name" --cpus-per-task="$cpus" --mem="$mem" --output="$LOGS/%x-%j.out" \
        ${wait_for:+--dependency="afterok$wait_for"} "$HERE/run.sbatch" "$@")
   SUBMITTED="$SUBMITTED $name=$id"
   echo "$name: job $id"
@@ -47,11 +57,12 @@ job() {
 
 # DistMult again from two other seeds: everything else is the run every page reports (seed 0, other-models/runs/distmult_lr0.001).
 for seed in 1 2; do
-  job seed$seed - 16 24G cleangat.kge --inputs-dir="$INPUTS" --output-dir="$RUNS/seed$seed" --model=distmult --dim=256 --learning-rate=0.001 --epochs=50 --seed=$seed --device=cpu
+  job seed$seed - 16 24G cleangat.kge --inputs-dir="$INPUTS" --output-dir="$RUNS/seed$seed" --model=distmult --dim=256 --learning-rate=0.001 --epochs=50 --seed=$seed --negative-filter=$FILTER --device=cpu
 done
 
 MEASURE="cleangat.distmult_vectors_run"
-FAMILIES=$ROOT/families SAES=$ROOT/sae RESULTS=$ROOT/results
+FAMILIES=$ROOT/families SAES=$ROOT/sae/$SET RESULTS=$ROOT/results/$SET
+# Near-duplicate families come from the graph alone, so both sets share them.
 job families - 4 24G $MEASURE families --inputs-dir="$INPUTS" --output-dir="$FAMILIES"
 
 # The score taken apart, for every seed, and the seeds paired up.
@@ -62,10 +73,11 @@ done
 job agreement families,seed1,seed2 8 48G $MEASURE agreement --inputs-dir="$INPUTS" --families-dir="$FAMILIES" --checkpoints "$FIRST" "$RUNS/seed1" "$RUNS/seed2" --output="$RESULTS/agreement.json"
 
 # What the units line up with: DistMult's positions, where they started, and the last layer of each GAT on the same footing.
+# The GATs are the ones the earlier pages describe, trained with the leak; their results are the same whichever DistMult is studied.
 job concepts-distmult families 8 64G $MEASURE concepts --inputs-dir="$INPUTS" --families-dir="$FAMILIES" --checkpoint="$FIRST" --output="$RESULTS/concepts_distmult.json"
 job concepts-distmult-untrained families 8 64G $MEASURE concepts --inputs-dir="$INPUTS" --families-dir="$FAMILIES" --checkpoint="$FIRST" --untrained --output="$RESULTS/concepts_distmult_untrained.json"
 for layer in plain-checkpoint_epoch_0005 plain-random_init_seed_0 residual_layernorm-checkpoint_epoch_0012 residual_layernorm-random_init_seed_0; do
-  job concepts-$layer families 8 64G $MEASURE concepts --inputs-dir="$INPUTS" --families-dir="$FAMILIES" --gat="$ROOT/gat/$layer.npy" --output="$RESULTS/concepts_$layer.json"
+  job concepts-$layer families 8 64G $MEASURE concepts --inputs-dir="$INPUTS" --families-dir="$FAMILIES" --gat="$ROOT/gat/$layer.npy" --output="$ROOT/results/gat/concepts_$layer.json"
 done
 
 # Sparse autoencoders. sae NAME CHECKPOINT AFTER NODES FEATURES K [more]: NODES is all, or one (one node per near-duplicate family).

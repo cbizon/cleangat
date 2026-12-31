@@ -1,5 +1,8 @@
 """The figures of docs/pilot/distmult-vectors.md, drawn from what ``cleangat.distmult_vectors_run`` wrote to ``data/distmult_vectors/``.
 
+``clean/`` holds the model trained without the leak and is what the page reports. ``leaky/`` holds the same measurements of the
+model every page before 31 December 2026 used, and ``gat/`` those of the two GATs, which were trained with the leak too.
+
 The page's text is written by hand from the same files.
 """
 
@@ -23,11 +26,14 @@ MATCHED = 0.5  # agreement above which a unit is said to match a node set
 TRAINED_ON = {"all": ("all nodes", ORANGE), "one": ("one node per family", PURPLE)}
 
 
-def load(folder: Path) -> dict:
-    """Every result file, by name."""
-    found = {path.stem: json.loads(path.read_text()) for path in sorted(folder.glob("*.json"))}
-    if not found:
-        raise FileNotFoundError(f"No result file in {folder}")
+def load(folder: Path, which: str) -> dict:
+    """Every result file of one DistMult (``clean`` or ``leaky``) and of the GATs, by name."""
+    found = {}
+    for part in (which, "gat"):
+        paths = sorted((folder / part).glob("*.json"))
+        if not paths:
+            raise FileNotFoundError(f"No result file in {folder / part}")
+        found |= {path.stem: json.loads(path.read_text()) for path in paths}
     return found
 
 
@@ -354,6 +360,7 @@ FIGURES = {
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Draw the figures of docs/pilot/distmult-vectors.md")
     parser.add_argument("--results-dir", type=Path, default=Path("data/distmult_vectors"))
+    parser.add_argument("--which", choices=("clean", "leaky"), default="clean", help="the DistMult to draw")
     parser.add_argument("--figures-dir", type=Path, default=Path("docs/pilot/figures"))
     parser.add_argument("--only", choices=FIGURES, nargs="*", default=None)
     parser.add_argument("--positions-page", type=Path, default=Path("docs/pilot/distmult-vectors-positions.md"))
@@ -362,7 +369,7 @@ def main(argv: list[str] | None = None) -> None:
 
     matplotlib.use("Agg")  # files only; no window
 
-    results = load(args.results_dir)
+    results = load(args.results_dir, args.which)
     args.figures_dir.mkdir(parents=True, exist_ok=True)
     for name in args.only or FIGURES:
         FIGURES[name](results, args.figures_dir / f"{name}.png")

@@ -39,9 +39,10 @@ def results(tmp_path):
         for size in page.SIZES:
             files[f"sae_agreement-{nodes}-{size}"] = {"pairs": [{"matched": rng.random(UNITS).tolist()} for _ in range(4)]}
     folder = tmp_path / "results"
-    folder.mkdir()
     for name, content in files.items():
-        (folder / f"{name}.json").write_text(json.dumps(content))
+        path = folder / ("gat" if "checkpoint" in name or "random_init" in name else "clean") / f"{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(content))
     return folder
 
 
@@ -55,7 +56,7 @@ def test_every_figure_is_drawn(results, tmp_path):
 
 
 def test_rotations_average_over_draws_and_leave_the_other_scale_out(results):
-    rows = page.rotation_rows(page.load(results)["scores_seed0"])
+    rows = page.rotation_rows(page.load(results, "clean")["scores_seed0"])
     assert rows["at random"] == ([1, 2, 4], pytest.approx([0.5, 0.2, 0.2]))
 
 
@@ -67,4 +68,4 @@ def test_matched_counts_units_and_different_sets(results):
 
 def test_no_results_is_an_error(tmp_path):
     with pytest.raises(FileNotFoundError):
-        page.load(tmp_path)
+        page.load(tmp_path, "clean")
