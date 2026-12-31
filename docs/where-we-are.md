@@ -1044,26 +1044,23 @@ with no layers had 50 epochs and the GATs 20; each is at its best epoch.
 
 Detail: [pilot/distmult.md](pilot/distmult.md).
 
-### 9.12 Do rules help predict hidden links? Added to DistMult, yes, but mostly not by finding new biology.
+### 9.12 Do rules help predict hidden links? Yes, where there is no look-alike to copy from, but much of it is not new biology.
 
-> **Warning: the numbers here that involve DistMult are leaky and will be
-> replaced**, including those for rules added to it. Its training never called a
-> hidden link false, which gives hidden links away. Rules found by counting, and
-> copying from look-alikes, are not affected. Details are at the top of
-> [the page](pilot/distmult-rules.md).
+*These numbers use a DistMult trained without the leak that gave hidden links
+away. An earlier version of this section used the leaky one.*
 
 A rule here is a two-step path that implies a direct link. For example: a gene
 is linked to a disease, and that disease has a symptom, so the gene is linked to
-the symptom. The paper that introduced DistMult says such rules can be read off
-the trained model. We tested that, and whether rules help on links that have no
-close look-alike to copy from.
+the symptom. We found every such rule in ROBOKOP by counting how often it holds
+in the training links. We then used the most reliable ones to rank the answers
+for each hidden link, alone and added to DistMult's score.
 
 | Score (MRR) on ROBOKOP test links | All links | No close look-alike |
 |---|---|---|
-| Copying from look-alikes, no model | 0.37 | 0.15 |
+| Copying from look-alikes, no training | **0.37** | 0.15 |
+| DistMult alone | 0.24 | 0.14 |
 | Rules alone | 0.21 | 0.16 |
-| DistMult | 0.54 | 0.27 |
-| DistMult with rules added | 0.58 | 0.33 |
+| DistMult with rules added | 0.35 | **0.24** |
 
 ![What each set of rules adds, and where it comes from](pilot/figures/distmult-rules-gain.png)
 
@@ -1072,25 +1069,24 @@ look-alike. "Shuffled DistMult" is the check against luck: each relation is
 given another relation's learned numbers. Right: the relations the gain comes
 from.
 
-- **You cannot really read good rules off DistMult.** It can tell when two
-  relations mean nearly the same thing, but is close to guessing on two-step
-  rules. Counting how often each path holds in the graph works much better. For
-  each relation's top rule, counting is right on 21% of the new links it
-  predicts and DistMult on 2%.
-- **DistMult does put a few of the largest rules first.** Those do most of the
-  work, so its rules help prediction about as much as counting's.
-- **Nearly all of the gain comes from passing a link we already have to a
-  neighbouring node.** If a gene is involved in a process, it is also involved
-  in the broader process that contains it. Other rules add only 0.006.
-- **Nearly half of the gain is on `has_phenotype`.** For genes, 97% of those
-  links match the gene, disease, symptom path. They look as if they were
-  generated that way, though we have not checked the source files.
-- **`regulates` is not helped.** It is still close to chance for every model.
-- **What to do about it:** find the links that simply follow from other links,
-  and remove them or score them separately, before judging a model on ROBOKOP.
-  We checked only one relation.
-- **Not known:** whether adding something else to DistMult, such as the text
-  about each node, would help as much.
+- Where there is no close look-alike, rules alone are slightly ahead of DistMult
+  and of copying, and DistMult with rules is far ahead of all three. Over all
+  links, copying is still best.
+- Nearly all of the gain comes from passing a link we already have to a
+  neighbouring node. If a gene is involved in a process, it is also involved in
+  the broader process that contains it. Other rules add only 0.007.
+- Nearly half of the gain is on `has_phenotype`. For genes, 97% of those links
+  match the gene, disease, symptom path. They look as if they were generated that
+  way, though we have not checked the source files.
+- `regulates` gains only 0.004. No method here predicts it.
+- The paper that introduced DistMult says rules can be read off the trained model.
+  We compared its top rule for each relation with counting's. Of the new links
+  they predict, 2% of DistMult's and 21% of counting's are hidden links. DistMult
+  does put several of the largest rules near the top, so its rules still predict
+  about as well as counting's.
+- Before judging a model on ROBOKOP, the links that simply follow from other links
+  should be found, and removed or scored separately. We checked only one relation.
+- We have not tested copying and rules together, which is the obvious next step.
 
 Detail: [pilot/distmult-rules.md](pilot/distmult-rules.md).
 

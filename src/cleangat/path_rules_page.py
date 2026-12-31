@@ -525,7 +525,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--inputs-dir", type=Path, default=None, help="the graph, to list its most convincing rules")
     sub.add_argument("--derived", nargs=4, metavar=("TYPE", "FIRST", "SECOND", "HEAD"), default=None, help="also check whether HEAD from nodes of TYPE is just FIRST then SECOND")
     sub = commands.add_parser("figures")
-    sub.add_argument("--data-dir", type=Path, default=Path("data/distmult_rules"))
+    sub.add_argument("--data-dir", type=Path, default=Path("data/distmult_rules_clean"))
     sub.add_argument("--inputs-dir", type=Path, default=Path("data/gat_inputs_mf1_subclass_reduced"))
     sub.add_argument("--docs-dir", type=Path, default=Path("docs/pilot/figures"))
     args = parser.parse_args(argv)
