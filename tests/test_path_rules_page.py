@@ -109,7 +109,9 @@ def mined(inputs, tmp_path, monkeypatch):
 def test_quality_and_listing(mined, monkeypatch):
     monkeypatch.setattr(path_rules_page, "head_auc", lambda table, score, by: path_rules_page.auc(score, by >= np.quantile(by, 0.9)))
     monkeypatch.setitem(path_rules_page.LISTED, "lift", 1.5)
-    path_rules_page.main(["quality", "--graph-dir", str(mined), "--inputs-dir", str(mined)])
+    path_rules_page.main(["quality", "--graph-dir", str(mined), "--inputs-dir", str(mined), "--derived", "Thing", "first", "second", "both"])
+    found = json.loads((mined / "convincing.json").read_text())["derived"]
+    assert found["edges_reached"] == found["pairs_that_are_edges"] == 1.0 > found["train_edges_reached"]  # relation "both" was made as exactly that path
     result = json.loads((mined / "quality.json").read_text())
     assert result["heads"] == 4 and len(result["first_rules"]["shuffled"]) == len(path_rules_page.PER_HEAD)
     assert 0 <= result["proposals"]["distmult"][0] <= 1
@@ -148,15 +150,19 @@ def test_figures(inputs, mined, tmp_path, monkeypatch):
     path_rules_page.main(["quality", "--graph-dir", str(mined), "--inputs-dir", str(mined)])
     rng = np.random.default_rng(0)
     ranked = {"rank": rng.integers(1, 9, (400, 2, 1 + 48 * 6)), "reached": np.ones((400, 2), dtype=bool), "rel": rng.integers(0, 3, 400)}
-    scores = path_rules_page.score_table(ranked, np.arange(400), rng.random(400), {"lookup": ranked["rank"][:, :, 3]})
+    overlap = rng.random(400)
+    scores = path_rules_page.score_table(ranked, np.arange(400), overlap, {"lookup": ranked["rank"][:, :, 3]})
+    ranked["rank"] = rng.integers(1, 9, (400, 2, 1 + 72 * 6))
+    controls = path_rules_page.score_table(ranked, np.arange(400), overlap, {}, "controls")
     for graph in ("robokop", "fb15k237"):
         (tmp_path / "data" / graph).mkdir(parents=True)
         for name in ("quality.json", "quality_collapsed.json"):
             (tmp_path / "data" / graph / name).write_text((mined / name).read_text())
         for split in ("valid", "test"):
             (tmp_path / "data" / graph / f"scores_{split}.json").write_text(json.dumps(scores))
-    path_rules_page.main(["figures", "--data-dir", str(tmp_path / "data"), "--docs-dir", str(tmp_path / "figures")])
-    assert len(list((tmp_path / "figures").glob("*.png"))) == 6
+            (tmp_path / "data" / graph / f"scores_{split}_controls.json").write_text(json.dumps(controls))
+    path_rules_page.main(["figures", "--data-dir", str(tmp_path / "data"), "--inputs-dir", str(mined), "--docs-dir", str(tmp_path / "figures")])
+    assert len(list((tmp_path / "figures").glob("*.png"))) == 7
 
 
 def test_prune_then_count(monkeypatch):

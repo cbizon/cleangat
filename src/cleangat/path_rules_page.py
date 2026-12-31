@@ -253,6 +253,34 @@ def example_edge(triples: dict[str, Triples], a: int, b: int, r: int, num_nodes:
     return None
 
 
+def derived(triples: dict[str, Triples], subjects: np.ndarray, a: int, b: int, r: int) -> dict:
+    """Whether ``r`` from ``subjects`` (a mask over nodes) is just step ``a`` then step ``b``, both forwards.
+
+    ``edges_reached`` is the share of all its edges, in every split, joined by
+    such a path in the whole graph; ``pairs_that_are_edges`` is the converse.
+    ``train_edges_reached`` uses training paths only, as the rules do.
+    """
+    from scipy import sparse
+
+    whole = Triples(*(np.concatenate([getattr(t, f) for t in triples.values()]) for f in ("src", "rel", "dst")))
+    n = len(subjects)
+
+    def table(edges, relation):
+        of = edges.rel == relation
+        return sparse.csr_matrix((np.ones(int(of.sum())), (edges.src[of], edges.dst[of])), shape=(n, n))
+
+    def reached(edges):
+        paths = (table(edges, a) @ table(edges, b)).tocsr()
+        of = (edges.rel == r) & subjects[edges.src]
+        return paths, float((np.asarray(paths[edges.src[of], edges.dst[of]]).ravel() > 0).mean()), int(of.sum())
+
+    paths, share, number = reached(whole)
+    pairs = paths.tocoo()
+    asked = subjects[pairs.row] & (pairs.row != pairs.col)
+    return {"edges": number, "edges_reached": share, "train_edges_reached": reached(triples["train"])[1], "pairs": int(asked.sum()),
+            "pairs_that_are_edges": float((np.asarray(table(whole, r)[pairs.row[asked], pairs.col[asked]]).ravel() > 0).mean())}
+
+
 def convincing(counts: dict[str, np.ndarray], collapsed: dict[str, np.ndarray], weights: np.ndarray, triples: dict[str, Triples], nodes: NodeTable, names: list[str], shown: int = 20) -> dict:
     """The most confident rules that pass every filter, one per {r1, r2} and head, with how many rules each filter alone leaves."""
     num_relations = len(names)
@@ -415,7 +443,38 @@ def figure_overlap(valid: dict, test: dict, out: Path, min_edges: int = 50) -> N
     _save(fig, out)
 
 
-def figures(data_dir: Path, docs_dir: Path) -> None:
+def figure_gain(valid: dict, test: dict, names: list[str], out: Path, shown: int = 10) -> None:
+    """What each rule set adds to DistMult on test edges with no twin, and the relations it comes from. ``valid`` and ``test`` map a set to its scores."""
+    import matplotlib.pyplot as plt
+
+    rows = [("counting_lift", "Counting, by lift", BLUE), ("counting", "Counting, by confidence", BLUE), ("distmult", "DistMult's closeness", ORANGE),
+            ("repeats", "By lift, body holds the head's fact", PURPLE), ("new", "By lift, body does not", PURPLE)] + [(f"shuffled{i}", f"Shuffle {n}", GREY) for n, i in enumerate(("", "_1", "_2", "_3", "_4"), 1)]
+    fig, (left, right) = plt.subplots(1, 2, figsize=(13, 4.8))
+    for y, (key, _, colour) in enumerate(rows):
+        gain, error = test[key][chosen({"scores": valid[key]}, key, True)]["gain_no_twin"]
+        left.errorbar([gain], [y], xerr=[2 * error], color=colour, marker="o", markersize=8, linewidth=2)
+        left.annotate(f"{gain:+.3f}", (gain, y), xytext=(0, 8), textcoords="offset points", ha="center", fontsize=8.5, color=INK)
+    left.set_yticks(range(len(rows)), [name for _, name, _ in rows], fontsize=9)
+    left.set_ylim(len(rows) - 0.4, -0.8)
+    left.axvline(0, color=INK, linewidth=1)
+    left.set_xlabel("Change in MRR when added to DistMult (two standard errors)", fontsize=9, color=MUTED)
+    by_relation = next(v["no_twin_by_relation"] for k, v in test["counting_lift"].items() if k.startswith(f"counting_lift/{max(path_rules.SET_SIZES)}/fitted+") and "no_twin_by_relation" in v)
+    total = sum(n for n, _ in by_relation.values())
+    parts = sorted(((n * gain / total, names[int(r)], n, gain) for r, (n, gain) in by_relation.items()), reverse=True)[:shown]
+    right.barh(range(len(parts)), [p[0] for p in parts], color=BLUE, height=0.6)
+    for y, (part, _, n, gain) in enumerate(parts):
+        right.annotate(f"{gain:+.2f} on {n:,} edges", (part, y), xytext=(5, 0), textcoords="offset points", va="center", fontsize=8.5, color=INK)
+    right.set_yticks(range(len(parts)), [p[1] for p in parts], fontsize=9)
+    right.invert_yaxis()
+    right.set_xlim(0, parts[0][0] * 1.3)
+    right.set_xlabel("Share of the total change that comes from this relation, in MRR", fontsize=9, color=MUTED)
+    for ax, title in ((left, "ROBOKOP test edges with no twin, by who chose the rules"), (right, "Where it comes from (counting, by lift)")):
+        _title(ax, title)
+        _style(ax, "x")
+    _save(fig, out)
+
+
+def figures(data_dir: Path, inputs_dir: Path, docs_dir: Path) -> None:
     read = lambda path: json.loads((data_dir / path).read_text())
     robokop, collapsed, fb = read("robokop/quality.json"), read("robokop/quality_collapsed.json"), read("fb15k237/quality.json")
     docs_dir.mkdir(parents=True, exist_ok=True)
@@ -423,6 +482,8 @@ def figures(data_dir: Path, docs_dir: Path) -> None:
     figure_first({"ROBOKOP": robokop, "ROBOKOP, near-duplicates collapsed": collapsed, "FB15k-237": fb}, docs_dir / "distmult-rules-first.png")
     figure_proposals({"ROBOKOP": robokop, "FB15k-237": fb}, docs_dir / "distmult-rules-proposals.png")
     figure_prune({"ROBOKOP": robokop, "FB15k-237": fb}, docs_dir / "distmult-rules-prune.png")
+    by_set = lambda split: {name: read(f"robokop/scores_{split}{suffix}.json")["scores"] for kind, suffix in (("main", ""), ("controls", "_controls")) for name in path_rules.SET_NAMES[kind]}
+    figure_gain(by_set("valid"), by_set("test"), load_relation_names(inputs_dir), docs_dir / "distmult-rules-gain.png")
     figure_overlap(read("robokop/scores_valid.json"), read("robokop/scores_test.json"), docs_dir / "distmult-rules-overlap.png")
     figure_overlap(read("fb15k237/scores_valid.json"), read("fb15k237/scores_test.json"), docs_dir / "distmult-rules-overlap-fb15k237.png")
 
@@ -447,19 +508,25 @@ def main(argv: list[str] | None = None) -> None:
     sub = commands.add_parser("quality")
     sub.add_argument("--graph-dir", type=Path, required=True, help="holds counts.npz, weights.npz and, to list rules, counts_collapsed.npz")
     sub.add_argument("--inputs-dir", type=Path, default=None, help="the graph, to list its most convincing rules")
+    sub.add_argument("--derived", nargs=4, metavar=("TYPE", "FIRST", "SECOND", "HEAD"), default=None, help="also check whether HEAD from nodes of TYPE is just FIRST then SECOND")
     sub = commands.add_parser("figures")
     sub.add_argument("--data-dir", type=Path, default=Path("data/distmult_rules"))
+    sub.add_argument("--inputs-dir", type=Path, default=Path("data/gat_inputs_mf1_subclass_reduced"))
     sub.add_argument("--docs-dir", type=Path, default=Path("docs/pilot/figures"))
     args = parser.parse_args(argv)
     if args.command == "figures":
-        figures(args.data_dir, args.docs_dir)
+        figures(args.data_dir, args.inputs_dir, args.docs_dir)
     elif args.command == "quality":
         counts, model = (path_rules.load_arrays(args.graph_dir / name) for name in ("counts.npz", "weights.npz"))
         (args.graph_dir / "quality.json").write_text(json.dumps(quality(counts, model["weights"], model["node_square"])) + "\n")
         if args.inputs_dir is not None:
             collapsed = path_rules.load_arrays(args.graph_dir / "counts_collapsed.npz")
             (args.graph_dir / "quality_collapsed.json").write_text(json.dumps(quality(collapsed, model["weights"], model["node_square"])) + "\n")
-            listed = convincing(counts, collapsed, model["weights"], load_triples(args.inputs_dir), load_node_table(args.inputs_dir), load_relation_names(args.inputs_dir))
+            triples, nodes, names = load_triples(args.inputs_dir), load_node_table(args.inputs_dir), load_relation_names(args.inputs_dir)
+            listed = convincing(counts, collapsed, model["weights"], triples, nodes, names)
+            if args.derived is not None:
+                kind, *relations = args.derived
+                listed["derived"] = dict(zip(("subjects", "first", "second", "implies"), args.derived)) | derived(triples, nodes.primary_type == nodes.type_id(kind), *map(names.index, relations))
             (args.graph_dir / "convincing.json").write_text(json.dumps(listed, indent=1) + "\n")
     elif args.command == "overlap":
         args.shards_dir.mkdir(parents=True, exist_ok=True)
