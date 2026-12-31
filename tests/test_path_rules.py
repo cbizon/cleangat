@@ -65,11 +65,12 @@ def test_shards_add_up():
         np.testing.assert_allclose(merged[name], whole[name], err_msg=name)
 
 
-def test_one_step_counts():
+@pytest.mark.parametrize("chunk", [1, 100])
+def test_one_step_counts(chunk):
     # 0 and 1 are joined by relation 0 and, turned round, by relation 1; 2 and 3 by relation 0 only
     train = Triples(np.array([0, 1, 2]), np.array([0, 1, 0]), np.array([1, 0, 3]))
     held = Triples(np.array([4, 5]), np.array([0, 1]), np.array([5, 4]))
-    counts = path_rules.one_step_counts({"train": train, "valid": held, "test": held.take(np.array([0]))}, 6, 2)
+    counts = path_rules.one_step_counts({"train": train, "valid": held, "test": held.take(np.array([0]))}, 6, 2, chunk=chunk)
     at = lambda name, a, r: counts[name].reshape(4, 2)[a, r]
     assert at("train", 0, 0) == 2
     assert at("train", 1, 1) == 1 and at("train", 0, 1) == 0  # relation 0 walked backwards implies relation 1

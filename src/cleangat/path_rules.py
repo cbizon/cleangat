@@ -149,7 +149,7 @@ def merge_counts(parts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     return {"key": key} | {name: np.bincount(at, weights=np.concatenate([p[name] for p in parts]), minlength=len(key)) for name in COUNTS}
 
 
-def one_step_counts(triples: dict[str, Triples], num_nodes: int, num_relations: int) -> dict[str, np.ndarray]:
+def one_step_counts(triples: dict[str, Triples], num_nodes: int, num_relations: int, chunk: int = 200_000) -> dict[str, np.ndarray]:
     """``COUNTS`` for rules x -a- y implies x -r-> y, with ``key = a * R + r``.
 
     A held-out pair can only be read against edges of its own split: ROBOKOP
@@ -166,12 +166,16 @@ def one_step_counts(triples: dict[str, Triples], num_nodes: int, num_relations: 
         pairs, row = np.unique(ends, return_inverse=True)
         held = sparse.csr_matrix((np.ones(len(ends)), (row, np.concatenate([2 * t.rel, 2 * t.rel + 1]))), shape=(len(pairs), 2 * num_relations))
         held.data[:] = 1
-        x, y = np.divmod(pairs, num_nodes)
-        inside = (as_subject[x] > 0) & (as_object[y] > 0)
         out[name] = np.asarray((held.T @ held).todense())[:, ::2].ravel()
-        out["body" if name == "train" else f"body_{name}"] = np.asarray(held.T @ inside.astype(np.float64)).ravel()
+        body, expected = np.zeros((2, 2 * num_relations, num_relations))
+        for start in range(0, len(pairs), chunk):  # a row of relations per pair is too much memory for every pair at once
+            x, y = np.divmod(pairs[start : start + chunk], num_nodes)
+            relations = held[start : start + chunk].T
+            body += relations @ ((as_subject[x] > 0) & (as_object[y] > 0)).astype(np.float64)
+            expected += relations @ (as_subject[x].astype(np.float64) * as_object[y] / edges)
+        out["body" if name == "train" else f"body_{name}"] = body.ravel()
         if name == "train":
-            out["expected"] = np.asarray(held.T @ (as_subject[x].astype(np.float64) * as_object[y] / edges)).ravel()
+            out["expected"] = expected.ravel()
     return {"key": np.arange(2 * num_relations**2)} | out
 
 
