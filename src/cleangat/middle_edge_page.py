@@ -125,34 +125,7 @@ def figure_joins(summary: dict, out: Path, ks: list[str]) -> None:
             if col == 0:
                 ax.set_ylabel("share of (x, S') pairs joined by one edge")
     axes[0, 0].legend(fontsize=8, loc="upper right")
-    fig.suptitle("Held-out edges, our RotatE: are the top far nodes at S and at O joined by one training edge?", fontsize=11)
-    fig.tight_layout()
-    fig.savefig(out, dpi=150, facecolor="white")
-    plt.close(fig)
-
-
-def figure_likeness(summary: dict, out: Path, ks: list[str]) -> None:
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), sharey=True)
-    for ax, (which, title) in zip(axes, (("tail_to_s", "tail side: is S' like S?"), ("head_to_o", "head side: is O' like O?"))):
-        for g, (group, colour) in enumerate(zip(GROUPS, ("#1f4e79", "#e0a040"))):
-            for i, k in enumerate(ks):
-                entry = summary["likeness"][f"all|{group}|{k}"][which]
-                if entry["n"]:
-                    _errorbar(ax, i + (g - 0.5) * 0.2, entry, colour, group if i == 0 else None)
-        for s, marker in zip(summary["saved"], ("s", "D", "^", "v")):
-            xs = [i + 0.3 for i, k in enumerate(ks) if s["likeness"]["all"].get(k, {}).get(which) is not None]
-            ys = [s["likeness"]["all"][k][which] for k in ks if s["likeness"]["all"].get(k, {}).get(which) is not None]
-            ax.scatter(xs, ys, marker=marker, color="#888", s=25, label=f"saved: {s['label'][:38]}")
-        ax.axhline(0.5, color="#999", lw=0.8, ls="--")
-        ax.set_xticks(range(len(ks)), [f"k={k}" for k in ks])
-        ax.set_title(title, fontsize=10)
-    axes[0].set_ylabel("percentile of the top k among\nall far nodes of that side (0.5 = chance)")
-    axes[1].legend(fontsize=6.5, loc="lower left")
+    fig.suptitle("Held-out edges, ROBOKOP RotatE: are the top far nodes at S and at O joined by one training edge?", fontsize=11)
     fig.tight_layout()
     fig.savefig(out, dpi=150, facecolor="white")
     plt.close(fig)
@@ -265,30 +238,30 @@ def compare_runs(runs: dict[str, dict], seed: int = 0, k: str = "10", version: s
 
 
 def figure_graphs(comparison: list[dict], out: Path) -> None:
+    """Top k minus each control, per run and group: one-edge joins, and the likeness of each side's far nodes to the other end."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     labels = [f"{c['run']}\n{c['group']}" for c in comparison]
-    panels = (("joined by one edge", lambda c: c["joins"]["linked"]),
-              ("head side: overlap of Y with O", lambda c: c["head_to_o"]["typed"] if c["head_to_o"] else None),
-              ("tail side: overlap of S' with S", lambda c: c["tail_to_s"]["typed"] if c["tail_to_s"] else None),
-              ("head side: share of Y that stand in for O", lambda c: c["head_to_o"]["stand_in"] if c["head_to_o"] else None),
-              ("tail side: share of S' that stand in for S", lambda c: c["tail_to_s"]["stand_in"] if c["tail_to_s"] else None))
-    fig, axes = plt.subplots(1, len(panels), figsize=(3.3 * len(panels), 4.4))
+    panels = (("joined by one edge\n(share of pairs)", lambda c: c["joins"]["linked"]),
+              ("head side: is Y like O?\n(relation-aware overlap)", lambda c: c["head_to_o"]["typed"] if c["head_to_o"] else None),
+              ("tail side: is S' like S?\n(relation-aware overlap)", lambda c: c["tail_to_s"]["typed"] if c["tail_to_s"] else None))
+    fig, axes = plt.subplots(1, len(panels), figsize=(12, 4.6), sharey=False)
     for ax, (title, pick) in zip(axes, panels):
         for i, c in enumerate(comparison):
             entry = pick(c)
             if entry is None:
                 continue
-            for j, kind in enumerate(("top", "random", "degree")):
-                _errorbar(ax, i + (j - 1) * 0.22, entry[kind], COLOURS[kind], LABELS[kind] if i == 0 else None)
-        ax.set_xticks(range(len(labels)), labels, rotation=90, fontsize=7.5)
-        ax.set_title(title, fontsize=9)
-        ax.set_ylim(bottom=0)
-    axes[0].legend(fontsize=7)
-    fig.suptitle(f"k = {comparison[0]['k']} top far nodes against random and degree-matched far nodes; overlap keeps relation and direction", fontsize=10)
+            for j, kind in enumerate(("random", "degree")):
+                _errorbar(ax, i + (j - 0.5) * 0.25, entry[f"top_minus_{kind}"], COLOURS[kind], f"top minus {LABELS[kind]}" if i == 0 else None)
+        ax.axhline(0, color="#666", lw=0.8)
+        ax.set_xticks(range(len(labels)), labels, rotation=90, fontsize=8)
+        ax.set_title(title, fontsize=9.5)
+    axes[0].set_ylabel("top TracIn far nodes minus control")
+    axes[0].legend(fontsize=7.5)
+    fig.suptitle(f"k = {comparison[0]['k']}: how far the top TracIn far nodes are above random and degree-matched far nodes (95% intervals)", fontsize=10)
     fig.tight_layout()
     fig.savefig(out, dpi=150, facecolor="white")
     plt.close(fig)
@@ -308,7 +281,6 @@ def main(argv: list[str] | None = None) -> None:
     ks = [str(k) for k in heldout["ks"]]
     args.figures.mkdir(parents=True, exist_ok=True)
     figure_joins(summary, args.figures / "middle-edge-joins.png", ks)
-    figure_likeness(summary, args.figures / "middle-edge-likeness.png", ks)
     figure_saved(summary, args.figures / "middle-edge-saved.png", ks)
     figure_unrelated(summary, saved, args.figures / "middle-edge-unrelated.png")
     if args.run:

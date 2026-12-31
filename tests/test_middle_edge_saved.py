@@ -103,7 +103,7 @@ def test_compute_and_page_end_to_end(inputs_dir, tmp_path):
     hj.write_text(json.dumps(heldout))
     sj.write_text(json.dumps(result))
     page.main(["--heldout", str(hj), "--saved", str(sj), "--summary", str(tmp_path / "sum.json"), "--figures", str(tmp_path / "fig")])
-    assert sorted(f.name for f in (tmp_path / "fig").iterdir()) == ["middle-edge-joins.png", "middle-edge-likeness.png", "middle-edge-saved.png",
+    assert sorted(f.name for f in (tmp_path / "fig").iterdir()) == ["middle-edge-joins.png", "middle-edge-saved.png",
                                                                     "middle-edge-unrelated.png"]
     # the comparison across runs: a run with treats-like edges is split in two; one without is a single group
     other = json.loads(json.dumps(heldout))

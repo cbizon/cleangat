@@ -1,252 +1,279 @@
-# Do the loose ends of TracIn join up through one hidden edge?
+# What do TracIn's top edges point to: hidden middle edges or look-alikes?
 
-*Written 31 December 2026. Code: `cleangat.middle_edge` (our RotatE),
+*Code: `cleangat.middle_edge` (held-out edges, our models),
 `cleangat.middle_edge_saved` (the four saved results), `cleangat.middle_edge_page`
 (figures and intervals). Numbers: `data/middle_edge/` in the main checkout.*
 
-> **Caution, 31 December 2026.** The RotatE behind sections 1 to 3 was
-> trained with a leak: any false edge drawn in training that was a held-out
-> edge got redrawn, so held-out edges were never called false
-> (`kge.py`, false edges filtered by every split). On FB15k-237 fixing it
-> takes DistMult from 0.591 to 0.263. The held-out numbers here will be
-> redone on clean models. The source code of the four saved results was not
-> found, so whether they were affected is unknown.
+For a predicted edge S -r-> O, TracIn's top training edges touch S or touch
+O, and rarely link up into a path from S to O. RotatE and DistMult score an
+edge from the vectors of S, O and r alone, so only training edges that share
+one of those can get credit. If the model predicts by likeness, there are two
+ways this could show:
 
-For a predicted edge S -r-> O, TracIn's top training edges all touch S or
-touch O, and rarely link up into a path from S to O. The explanation tested:
-RotatE's score depends only on the vectors of S, O and r, so only training
-edges sharing one of those can get credit. If the model predicts by likeness,
-S gets the edge because some S' that is like S has "S' r O", and S' is like S
-because they share neighbours x. In the chain S - x - S' - O, TracIn can see
-S - x and S' - O but not the middle edge x - S'.
-
-So the question: are the far ends of the top edges at S (the x) and at O (the
-S') joined by one training edge more often than chance?
+- **a hidden middle edge**: S gets the edge because some S' like S has
+  "S' r O", and S' is like S through a shared neighbour x. In the chain
+  S - x - S' - O, TracIn sees S - x and S' - O, but not the middle edge x - S'.
+  If so, the far ends of the top edges at S and at O should be joined by one
+  training edge more often than chance.
+- **look-alikes directly**: a top edge S - Y at S should have Y like O, and a
+  top edge S' - O at O should have S' like S.
 
 ## The answer
 
-- **Barely more than chance, once hubs are allowed for.** For held-out
-  treats-like edges on our RotatE, 22% of pairs of top far nodes are joined
-  by one training edge, against 12% for random far nodes. But it is 20% for far
-  nodes picked to have the same degree, and 19% for far nodes reached by the same
-  relation. The excess over those controls is 2 to 3 points. For edges of
-  other relations there is no excess over any control.
-- **True two-step paths (x = S') almost never happen**: 0.03% of pairs.
-- **The S' are somewhat like S, as claimed.** Among all the nodes linked to
-  O, the top tail-side ones sit at about the 66th percentile of likeness to S
-  (50th is chance). On the head side, the top far nodes are at about the 59th
-  percentile of likeness to O.
-- **So the loose ends do not join through one hidden edge much more than
-  chance.** The likeness is there, but it shows up as many shared neighbours
-  and hubs, not as one edge.
-- **The four saved results agree only partly**, and they cannot be fully
-  checked. Their training graph was not found, and our stand-in holds 50 to
-  64% of the edges they list. Two of the four show more joins than the
-  controls at k = 20 to 50. Three of the four show none at all at k = 5.
-- **The saved scores are not what one-checkpoint RotatE TracIn gives.**
-  There, edges sharing nothing with the prediction score exactly zero. With
-  false edges in both losses they score in the thousands, not the 91,000 or
-  more each saved file shows. Unlike in the saved files, those scores show no
-  preference for edges near S and O. What produced the saved scores is not
-  known.
+- **The far nodes of the top edges look like the other end of the
+  prediction, in every model and graph tested.**
+  - A top far node Y at S shares more neighbours with O than a far node of
+    the same degree does. A top far node S' at O shares more with S.
+  - The amounts are small: 0.6 to 6 points of relation-aware overlap above
+    degree-matched far nodes.
+  - For treats-like edges, the top far nodes have about twice the overlap of
+    random far nodes. But that overlap is only 3 to 7%, and none is a
+    near-copy.
+- **Hidden middle edges add little.** Top far nodes at S and at O are joined
+  by one training edge more often than degree-matched far nodes:
+  - for ROBOKOP treats-like edges, by 3 points with RotatE and 9 points with
+    DistMult;
+  - by 2 points on FB15k-237;
+  - by nothing for other ROBOKOP relations.
 
-## How it was done
+  Two-step paths, where the same node is a far node at both ends, are 0.2%
+  of pairs or fewer.
+- **FB15k-237 gives no better trails.** It has far fewer near-copies than
+  ROBOKOP. There, DistMult's top far nodes are joined less often than on
+  ROBOKOP, and both effects are smaller.
+- **The look-alike reading is partly built into TracIn.** For DistMult, a
+  head-side edge (S, q, Y) gets a TracIn score proportional to
+  Σ w_r·w_q·O·Y on the prediction (S, r, O). That is a dot product of the
+  vectors of Y and O, weighted by the two relations. So TracIn ranks Y by
+  vector likeness to O by construction. What the tests here measure is how
+  far likeness of vectors is likeness in the graph: measurably, but weakly.
+- **A TracIn that credits the middle edge is not worth building.** Showing,
+  for each top far node, the neighbours it shares with the other end is the
+  more direct explanation.
+
+## What was run
+
+**Models.** The clean RotatE and DistMult of ROBOKOP and FB15k-237, trained
+with false edges checked against training edges only.
+- For each model and graph, the learning rate (0.001 or 0.01) was chosen by
+  validation MRR:
+  - ROBOKOP RotatE: rate 0.01, validation MRR 0.399, best epoch 49 of 50.
+  - ROBOKOP DistMult: rate 0.001, MRR 0.245, best epoch 6.
+  - FB15k-237 DistMult: rate 0.001, MRR 0.263, best epoch 22.
+- FB15k-237 RotatE is still training and is not included yet.
+- Each run kept only its best checkpoint. So TracIn here uses one
+  checkpoint: the dot product of the loss gradient of the prediction with
+  that of a training edge, with the learning rate left out.
+- The gradients are computed in closed form and checked against PyTorch
+  Geometric's autograd in `tests/test_middle_edge.py`.
+- Unless section 4 says otherwise, a training edge's loss counts the true
+  edge alone.
+
+**Predictions.** 120 held-out (test) edges per model, drawn at random from
+those that meet two conditions:
+- the model ranks the edge in its top 10 from both ends, against 1,000
+  candidates;
+- both ends have at least 20 training neighbours.
+
+On ROBOKOP, 60 are treats-like (`treats`,
+`treats_or_applied_or_studied_to_treat`, `applied_to_treat`,
+`ameliorates_condition`) and 60 are of other relations. FB15k-237 has no
+treats-like relation, so all 120 are of any relation.
 
 **Terms.**
-- The *head side* of a prediction is its training edges at S. Each has a
-  *far node*, the end that is not S. The *tail side* is the same at O.
+- The *far node* of a training edge at S is its end that is not S, and the
+  same at O.
 - The *top k* far nodes are the first k distinct far nodes, ranked by the
   best TracIn score of any edge to them.
+- *Overlap* of two nodes is the Jaccard overlap of their sets of
+  (relation, direction, neighbour), the project's look-alike measure.
+  Overlap without relation and direction gives the same conclusions.
+- A *stand-in* for O is a far node Y reached from S by the prediction's own
+  relation, (S, r, Y), with an overlap with O of 0.5 or more.
 - For each pair (x at S, S' at O), the first of these that holds is counted:
-  - *same*: x = S', a two-step path S - x - O.
-  - *joined by one edge*: one training edge links x and S', in either
-    direction and of any relation.
-  - *share a neighbour*: x and S' have a common neighbour other than S and O.
-  - *none*.
-- *Likeness* of two nodes is the share of their neighbours they have in
-  common (Jaccard). This ignores relation and direction, unlike the
-  project's twin definition, so that the saved files, whose predicates do
-  not map onto ours, are read the same way.
+  - *same*: x = S'.
+  - *joined by one edge*: one training edge links x and S', of any relation
+    and in either direction.
+  - *share a neighbour*: x and S' share a neighbour other than S and O.
 
-**Controls.** Each control is drawn 10 times from all far nodes on the same
-side, and the share is averaged.
+**Controls.** Each is drawn 10 times from all far nodes on the same side, and
+the results are averaged.
 - *Random*: k distinct far nodes.
-- *Matched on relation*: for each top far node, one reached by an edge of the
-  same relation and direction.
-- *Matched on degree*: for each top far node, one in the same bin of log2 of
+- *Same degree*: for each top far node, one in the same bin of log2 of
   degree.
+- *Same relation*: for each top far node, one reached by the same relation
+  and direction.
 
-A k is used only when both sides have at least 2k far nodes, so a control
-can differ from the top. No matched draw ran short. A *hub* has 1,000 or
-more distinct neighbours: 1,102 nodes of our training graph. The hub-free
-version removes them from both sides.
+A k is used only when both sides have at least 2k far nodes. No matched draw
+ran short.
 
-**Uncertainty.** Intervals are 95% bootstrap intervals over predictions.
-Each prediction's top list stays paired with its controls.
+**Uncertainty.** Intervals are 95% bootstrap intervals over predictions. Each
+prediction's top list stays paired with its controls.
 
-**Our RotatE.** This is the run of [other-models.md](other-models.md): 256
-complex numbers per node, margin 9, rate 0.01, 50 epochs, validation MRR
-0.46. Only its best checkpoint was kept, which is also its last (epoch 50),
-so TracIn here is one checkpoint: the dot product of the two loss gradients,
-with the learning rate left out. The gradients were checked against PyTorch
-Geometric's autograd in `tests/test_middle_edge.py`.
+## 1. Are the top far nodes like the other end, and joined by one edge?
 
-The predictions are 120 held-out (test) edges: 60 treats-like (`treats`,
-`treats_or_applied_or_studied_to_treat`, `applied_to_treat`,
-`ameliorates_condition`) and 60 of other relations. All are chosen at random
-among those the model ranks in its top 10 from both ends, among 1,000
-candidates, and whose two nodes each have at least 20 training neighbours.
-TracIn for the joins uses true edges only. The run took 3 minutes on 8
-Hatteras cores.
+![Top far nodes minus controls: joins, and likeness to the other end](figures/middle-edge-graphs.png)
 
-## 1. Joins on held-out edges
+*For k = 10, the top TracIn far nodes minus random far nodes (grey) and minus
+far nodes of the same degree (green). Left: share of (x, S') pairs joined by
+one training edge. Middle: overlap of the top far nodes at S with O. Right:
+overlap of the top far nodes at O with S. Bars are 95% intervals over
+predictions.*
 
-![Joined by one edge: top far nodes against three controls](figures/middle-edge-joins.png)
+The table gives the levels behind the figure, for k = 10.
 
-*Share of (x, S') pairs joined by one training edge. Dark blue: top k far
-nodes by TracIn. Grey, orange and green: the three controls. Bars are 95%
-intervals over predictions. n is how many predictions had enough far nodes
-for that k.*
+| run, edges | joined: top / random / same degree | Y with O: top / random / same degree | S' with S: top / random / same degree |
+|---|---|---|---|
+| ROBOKOP RotatE, treats-like | 0.231 / 0.121 / 0.200 | 0.041 / 0.018 / 0.020 | 0.068 / 0.033 / 0.045 |
+| ROBOKOP RotatE, other | 0.387 / 0.341 / 0.390 | 0.239 / 0.198 / 0.190 | 0.246 / 0.194 / 0.188 |
+| ROBOKOP DistMult, treats-like | 0.245 / 0.126 / 0.158 | 0.039 / 0.018 / 0.024 | 0.062 / 0.031 / 0.036 |
+| ROBOKOP DistMult, other | 0.268 / 0.314 / 0.255 | 0.127 / 0.144 / 0.095 | 0.194 / 0.169 / 0.171 |
+| FB15k-237 DistMult, all | 0.167 / 0.112 / 0.149 | 0.033 / 0.023 / 0.028 | 0.048 / 0.029 / 0.033 |
 
-| k | top | random | same relation | same degree | top minus same degree |
-|---|---|---|---|---|---|
-| 10, treats-like (n = 60) | 0.224 | 0.125 | 0.194 | 0.197 | +0.026 (+0.005 to +0.047) |
-| 50, treats-like (n = 34) | 0.176 | 0.091 | 0.124 | 0.155 | +0.021 (+0.009 to +0.033) |
-| 10, treats-like, no hubs (n = 56) | 0.181 | 0.098 | 0.155 | 0.162 | +0.019 (0.000 to +0.039) |
-| 10, other relations (n = 60) | 0.357 | 0.357 | 0.364 | 0.379 | −0.022 (−0.062 to +0.020) |
-| 10, other relations, no hubs (n = 34) | 0.123 | 0.059 | 0.106 | 0.091 | +0.032 (−0.016 to +0.087) |
+**Likeness.**
+- Every run and group has its top far nodes above the same-degree control
+  on both sides:
+  - from +0.006 (FB15k-237 DistMult, head side) to +0.057 (ROBOKOP RotatE,
+    other relations, tail side);
+  - every interval excludes zero.
+- The tail side (is S' like S?) is the stronger in every treats-like and
+  FB15k-237 run.
+- Against random far nodes, treats-like top far nodes have about twice the
+  overlap.
+- At k = 50 the same holds, smaller: +0.009 to +0.016 above same degree for
+  treats-like edges.
+- Leaving out hubs (1,000 or more neighbours) changes little.
 
-What this shows:
-- Against random far nodes, the top ones of treats-like predictions are
-  joined almost twice as often. Most of that difference is degree: top far
-  nodes are better connected. The same-degree control closes about three
-  quarters of the gap.
-- What is left, 2 to 3 points, is consistent across k. The top beats the
-  same-degree control in 53% of predictions at k = 10 and 79% at k = 50.
-- For other relations, the top far nodes are no more joined than any
-  control while hubs are allowed. Without hubs, the top shows a small
-  excess, but the intervals include zero.
-- Pairs that share a neighbour are common at every setting: 64% for the top
-  at k = 10 on treats-like edges, 53% random, 66% same degree. True two-step
-  paths (x = S') are 0.03% of top pairs, the same as the controls.
+**Near-copies and relations.**
+- Among treats-like edges, stand-ins are absent: 0 to 0.2% of top far nodes,
+  as in the controls. The drugs and diseases look alike only a little.
+- For other ROBOKOP relations, about a quarter of RotatE's top far nodes are
+  stand-ins, against a fifth of the controls. For DistMult, at S, it is fewer
+  than random (9% against 14%).
+- The top far nodes are reached by the prediction's own relation far more
+  often than chance (treats-like, RotatE: 25% at S against 8%, 45% at O
+  against 21%). Part of that is TracIn itself: an edge with the prediction's
+  relation gets an extra term from the shared relation vector.
 
-## 2. Is it likeness?
+**Joins.**
+- For treats-like ROBOKOP edges, the top far nodes are joined by one edge
+  about twice as often as random far nodes. Most of that is degree: top far
+  nodes are better connected.
+- Above the same-degree control, the excess is:
+  - +0.031 (+0.010 to +0.054) for RotatE;
+  - +0.086 (+0.065 to +0.110) for DistMult, whose top far nodes join about
+    as often as same-relation ones (0.233);
+  - +0.018 (+0.003 to +0.033) for FB15k-237 DistMult;
+  - none for other ROBOKOP relations (−0.002 for RotatE, +0.012 for
+    DistMult).
+- Pooling treats-like and other edges hides this. For ROBOKOP DistMult,
+  pooled top far nodes are joined 26% of the time against 22% for random
+  ones.
+- Two-step paths (x = S') are 0.2% of top pairs or fewer, in every run.
 
-![Likeness of the top far nodes to the other end](figures/middle-edge-likeness.png)
+## 2. FB15k-237: a graph with fewer look-alikes
 
-*Left: for the top k far nodes at O, the percentile of their likeness to S
-among all far nodes at O. Right: the same for far nodes at S and likeness to
-O. 0.5 is chance. Coloured: held-out edges, with 95% intervals. Grey: the four
-saved results, read in the stand-in graph.*
+FB15k-237 is general knowledge. Only 7% of its held-out edges have a
+near-copy to copy from, against 41 to 78% in the biomedical graphs
+([summary](../summary.md)). Clean DistMult scores 0.263 there, the same as
+the similarity lookup.
 
-- Tail side, k = 10: 0.66 (0.61 to 0.70) for treats-like edges and 0.62
-  (0.57 to 0.67) for others. The drugs and genes TracIn ranks highest at O
-  are more like S than most of what links to O.
-- Head side, k = 10: 0.59 (0.56 to 0.63) for treats-like edges. For other
-  relations it is 0.55, and the interval includes chance.
-- So the similarity is there, as the explanation says, but it is moderate.
-  It does not run through single edges between the two sides (section 1).
-- The saved results are high on the head side (0.75 to 0.98 at k = 5). On
-  the tail side they are mixed: 0.21 and 0.32 for the two multiple sclerosis
-  antibodies at k = 5. In our graph those antibodies have 3 and 232 edges,
-  so their likeness to anything there is poorly measured.
+- The top far nodes are like the other end there too, but less: +0.006 at S
+  and +0.015 at O above same degree.
+- They are joined by one edge less often than on ROBOKOP (0.167), and only
+  +0.018 above same degree.
+- So the trails are not better where look-alikes are rarer. They are about
+  as disconnected, and point to look-alikes a little less.
+- RotatE on FB15k-237 will be added when its training finishes.
 
-## 3. Edges that share nothing with the prediction
+## 3. Joins by k, ROBOKOP RotatE
+
+![Joined by one edge: top far nodes against three controls, by k](figures/middle-edge-joins.png)
+
+*ROBOKOP RotatE: share of (x, S') pairs joined by one training edge. Dark
+blue: top k far nodes. Grey, orange and green: random, same relation and same
+degree. The top row uses all far nodes, the bottom row leaves out hubs.
+n is how many predictions had enough far nodes for that k.*
+
+The excess over the same-degree control for treats-like edges is about 3
+points at every k: +0.031 at k = 10 and +0.032 at k = 50. For other
+relations it is about zero at every k.
+
+## 4. Edges that share nothing with the prediction
 
 ![Scores of edges that share nothing with the prediction](figures/middle-edge-unrelated.png)
 
 *Left: the largest positive TracIn score among edges that share no node and
 no relation with the prediction, divided by the largest score at S or O. Blue
-dots: 10 treats-like held-out predictions on our RotatE, in three versions.
-Orange: the four saved results. Right: in three of the saved results, the share
-of these edges that could be a middle edge (one end a neighbour of S, the
-other a neighbour of O), by score decile.*
+dots: 10 treats-like ROBOKOP predictions on clean RotatE, in three versions.
+Orange: the four saved results. Right: in three saved results, the share of
+these edges that could be a middle edge (one end a neighbour of S, the other
+a neighbour of O), by score decile.*
 
-RotatE's TracIn terms: f(h, r, t) = margin − |h·e^{iθ_r} − t|. The loss of a
-true edge is −log σ(f), so dL/df = −σ(−f). For a false edge it is
-−log σ(−f), so dL/df = σ(f). The TracIn score of a training example is
-⟨∇L_prediction, ∇L_example⟩. Each gradient lives only on the rows of its
-triples' heads, tails and relations. So an example scores nonzero only when
-one of its triples shares a row with one of the prediction's triples.
+**The TracIn terms.** RotatE scores f(h, r, t) = margin − |h·e^{iθ_r} − t|.
+- The loss of a true edge is −log σ(f), so its slope is −σ(−f). For a false
+  edge it is −log σ(−f), with slope σ(f).
+- An example's score is ⟨∇L_prediction, ∇L_example⟩.
+- Each gradient lives only on the rows of its triples' heads, tails and
+  relations. So an example scores nonzero only when one of its triples shares
+  a row with one of the prediction's triples.
 
-- With true edges only, sharing S, O or r is required. A middle edge never
-  scores.
-- With a training edge's sampled false edges in its loss, a false edge that
-  lands on S or O makes that edge score.
-- With the prediction's own false edges in its loss, every training edge at
-  one of those false edges' nodes scores, whatever it is.
+**What was computed.** TracIn on ROBOKOP RotatE over all 6.65 million
+training edges, for 10 treats-like predictions, in three versions:
+- true edges only;
+- with each training edge's 4 sampled false edges in its loss;
+- with the prediction's 4 false edges in its loss as well.
 
-This was computed over all 6.65 million training edges, with 4 false edges
-per edge as in training and 4 for the prediction:
-
-| version | edges sharing nothing that score nonzero (of 6.64 M) | in the top 1,000 | middle edges vs other such edges (AUC) |
+| version | edges sharing nothing that score nonzero (of 6.64 M) | of them in the top 1,000 | middle edges against other such edges (AUC) |
 |---|---|---|---|
 | true edges only | 0 | 0 | 0.50 |
-| false edges in the training loss | 70 to 7,288 (median 2,083); almost all negative | 0 | 0.50 |
-| false edges in both losses | 1,437 to 11,863 (median 8,163) | 43 to 870 | 0.50 |
+| false edges in the training loss | 522 to 3,279; almost all negative | 0 (10 in one prediction) | 0.50 |
+| false edges in both losses | 2,739 to 16,287 | 23 to 868 | 0.50 |
 
 *Ranges are over the 10 predictions.*
 
-The saved results look different:
+So in our RotatE, a middle edge never gets credit. False edges give scores to
+edges that share nothing with the prediction, but at random, not to middle
+edges.
+
+**The saved results look different.**
 - Of the roughly 95,000 distinct edges in each "treats" file, 91,000 to
-  94,000 share nothing with the prediction, and every one scores above zero.
-  Their largest score is about 3% of the largest at O.
-- Two files with the same disease (Ublituximab and Alemtuzumab for
-  relapsing-remitting multiple sclerosis) share 59,837 edges. Their scores on
-  those edges have a rank correlation of 0.51. The Norfloxacin file against
-  either has a rank correlation of 0.14.
-- Among those edges, the ones that could be middle edges score higher than
-  the rest: AUC 0.79, 0.57 and 0.62 for the three "treats" files. Edges with
-  either end next to S or O also score higher, though less so (0.61, 0.51,
-  0.56).
-- The Miglustat file holds only 9,094 edges. Every edge in it that shares
-  nothing with the prediction joins a neighbour of S to a neighbour of O. It
-  seems to have been scored only on the paths of length three, so it cannot
-  be compared this way.
+  94,000 share nothing with the prediction. All of them score above zero, at
+  about 3% of the largest score at O.
+- Among those edges, possible middle edges score higher than the rest: AUC
+  0.79, 0.57 and 0.62.
+- The two files for the same disease share 59,837 edges, and their scores on
+  them have a rank correlation of 0.51.
+- The Miglustat file holds only edges on paths of length three, so it cannot
+  be read this way.
 
-So false edges, at the rate used in training, do not reproduce the saved
-files:
-- They give too few edges sharing nothing a nonzero score.
-- They show no preference for middle edges.
+False edges at the training rate reproduce neither the number of these edges
+nor their preference for middle edges. What produced them is unknown (see
+section 5).
 
-Other possibilities fit what the files show, and none was tested:
-- many more false edges, or false edges redrawn at each of many checkpoints;
-- a regularisation term over the whole embedding table in the prediction's
-  gradient, which would give every training edge a nonzero score;
-- a model with parameters shared across nodes, or with message passing.
-
-The cross-file correlation says the score of an edge sharing nothing depends
-on the prediction, and more alike for two predictions with the same disease.
-So a term that is the same for every prediction does not explain it alone.
-
-## 4. The four saved results
+## 5. The four saved results
 
 ![Joins in the four saved results, in the stand-in graph](figures/middle-edge-saved.png)
 
-*As in figure 1, one panel per saved result, without intervals: one
-prediction each. Ublituximab has only 12 scored far nodes at S, so only
-k = 5 can be tested.*
+*As figure 3, one panel per saved result, without intervals: one prediction
+each. Ublituximab has only 12 scored far nodes at S, so only k = 5 can be
+tested.*
 
 **What the files are.** Searched read-only: `trac`, `t2`,
 `SimplePredictions`, `protoroborotor`, `TracIn`, other projects under
-`~/Projects/experiments`, the vault, and Hatteras.
-- `trac` and `t2` hold only the outputs and viewers. `TracIn` is a clone of
-  the authors' image-classification repository.
-- `protoroborotor` trains PyTorch Geometric RotatE on ROBOKOP slices with
-  50 numbers per node and one false edge per true one. Its only slice on disk
-  is chemical–disease, which covers 21 to 45% of the files' edges.
-- Its edge maps number predicates differently from the files, and
-  differently between the "treats" files and the Miglustat file. So the
-  three "treats" files and the Miglustat file come from at least two
-  different graphs.
-- The cleangat README says the TracIn graph was built with SimplePredictions'
-  `multi_filter_1`. That is the filter our graph reimplements, applied to a
-  later ROBOKOP build.
-- **The code, model and training graph that produced the files were not
-  found.**
+`~/Projects/experiments`, the vault and Hatteras.
+- `trac` and `t2` hold only the outputs and their viewers. `TracIn` is a
+  clone of the authors' image-classification repository.
+- The three "treats" files number predicates one way (`treats` is
+  `predicate:27`) and the Miglustat file another (`predicate:38`). So they
+  come from at least two graphs.
+- `protoroborotor` trains PyTorch Geometric RotatE on ROBOKOP slices. Its
+  only slice on disk numbers predicates differently again.
+- **The source code, model and training graph were not found, so whether
+  they were affected by the false-edge leak is unknown.**
 
-**Stand-in.** Our graph (all three splits), matched by CURIE, plus every edge
-listed in the file.
+**Stand-in graph.** Our filtered ROBOKOP 1.0.5 (all three splits), matched by
+CURIE, plus every edge listed in the file.
 
 | file | distinct edges | nodes in our graph | edges in our graph | edges in the full ROBOKOP 1.0.5 dump |
 |---|---|---|---|---|
@@ -257,98 +284,87 @@ listed in the file.
 
 *An edge counts as present when its two nodes share any edge in that graph.*
 
-**Joins.** These are mixed:
-- At k = 5, the top far nodes are never joined by one edge in three of the
-  files; the controls give 4 to 18%. In the two multiple sclerosis files those
-  pairs instead share neighbours (92 to 96%). The Norfloxacin file has 16%,
-  inside the range of its controls (4 to 21%).
-- The Alemtuzumab file shows more joins than every control at k = 20 and 50
-  (0.30 and 0.26, against at most 0.20). The Miglustat file does at k = 50
-  (0.33 against at most 0.19), but not at k = 20.
-- The Norfloxacin file is at the level of the random and same-relation
-  controls.
-- Edges missing from the stand-in can only lower the joined shares. They
-  lower the controls too, so the comparison is less affected than the
-  levels.
+**Likeness.** Head side, overlap of the top 10 far nodes at S with O, with
+random and same-degree far nodes:
 
-## 5. The best completed paths, read
+| file | top | random | same degree |
+|---|---|---|---|
+| Norfloxacin | 0.071 | 0.016 | 0.035 |
+| Alemtuzumab | 0.077 | 0.016 | 0.020 |
+| Ublituximab (k = 5) | 0.068 | 0.041 | 0.047 |
+| Miglustat | 0.014 | 0.016 | 0.011 |
 
-The paths below go S - x - S' - O through the top 20 far nodes at each end,
-ordered by the sum of the two ranks. The ranks (x, S') are shown. The middle
-edge comes from the stand-in graph.
+- So in three of the four files, the top far nodes at S are more like O than
+  the controls are. In Miglustat they are not.
+- On the tail side (S' like S), only Norfloxacin is clearly above (0.099
+  against 0.040 and 0.052).
+- The two antibodies have 3 and 232 edges in our graph, so their likeness to
+  anything is poorly measured.
 
-**Ublituximab → relapsing-remitting multiple sclerosis**
-- (1, 8) Ublituximab studied for primary progressive MS; Evobrutinib
-  studied for it; Evobrutinib studied for RRMS.
-- (2, 7) Ublituximab studied for MS; Ceralifimod studied for MS and for RRMS.
-- (1, 9) Ublituximab studied for primary progressive MS; fingolimod studied
-  for it; fingolimod treats RRMS.
-- (7, 1) Ublituximab studied for follicular lymphoma; IFNAR2 is a target for
-  follicular lymphoma and for RRMS.
+**Joins.**
+- At k = 5, three files never join their top far nodes by one edge, against
+  4 to 18% for the controls. In the two multiple sclerosis files those pairs
+  share neighbours instead (92 to 96%).
+- Alemtuzumab joins more than every control at k = 20 and 50 (0.30 and 0.26,
+  against at most 0.20). Miglustat does at k = 50 (0.33 against at most
+  0.19).
+- Missing edges in the stand-in lower both the top and the controls.
 
-**Norfloxacin → streptococcal pneumonia**
-- (2, 4) Norfloxacin treats Klebsiella pneumonia; Linezolid studied for it;
-  Linezolid treats streptococcal pneumonia.
-- (1, 7) Norfloxacin treats Pseudomonas pneumonia; Trovafloxacin treats it
-  and streptococcal pneumonia.
-- (3, 5) Norfloxacin treats osteomyelitis; erythromycin estolate treats it
-  and streptococcal pneumonia.
+**The best completed paths**, S - x - S' - O through the top 20 far nodes at
+each end, ordered by the sum of the two ranks (shown). The middle edge comes
+from the stand-in graph.
+- Ublituximab → RRMS:
+  - (1, 8) Ublituximab studied for primary progressive MS; Evobrutinib
+    studied for it and for RRMS.
+  - (2, 7) Ublituximab studied for MS; Ceralifimod studied for MS and RRMS.
+  - (7, 1) Ublituximab studied for follicular lymphoma; IFNAR2 a target for
+    it and for RRMS.
+- Norfloxacin → streptococcal pneumonia:
+  - (2, 4) Norfloxacin treats Klebsiella pneumonia; Linezolid studied for it
+    and treats streptococcal pneumonia.
+  - (1, 7) Norfloxacin treats Pseudomonas pneumonia; Trovafloxacin treats it
+    and streptococcal pneumonia.
+- Alemtuzumab → RRMS:
+  - (1, 7) Alemtuzumab studied for secondary progressive MS; fingolimod
+    studied for it and treats RRMS.
+  - (3, 8) Alemtuzumab studied for neuromyelitis optica; Eculizumab treats it
+    and is studied for RRMS.
+- Miglustat → Gaucher disease:
+  - (4, 7) Miglustat studied for "liver disorder"; Eliglustat studied for it
+    and treats Gaucher disease.
+  - (10, 1) Miglustat causes diarrheal disease; the gene SI has that
+    phenotype and is a target for Gaucher disease.
 
-**Alemtuzumab → relapsing-remitting multiple sclerosis**
-- (1, 7) Alemtuzumab studied for secondary progressive MS; fingolimod
-  studied for it; fingolimod treats RRMS.
-- (1, 9) Same, through human interferon beta.
-- (3, 8) Alemtuzumab studied for neuromyelitis optica; Eculizumab treats it
-  and is studied for RRMS.
-
-**Miglustat → Gaucher disease**
-- (4, 7) Miglustat studied for "liver disorder"; Eliglustat studied for it;
-  Eliglustat treats Gaucher disease.
-- (4, 11) Same, through Imiglucerase.
-- (10, 1) Miglustat causes diarrheal disease; the gene SI is linked to it by
-  `has_phenotype`; SI is a target for Gaucher disease.
-- (12, 3) Miglustat studied for splenomegaly; GAA has the phenotype; GAA is a
-  target for Gaucher disease.
-
-**Do they read as explanations?** As analogies, mostly yes:
-- "Another drug for a closely related disease also treats this one" is a
-  sensible reason to expect the edge, and the antibiotic and MS paths read
-  that way.
-- They explain why the edge is plausible from similar drugs. They do not say
-  how the drug works.
-
-Some go through generic or odd links:
-- Ublituximab via follicular lymphoma and IFNAR2.
-- Miglustat's best paths to the two other Gaucher drugs run through "liver
-  disorder", not through glucosylceramide or the enzyme.
-- The SI path rests on Miglustat's gut side effects, not on why it treats
-  Gaucher disease.
+**Do they read as explanations?**
+- As analogies, mostly yes: another drug for a closely related disease
+  treats this one too.
+- They say why the edge is plausible, not how the drug works.
+- Some run through generic or odd links:
+  - Ublituximab via follicular lymphoma and IFNAR2;
+  - Miglustat to the other Gaucher drugs via "liver disorder";
+  - the SI path via Miglustat's gut side effects.
 
 ## Is a TracIn that credits the middle edge worth building?
 
-On this evidence, no:
-- Top far nodes are joined by a middle edge only 2 to 3 points more often
-  than far nodes of the same degree. So most middle edges such a method
-  found would be there for random far nodes of the same degree too.
-- The likeness that drives the prediction shows up mostly as shared
-  neighbours and hubs, not single edges.
-- A more direct explanation would show, for each top S', the neighbours it
-  shares with S. That is the likeness itself, and it can be read off the
-  graph without new attribution machinery.
+No:
+- Top far nodes are joined by a middle edge only 2 to 9 points more often
+  than far nodes of the same degree, and only for treats-like and FB15k-237
+  edges. Most middle edges such a method found would be there for random far
+  nodes of the same degree too.
+- What the top far nodes do show, consistently, is likeness to the other end
+  of the prediction.
+- Listing, for each top far node, the neighbours it shares with the other end
+  shows that likeness directly. It needs no new attribution method.
 
 ## What remains unknown
 
-- **What produced the saved results**: the model, code, training graph and
-  checkpoints. With them, the nonzero scores of edges sharing nothing could
-  be settled by recomputing a few predictions, which takes minutes with
-  `cleangat.middle_edge`.
-- **Whether more checkpoints change it.** Only the final checkpoint of our
-  RotatE exists. TracIn over several checkpoints weights early training,
+- **What produced the saved results**: their code, model, training graph and
+  checkpoints.
+- **Whether earlier checkpoints change it.** Only the best checkpoint of each
+  model exists. TracIn over several checkpoints would weight early training,
   when vectors are less settled.
-- **Whether DistMult, or a model with message passing, behaves differently.**
-  A model with message passing could credit middle edges directly. Another
-  session is running TracIn on DistMult.
-- **How joins depend on how well the edge is predicted.** All 120 held-out
-  edges were ranked in the top 10.
-- **Other false-edge settings**: more false edges, or ones redrawn per
-  checkpoint, were not tried.
+- **RotatE on FB15k-237**, still training.
+- **How it depends on how well an edge is predicted.** Every prediction here
+  was ranked in the top 10 from both ends.
+- **More or redrawn false edges**, as a possible source of the saved results'
+  scores on edges that share nothing, were not tried.
