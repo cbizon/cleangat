@@ -8,12 +8,12 @@
 #
 # From the checkout on the login node:
 #   slurm/hatteras/path-rules.sh count GRAPH INPUTS SHARDS            # counts, and collapsed counts where excluded/<graph>.npy exists
-#   slurm/hatteras/path-rules.sh predict GRAPH INPUTS SHARDS RUN      # needs counts.npz; RUN is a DistMult run directory
+#   slurm/hatteras/path-rules.sh predict GRAPH INPUTS SHARDS RUN [SETS]   # needs counts.npz; RUN is a DistMult run directory, SETS main or controls
 #   slurm/hatteras/path-rules.sh overlap GRAPH INPUTS SHARDS          # best stand-in overlap of 30,000 edges of each split
 set -euo pipefail
 
 ROOT=${ROOT:-/home/bizon/cleangat/distmult-rules}
-STAGE=${1:-} GRAPH=${2:-} INPUTS=${3:-} SHARDS=${4:-} RUN=${5:-}
+STAGE=${1:-} GRAPH=${2:-} INPUTS=${3:-} SHARDS=${4:-} RUN=${5:-} SETS=${6:-main}
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=$ROOT/$GRAPH
 [[ -n $SHARDS ]] || { echo "usage: $0 count|predict|overlap GRAPH INPUTS SHARDS [RUN]" >&2; exit 2; }
@@ -40,14 +40,15 @@ count)
   ;;
 predict)
   [[ -n $RUN ]] || { echo "predict needs a DistMult run directory" >&2; exit 2; }
-  FIT_SHARDS=8
+  FIT_SHARDS=8 SUFFIX=
+  [[ $SETS == main ]] || SUFFIX=_$SETS
   fitted=$(sbatch --parsable --job-name="pr-$GRAPH-fit" --output="$ROOT/logs/%x-%A_%a.out" --array="0-$((FIT_SHARDS - 1))" --cpus-per-task=1 --mem=24G \
-    "$HERE/path-rules.sbatch" fit --inputs-dir="$INPUTS" --shards-dir="$OUT/fit" --num-shards=$FIT_SHARDS --counts="$OUT/counts.npz" --checkpoint-of="$RUN")
+    "$HERE/path-rules.sbatch" fit --inputs-dir="$INPUTS" --sets="$SETS" --shards-dir="$OUT/fit$SUFFIX" --num-shards=$FIT_SHARDS --counts="$OUT/counts.npz" --checkpoint-of="$RUN")
   AFTER=(--dependency="afterok:$fitted")
   for split in valid test; do
     MERGE_ARGS=(--split=$split)
-    sharded "$split" "$OUT/predict_$split" merge-ranks "$OUT/ranks_$split.npz" predict --split=$split --counts="$OUT/counts.npz" --checkpoint-of="$RUN" \
-      --fitted-dir="$OUT/fit" --fitted-shards=$FIT_SHARDS
+    sharded "$split" "$OUT/predict_$split$SUFFIX" merge-ranks "$OUT/ranks_$split$SUFFIX.npz" predict --sets="$SETS" --split=$split --counts="$OUT/counts.npz" --checkpoint-of="$RUN" \
+      --fitted-dir="$OUT/fit$SUFFIX" --fitted-shards=$FIT_SHARDS
   done
   ;;
 overlap)

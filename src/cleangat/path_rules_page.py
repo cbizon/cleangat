@@ -22,7 +22,6 @@ from cleangat.no_twins import by_overlap
 from cleangat.synthesis import BLUE, GREY, GRID, INK, MUTED, ORANGE, PURPLE, _save, _style, _title, midpoints
 
 SAMPLE = 30_000
-SET_NAMES = ("counting", "counting_lift", "distmult", "shuffled")
 SHUFFLES = 20
 GOOD_CONFIDENCE = 0.1  # "good" for a proposal made without looking at the graph
 PER_HEAD = (1, 2, 3, 5, 10, 20, 50)
@@ -31,7 +30,6 @@ PROPOSED = (10, 30, 100, 300, 1000, 3000)
 PAPER_KEPT = 3900 / 60020  # Yang et al. keep this share of possible two-step rules by closeness, then rank them by counted confidence
 PREDICTIONS = (1_000, 3_000, 10_000, 30_000, 100_000)
 LISTED = {"train": 100, "lift": 5.0, "held_out_lift": 5.0, "kept_when_collapsed": 0.5}
-SAME_FACT = 0.5  # two relations joined by a one-step rule at least this confident record much the same fact
 
 
 def sampled_edges(num_edges: int, sample: int = SAMPLE, seed: int = 0) -> np.ndarray:
@@ -65,18 +63,24 @@ def summarise(reciprocal: np.ndarray, overlap: np.ndarray, sample: np.ndarray, b
             "gain": gain(reciprocal - base), "gain_no_twin": gain((reciprocal - base)[sample][~twin]), "gain_no_stand_in": gain((reciprocal - base)[sample][nothing])}
 
 
-def score_table(ranked: dict[str, np.ndarray], sample: np.ndarray, overlap: np.ndarray, others: dict[str, np.ndarray]) -> dict:
+def score_table(ranked: dict[str, np.ndarray], sample: np.ndarray, overlap: np.ndarray, others: dict[str, np.ndarray], sets: str = "main") -> dict:
     """Every column of a ``path_rules`` rank file, and ``others`` (ranks (edges, 2) by name), summarised.
 
     Keys are ``distmult``, ``<set>/<size>/<aggregation>`` for rules alone and
     ``<set>/<size>/<aggregation>+<mix>`` for rules added to DistMult.
     """
-    names = ["/".join(map(str, c)) for c in path_rules.configurations(list(SET_NAMES))]
+    names = ["/".join(map(str, c)) for c in path_rules.configurations(list(path_rules.SET_NAMES[sets]))]
     columns = ["distmult"] + names + [f"{name}+{mix}" for mix in path_rules.MIXES for name in names]
     if ranked["rank"].shape[2] != len(columns):
         raise ValueError(f"The rank file has {ranked['rank'].shape[2]} scores, expected {len(columns)}")
     base = (1.0 / ranked["rank"][:, :, 0]).mean(axis=1)
     out = {name: summarise((1.0 / ranked["rank"][:, :, i]).mean(axis=1), overlap, sample, base) for i, name in enumerate(columns)}
+    for name in names:  # which relations the gain on edges with no twin comes from, for the mix that is best there
+        best = max((f"{name}+{mix}" for mix in path_rules.MIXES), key=lambda mixed: out[mixed]["no_twin"])
+        change = ((1.0 / ranked["rank"][:, :, columns.index(best)]).mean(axis=1) - base)[sample]
+        without = overlap < TWIN_OVERLAP
+        out[best]["no_twin_by_relation"] = {str(r): [int((without & (ranked["rel"][sample] == r)).sum()), float(change[without & (ranked["rel"][sample] == r)].mean())]
+                                            for r in np.unique(ranked["rel"][sample][without])}
     out |= {name: summarise((1.0 / rank).mean(axis=1), overlap, sample, base) for name, rank in others.items()}
     reached = ranked["reached"]
     twin = overlap >= TWIN_OVERLAP
@@ -160,7 +164,7 @@ def quality(counts: dict[str, np.ndarray], weights: np.ndarray, node_square: np.
     a, r = np.divmod(np.arange(2 * num_relations**2), num_relations)
     pairs = np.isin(a // 2, big) & np.isin(r, big) & (a // 2 != r)
     confidence = counts["one_train"] / np.maximum(counts["one_body"], 1)
-    good = (confidence >= SAME_FACT) & (counts["one_train"] >= path_rules.MIN_SUPPORT)
+    good = (confidence >= path_rules.SAME_FACT) & (counts["one_train"] >= path_rules.MIN_SUPPORT)
     one = lambda w: auc(path_rules.one_step_closeness(w)[a[pairs] // 2, r[pairs]], good[pairs])
     out["one_step"] = {"pairs": int(pairs.sum()), "good": int((good & pairs).sum()), "distmult": one(weights), "shuffled": spread([one(w) for w in shuffled])}
 
@@ -204,7 +208,7 @@ def quality(counts: dict[str, np.ndarray], weights: np.ndarray, node_square: np.
     precision, repeats = proposed(weights)
     control = [proposed(w)[0] for w in shuffled]
     # the same without compositions that hold the head itself or a relation recording its fact
-    same = same_fact(counts, num_relations)
+    same = path_rules.same_fact(counts, num_relations)
     new = ~(same[lo, r] | same[hi, r])
     lo, hi, r, best, has_head = lo[new], hi[new], r[new], best[new], has_head[new]
     without, control_without = proposed(weights)[0], [proposed(w)[0] for w in shuffled]
@@ -219,13 +223,6 @@ def collapse(table: dict[str, np.ndarray], collapsed: dict[str, np.ndarray], num
     key = path_rules.pack_key(table["a"], table["b"], table["r"], num_relations)
     at = np.minimum(np.searchsorted(collapsed["key"], key), len(collapsed["key"]) - 1)
     return np.where(collapsed["key"][at] == key, collapsed["train"][at] / np.maximum(collapsed["body"][at], 1), 0)
-
-
-def same_fact(counts: dict[str, np.ndarray], num_relations: int) -> np.ndarray:
-    """(R, R) whether two relations record much the same fact: one implies the other, in some direction, on at least ``SAME_FACT`` of its pairs."""
-    confidence = np.where(counts["one_train"] >= path_rules.MIN_SUPPORT, counts["one_train"] / np.maximum(counts["one_body"], 1), 0)
-    implies = confidence.reshape(num_relations, 2, num_relations).max(axis=1) >= SAME_FACT
-    return implies | implies.T | np.eye(num_relations, dtype=bool)
 
 
 def filters(table: dict[str, np.ndarray], collapsed_confidence: np.ndarray, same: np.ndarray) -> dict[str, np.ndarray]:
@@ -256,7 +253,7 @@ def convincing(counts: dict[str, np.ndarray], collapsed: dict[str, np.ndarray], 
     num_relations = len(names)
     table = full_table(counts, num_relations)
     after = collapse(table, collapsed, num_relations)
-    masks = filters(table, after, same_fact(counts, num_relations))
+    masks = filters(table, after, path_rules.same_fact(counts, num_relations))
     passed = np.flatnonzero(np.logical_and.reduce(list(masks.values())))
     near = path_rules.closeness(weights)[table["a"] // 2, table["b"] // 2, table["r"]]
     place = np.zeros(len(near))  # the share of its head's rules DistMult puts above it
@@ -432,6 +429,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--saved-distmult", type=Path, default=None, help="the rank file cleangat.evaluate wrote for the same checkpoint, to check ours against")
     sub.add_argument("--lookup", type=Path, default=None, help="the similarity lookup's rank file for the same split")
     sub.add_argument("--output", type=Path, required=True)
+    sub.add_argument("--sets", default="main", choices=sorted(path_rules.SET_NAMES))
     sub = commands.add_parser("quality")
     sub.add_argument("--graph-dir", type=Path, required=True, help="holds counts.npz, weights.npz and, to list rules, counts_collapsed.npz")
     sub.add_argument("--inputs-dir", type=Path, default=None, help="the graph, to list its most convincing rules")
@@ -464,7 +462,7 @@ def main(argv: list[str] | None = None) -> None:
                     raise ValueError(f"{args.saved_distmult} ranks other edges")
             agree = float((saved["ranks"] == ranked["rank"][:, :, 0]).mean())
         lookup = {} if args.lookup is None else {"lookup": similarity_ranks(args.lookup)["ranks"]}
-        result = score_table(ranked, sample, overlap, lookup) | {"agreement_with_evaluate": agree}
+        result = score_table(ranked, sample, overlap, lookup, args.sets) | {"agreement_with_evaluate": agree}
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result) + "\n")
         print(json.dumps({k: v for k, v in result.items() if k != "scores"}, indent=1), flush=True)

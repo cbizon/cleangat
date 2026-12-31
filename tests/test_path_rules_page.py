@@ -51,7 +51,7 @@ def test_scores_command(inputs, tmp_path):
     path_rules_page.main([*command, "--saved-distmult", str(tmp_path / "saved.npz")])
     result = json.loads((tmp_path / "out.json").read_text())
     assert result["agreement_with_evaluate"] == 1.0
-    column = 1 + 48 + path_rules.configurations(list(path_rules_page.SET_NAMES)).index(("distmult", 20, "paths"))
+    column = 1 + 48 + path_rules.configurations(list(path_rules.SET_NAMES["main"])).index(("distmult", 20, "paths"))
     assert result["scores"]["distmult/20/paths+0.3"]["mrr"] == pytest.approx((1 / rank[:, :, column]).mean())
     path_rules_page.main(command)
     assert json.loads((tmp_path / "out.json").read_text())["agreement_with_evaluate"] is None
@@ -138,16 +138,16 @@ def test_collapse_and_same_fact():
     np.testing.assert_allclose(path_rules_page.collapse(table, collapsed, 2), [0.5, 0])
     counts = {"one_train": np.zeros(8), "one_body": np.full(8, 30.0)}
     counts["one_train"][3] = 25  # signed relation 1 (relation 0 backwards) implies relation 1
-    assert path_rules_page.same_fact(counts, 2).all()
+    assert path_rules.same_fact(counts, 2).all()
     counts["one_train"][3] = 5
-    assert path_rules_page.same_fact(counts, 2).tolist() == [[True, False], [False, True]]
+    assert path_rules.same_fact(counts, 2).tolist() == [[True, False], [False, True]]
 
 
 def test_figures(inputs, mined, tmp_path, monkeypatch):
     monkeypatch.setattr(path_rules_page, "head_auc", lambda table, score, by: path_rules_page.auc(score, by >= np.quantile(by, 0.9)))
     path_rules_page.main(["quality", "--graph-dir", str(mined), "--inputs-dir", str(mined)])
     rng = np.random.default_rng(0)
-    ranked = {"rank": rng.integers(1, 9, (400, 2, 1 + 48 * 6)), "reached": np.ones((400, 2), dtype=bool)}
+    ranked = {"rank": rng.integers(1, 9, (400, 2, 1 + 48 * 6)), "reached": np.ones((400, 2), dtype=bool), "rel": rng.integers(0, 3, 400)}
     scores = path_rules_page.score_table(ranked, np.arange(400), rng.random(400), {"lookup": ranked["rank"][:, :, 3]})
     for graph in ("robokop", "fb15k237"):
         (tmp_path / "data" / graph).mkdir(parents=True)

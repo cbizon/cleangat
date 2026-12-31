@@ -51,6 +51,7 @@ COUNTS = ("body", "expected", "reach", "train", "valid", "test")
 MIN_RELATION_EDGES = 100  # a relation with fewer training edges is in no rule: its weights and its counts are both noise
 MIN_SUPPORT = 20  # training edges a rule must explain
 UNSEEN = 5  # added to the body when a rule's confidence is used as a weight, so a rule seen a few times does not outrank one seen often
+SAME_FACT = 0.5  # two relations joined by a one-step rule at least this confident record much the same fact
 SET_SIZES = (5, 20, 100)  # rules kept per head relation
 AGGREGATIONS = ("max", "noisy_or", "paths", "fitted")
 MIXES = (0.3, 1.0, 3.0, 10.0, 30.0)  # weight of the rules' score when added to DistMult's
@@ -277,20 +278,46 @@ def top_rules(table: dict[str, np.ndarray], score: np.ndarray, per_head: int, rn
     return order[place < per_head], place[place < per_head]
 
 
-def rule_sets(table: dict[str, np.ndarray], weights: np.ndarray, seed: int = 0, per_head: int = max(SET_SIZES)) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+def same_fact(counts: dict[str, np.ndarray], num_relations: int) -> np.ndarray:
+    """(R, R) whether two relations record much the same fact: one implies the other, in some direction, on at least ``SAME_FACT`` of its pairs."""
+    confidence = np.where(counts["one_train"] >= MIN_SUPPORT, counts["one_train"] / np.maximum(counts["one_body"], 1), 0)
+    implies = confidence.reshape(num_relations, 2, num_relations).max(axis=1) >= SAME_FACT
+    return implies | implies.T | np.eye(num_relations, dtype=bool)
+
+
+# The sets ranked together in one run. "main" compares the methods; "controls" asks whether one shuffle was unlucky, and
+# whether what rules add is still copying: "new" has only rules whose body does not hold the head's own fact, "repeats" only those that do.
+SET_NAMES = {"main": ("counting", "counting_lift", "distmult", "shuffled"), "controls": ("shuffled_1", "shuffled_2", "shuffled_3", "shuffled_4", "new", "repeats")}
+
+
+def rule_sets(table: dict[str, np.ndarray], weights: np.ndarray, kind: str = "main", same: np.ndarray | None = None, seed: int = 0,
+              per_head: int = max(SET_SIZES)) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """The rules each method puts first for every head relation.
 
     Every method chooses from the same table and its rules are weighted alike,
     by counted confidence, so the sets differ only in which rules are chosen.
     ``shuffled`` gives each relation another relation's trained weights.
+    ``new`` and ``repeats`` are chosen by lift, and need ``same_fact``.
     """
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng([seed, 1] if kind == "controls" else seed)
     big = np.unique(np.concatenate([table["a"] // 2, table["b"] // 2, table["r"]]))
-    shuffled = weights.copy()
-    shuffled[big] = weights[rng.permutation(big)]
     near = lambda w: closeness(w)[table["a"] // 2, table["b"] // 2, table["r"]]
-    chosen_by = {"counting": table["train"] / (table["body"] + UNSEEN), "counting_lift": table["lift"], "distmult": near(weights), "shuffled": near(shuffled)}
-    return {name: top_rules(table, score, per_head, rng) for name, score in chosen_by.items()}
+
+    def shuffled():
+        out = weights.copy()
+        out[big] = weights[rng.permutation(big)]
+        return near(out)
+
+    if kind == "main":
+        by_shuffle = shuffled()
+        chosen_by = {"counting": table["train"] / (table["body"] + UNSEEN), "counting_lift": table["lift"], "distmult": near(weights), "shuffled": by_shuffle}
+        return {name: top_rules(table, score, per_head, rng) for name, score in chosen_by.items()}
+    out = {name: top_rules(table, shuffled(), per_head, rng) for name in SET_NAMES["controls"][:4]}
+    repeats = same[table["a"] // 2, table["r"]] | same[table["b"] // 2, table["r"]]
+    for name, wanted in (("new", ~repeats), ("repeats", repeats)):
+        rows, place = top_rules(table, np.where(wanted, table["lift"], -1.0), per_head, rng)
+        out[name] = rows[wanted[rows]], place[wanted[rows]]
+    return out
 
 
 # ---------------------------------------------------------------- rules as a predictor
@@ -513,6 +540,7 @@ def main(argv: list[str] | None = None) -> None:
             sub.add_argument("--fitted-dir", type=Path, required=True, help="the shards fit wrote")
             sub.add_argument("--fitted-shards", type=int, default=1)
         if name in ("fit", "predict"):
+            sub.add_argument("--sets", default="main", choices=sorted(SET_NAMES))
             sub.add_argument("--counts", type=Path, required=True)
             sub.add_argument("--checkpoint-of", type=Path, required=True, help="a DistMult run directory")
         if name in ("merge", "merge-ranks"):
@@ -541,7 +569,7 @@ def main(argv: list[str] | None = None) -> None:
         counts = load_arrays(args.counts)
         vectors, weights = load_relation_weights(best_checkpoint(args.checkpoint_of))
         table = rule_table(counts, num_relations, counts["edges_train"], MIN_SUPPORT)
-        sets = rule_sets(table, weights)
+        sets = rule_sets(table, weights, args.sets, same_fact(counts, num_relations))
         rules = head_rules(table, sets, num_relations)
         if args.command == "fit":
             fitted = fit_rules(triples, num_nodes, num_relations, rules, sorted(rules)[args.shard :: args.num_shards])

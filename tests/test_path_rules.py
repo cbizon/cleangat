@@ -268,3 +268,13 @@ def test_commands_end_to_end(tmp_path, model, monkeypatch, capsys):
     torch.save({"kind": "gat"}, tmp_path / "other.pt")
     with pytest.raises(ValueError, match="not a DistMult"):
         path_rules.load_relation_weights(tmp_path / "other.pt")
+
+
+def test_control_sets():
+    table = small_table(random_graph(9))
+    same = np.eye(R, dtype=bool)
+    sets = path_rules.rule_sets(table, np.random.default_rng(0).normal(size=(R, 8)), "controls", same, per_head=5)
+    assert tuple(sets) == path_rules.SET_NAMES["controls"]
+    repeats = (table["a"] // 2 == table["r"]) | (table["b"] // 2 == table["r"])
+    assert repeats[sets["repeats"][0]].all() and not repeats[sets["new"][0]].any() and len(sets["new"][0])
+    assert set(sets["shuffled_1"][0]) != set(sets["shuffled_2"][0])
