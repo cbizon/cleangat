@@ -51,7 +51,7 @@ for graph in robokop hetionet ogbl_biokg primekg fb15k237; do
     robokop) inputs=/home/bizon/cleangat/other-models/inputs; kge_epochs=50; gat_epochs=20; free_epochs=50 ;;
     hetionet) kge_epochs=165; gat_epochs=30; free_epochs=100; gat_cpus=32 ;;
     ogbl_biokg) kge_epochs=80; gat_epochs=20; free_epochs=60 ;;
-    primekg) inputs=/home/bizon/cleangat/primekg/inputs; kge_epochs=91; gat_epochs=20; free_epochs=60 ;;
+    primekg) inputs=/home/bizon/cleangat/primekg/inputs/primekg; kge_epochs=91; gat_epochs=20; free_epochs=60 ;;
     fb15k237) kge_epochs=600; gat_epochs=200; free_epochs=600; gat_cpus=32; every=(--eval-every=5 --checkpoint-every=5) ;;
   esac
   for model in distmult rotate; do
