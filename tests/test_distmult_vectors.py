@@ -220,3 +220,24 @@ def test_every_job_runs_end_to_end(lipid_inputs, checkpoints, tmp_path, monkeypa
     run.main(["sae-agreement", *inputs, *kept, "--saes", str(tmp_path / "sae30.pt"), str(tmp_path / "sae30.pt"), str(tmp_path / "sae0.pt"), "--output", str(tmp_path / "both.json")])
     same, other = json.loads((tmp_path / "both.json").read_text())["pairs"]
     assert min(same["matched"]) == pytest.approx(1, abs=1e-4) and np.mean(other["matched"]) < 1
+
+
+def test_a_blind_store_holds_each_kind_and_its_key_stays_outside(checkpoints, tmp_path):
+    from cleangat import sae
+    from cleangat.units import load_key
+
+    first = str(checkpoints[0])
+    for steps in ("20", "0"):
+        sae.main(["--checkpoint", first, "--output", str(tmp_path / f"s{steps}.pt"), "--features", "12", "--k", "3", "--steps", steps, "--batch-size", "64"])
+    argv = ["blind", "--checkpoint", first, "--sae", str(tmp_path / "s20.pt"), "--untrained-sae", str(tmp_path / "s0.pt"), "--work-dir", str(tmp_path / "work"), "--out-dir", str(tmp_path / "blind"),
+            "--per-kind", "2", "--min-active", "1", "--batch-size", "4"]
+    run.main([*argv, "--key", str(tmp_path / "key.json")])
+    key = load_key(tmp_path / "key.json")
+    kinds = [(unit.model, unit.kind) for unit in key.values()]
+    assert all(kinds.count(kind) == 2 for kind in (("autoencoder", "channel"), ("autoencoder", "random_init"), ("distmult", "channel"), ("distmult", "rotated"))) and len(kinds) == 8
+    store = np.load(tmp_path / "blind" / "layer_1.npy")
+    position = next(unit for unit in key.values() if (unit.model, unit.kind) == ("distmult", "channel"))
+    x = np.load(tmp_path / "work" / "positions" / "layer_1.npy")[position.channel]
+    assert np.corrcoef(store[position.index], x)[0, 1] == pytest.approx(1, abs=1e-5)
+    with pytest.raises(SystemExit, match="must not be inside"):
+        run.main([*argv, "--key", str(tmp_path / "blind" / "key.json")])

@@ -1,0 +1,283 @@
+"""The figures of docs/pilot/distmult-vectors.md, drawn from what ``cleangat.distmult_vectors_run`` wrote to ``data/distmult_vectors/``.
+
+The page's text is written by hand from the same files.
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from cleangat.synthesis import BLUE, GREEN, GREY, GRID, INK, MUTED, ORANGE, PURPLE, _save, _style, _title
+
+BASES = {"positions": ("Positions, as trained", ORANGE, "-"), "random": ("Random basis", GREY, "--"), "principal": ("Principal directions", BLUE, "-")}
+CONCEPT_SETS = (  # file, set, label, colour
+    ("distmult", "units", "DistMult\npositions", ORANGE), ("distmult", "random", "DistMult\nrandom basis", GREY), ("distmult", "shuffled within type", "Positions,\nnodes shuffled\nwithin type", GREY),
+    ("distmult_untrained", "units", "DistMult\nuntrained", GREY), ("plain-checkpoint_epoch_0005", "units", "Plain GAT\nchannels", BLUE), ("plain-checkpoint_epoch_0005", "random", "Plain GAT\nrandom basis", GREY),
+    ("plain-random_init_seed_0", "units", "Plain GAT\nuntrained", GREY), ("residual_layernorm-checkpoint_epoch_0012", "units", "Residual GAT\nchannels", BLUE),
+    ("residual_layernorm-checkpoint_epoch_0012", "random", "Residual GAT\nrandom basis", GREY), ("residual_layernorm-random_init_seed_0", "units", "Residual GAT\nuntrained", GREY))
+SPARSITY = (8, 16, 32, 64)
+SIZES = (1024, 4096)
+TRAINED_ON = {"all": ("all nodes", ORANGE), "one": ("one node per family", PURPLE)}
+
+
+def load(folder: Path) -> dict:
+    """Every result file, by name."""
+    found = {path.stem: json.loads(path.read_text()) for path in sorted(folder.glob("*.json"))}
+    if not found:
+        raise FileNotFoundError(f"No result file in {folder}")
+    return found
+
+
+def alive(sae: dict, minimum: int = 1) -> np.ndarray:
+    return np.array(sae["active_nodes"]) >= minimum
+
+
+def lipid_end(found: dict, which: str = "strongest") -> np.ndarray:
+    """Per unit, the larger of its ends' shares of lipid nodes among the strongest."""
+    return np.max([end[which]["lipid"] for end in found["ends"].values()], axis=0)
+
+
+def strips(ax, groups: list[tuple[str, np.ndarray, str]], rng: np.random.Generator) -> None:
+    """One column of dots per group, with its median as a line and a number."""
+    for x, (_, values, colour) in enumerate(groups):
+        ax.scatter(x + rng.uniform(-0.28, 0.28, len(values)), values, s=9, color=colour, alpha=0.45, linewidth=0, zorder=3)
+        middle = float(np.median(values))
+        ax.plot([x - 0.36, x + 0.36], [middle, middle], color=INK, linewidth=2, zorder=4)
+        ax.annotate(f"{middle:.2f}", (x + 0.36, middle), xytext=(2, 3), textcoords="offset points", fontsize=8.5, color=INK, zorder=5)
+    ax.set_xticks(range(len(groups)), [name for name, _, _ in groups], fontsize=8.5)
+    ax.set_xlim(-0.6, len(groups) - 0.2)
+    _style(ax)
+
+
+def rotation_rows(scores: dict) -> dict[str, tuple[list[int], list[float]]]:
+    """Per way of choosing what to mix, MRR (mean over draws) by how many positions are mixed at a time; 1 is the model as trained."""
+    out = {}
+    for grouping in ("alike", "at random"):
+        rows = [r for r in scores["rotations"] if r["grouping"] == grouping and r["scale"] == "equal"]
+        blocks = sorted({r["block"] for r in rows})
+        out[grouping] = ([1, *blocks], [scores["mrr"], *(float(np.mean([r["mrr"] for r in rows if r["block"] == b])) for b in blocks)])
+    return out
+
+
+def figure_basis(scores: dict, out: Path) -> None:
+    """Left: rotate the vectors. Right: keep only a query's largest units."""
+    import matplotlib.pyplot as plt
+
+    fig, (left, right) = plt.subplots(1, 2, figsize=(12, 4.6))
+    for (grouping, (blocks, mrr)), colour, label in zip(rotation_rows(scores).items(), (PURPLE, ORANGE), ("Mixed with positions the relations weight alike", "Mixed at random")):
+        left.plot(blocks, mrr, color=colour, linewidth=2, marker="o", markersize=6, label=label)
+    left.axhline(scores["controls"]["untrained"], color=GREY, linewidth=1.2, linestyle=":")
+    left.annotate("untrained DistMult", (1, scores["controls"]["untrained"]), xytext=(0, 4), textcoords="offset points", fontsize=8.5, color=MUTED)
+    left.set_xscale("log", base=2)
+    left.set_xticks(rotation_rows(scores)["alike"][0], [str(b) for b in rotation_rows(scores)["alike"][0]])
+    left.set_xlabel("positions mixed together at a time (1 = as trained)", fontsize=9, color=MUTED)
+    left.set_ylabel("validation MRR", fontsize=9, color=MUTED)
+    left.set_ylim(0, None)
+    left.legend(frameon=False, fontsize=9)
+    _title(left, "Node vectors rotated, relation weights left alone")
+    for name, (label, colour, dash) in BASES.items():
+        cells = scores["bases"][name]
+        right.plot(cells[0]["keep"], np.mean([c["kept"]["query"] for c in cells], axis=0), color=colour, linestyle=dash, linewidth=2, marker="o", markersize=5, label=label)
+    right.set_xscale("log", base=2)
+    right.set_xticks(scores["bases"]["positions"][0]["keep"], [str(k) for k in scores["bases"]["positions"][0]["keep"]], fontsize=8)
+    right.set_xlabel("units kept per query, the query's largest first", fontsize=9, color=MUTED)
+    right.set_ylim(0, None)
+    right.legend(frameon=False, fontsize=9)
+    _title(right, "The same scores, from only a few units")
+    for ax in (left, right):
+        _style(ax)
+    _save(fig, out)
+
+
+def figure_concentration(scores: dict, out: Path) -> None:
+    """How many units a prediction, and a relation, rest on."""
+    import matplotlib.pyplot as plt
+
+    fig, (left, right) = plt.subplots(1, 2, figsize=(12, 4.4))
+    share = np.linspace(0, 1, 101)
+    rng = np.random.default_rng(0)
+    groups = []
+    for name, (label, colour, dash) in BASES.items():
+        cells = scores["bases"][name]
+        left.plot(np.mean([c["per_prediction"] for c in cells], axis=0), share, color=colour, linestyle=dash, linewidth=2, label=label)
+        groups.append((label.replace(", ", ",\n").replace(" ", "\n", 1) if name != "positions" else "Positions,\nas trained", np.array(cells[0]["per_relation"]), colour))
+    left.plot(scores["untrained"]["per_prediction"], share, color=GREEN, linestyle=":", linewidth=2, label="Positions, untrained")
+    groups.append(("Positions,\nuntrained", np.array(scores["untrained"]["per_relation"]), GREEN))
+    left.set_xlabel("effective number of units behind a prediction, of 256", fontsize=9, color=MUTED)
+    left.set_ylabel("share of predictions with fewer", fontsize=9, color=MUTED)
+    left.set_xlim(0, 256)
+    left.legend(frameon=False, fontsize=9)
+    _style(left, "both")
+    _title(left, "One prediction")
+    strips(right, groups, rng)
+    right.set_ylim(0, 256)
+    right.set_ylabel("effective number of units, of 256", fontsize=9, color=MUTED)
+    _title(right, "One relation (each dot), averaged over its predictions")
+    _save(fig, out)
+
+
+def figure_positions(scores: dict, concepts: dict, out: Path) -> None:
+    """Each position: MRR lost without it, and how much of its strongest nodes are the lipid block."""
+    import matplotlib.pyplot as plt
+
+    lost = np.array(scores["bases"]["positions"][0]["removed"])
+    order = np.argsort(-lost)
+    lipid = lipid_end(concepts["sets"]["units"])[order]
+    fig, (top, bottom) = plt.subplots(2, 1, figsize=(12, 5.6), sharex=True)
+    colours = [ORANGE if share > 0.5 else GREY for share in lipid]
+    top.bar(range(len(order)), lost[order], color=colours, width=0.8)
+    top.axhline(0, color=GRID, linewidth=1)
+    top.set_ylabel("MRR lost without it", fontsize=9, color=MUTED)
+    _title(top, f"Each position taken away on its own (MRR as trained {scores['mrr']:.3f}); orange: over half of the strongest 200 nodes at one end are lipids")
+    bottom.bar(range(len(order)), lipid, color=colours, width=0.8)
+    bottom.axhline(concepts["block_share"], color=MUTED, linewidth=1, linestyle=":")
+    bottom.annotate("share of all nodes", (len(order), concepts["block_share"]), xytext=(0, 3), textcoords="offset points", fontsize=8.5, color=MUTED, ha="right")
+    bottom.set_ylabel("lipid share of an end's\nstrongest 200 nodes", fontsize=9, color=MUTED)
+    bottom.set_xlabel("position, most important first", fontsize=9, color=MUTED)
+    bottom.set_ylim(0, 1)
+    for ax in (top, bottom):
+        _style(ax)
+        ax.set_xlim(-1, len(order))
+    _save(fig, out)
+
+
+def figure_concepts(results: dict, out: Path) -> None:
+    """The best node set for every unit, beside its controls, for DistMult and both GATs."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(2, 1, figsize=(13, 8), sharex=True)
+    for ax, (which, title) in zip(axes, (("all", "Every node"), ("one_per_family", "One node per near-duplicate family"))):
+        strips(ax, [(label, np.array(results[f"concepts_{file}"]["sets"][name][which]["kappa"]), colour) for file, name, label, colour in CONCEPT_SETS], np.random.default_rng(0))
+        ax.set_ylim(0, 1)
+        ax.set_ylabel("agreement with the best-matching\nnode set, above chance", fontsize=9, color=MUTED)
+        _title(ax, title)
+    axes[0].tick_params(labelbottom=True)
+    _save(fig, out)
+
+
+def figure_seeds(agreement: dict, out: Path) -> None:
+    """Positions of two seeds paired up, beside a random basis; and whether a pair's relation weights agree too."""
+    import matplotlib.pyplot as plt
+
+    fig, (left, middle, right) = plt.subplots(1, 3, figsize=(14, 4.4))
+    pairs = agreement["pairs"]
+
+    def pooled(key: str) -> np.ndarray:
+        return np.concatenate([p[key] for p in pairs])
+
+    bins = np.linspace(0, 1, 41)
+    left.hist(pooled("matched_random_basis"), bins=bins, color=GREY, alpha=0.7, label="Partner from a random basis", weights=np.full(len(pooled("matched")), 1 / len(pairs)))
+    left.hist(pooled("matched"), bins=bins, color=ORANGE, alpha=0.7, label="Partner among the other seed's positions", weights=np.full(len(pooled("matched")), 1 / len(pairs)))
+    left.set_xlabel("|correlation| over nodes with its partner", fontsize=9, color=MUTED)
+    left.set_ylabel("positions, of 256", fontsize=9, color=MUTED)
+    left.legend(frameon=False, fontsize=8.5)
+    _title(left, "Is each position found again?")
+    middle.scatter(pooled("matched"), pooled("profile"), s=9, color=ORANGE, alpha=0.5, linewidth=0)
+    middle.set_xlabel("|correlation| over nodes with its partner", fontsize=9, color=MUTED)
+    middle.set_ylabel("correlation of their relation weights", fontsize=9, color=MUTED)
+    middle.axhline(0, color=GRID)
+    _title(middle, "Do paired positions do the same job?")
+    right.hist(pooled("predicted"), bins=bins, color=BLUE, alpha=0.8, weights=np.full(len(pooled("predicted")), 1 / len(pairs)))
+    right.set_xlabel("share of a position that all 256 of the\nother seed's positions predict together", fontsize=9, color=MUTED)
+    _title(right, "Is the space the same?")
+    for ax in (left, middle, right):
+        _style(ax)
+    _save(fig, out)
+
+
+def figure_sae_scores(results: dict, out: Path) -> None:
+    """MRR when every node's vector is replaced by its rebuild, by numbers kept per node."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.8), sharey=True)
+    for ax, size in zip(axes, SIZES):
+        for nodes, (label, colour) in TRAINED_ON.items():
+            ax.plot(SPARSITY, [results[f"sae_seed0-{nodes}-{size}-{k}"]["rebuilds"]["sae"]["mrr"] for k in SPARSITY], color=colour, linewidth=2, marker="o", markersize=6, label=f"Autoencoder, trained on {label}")
+        ax.plot(SPARSITY, [results[f"sae_random-{size}-{k}"]["rebuilds"]["sae"]["mrr"] for k in SPARSITY], color=GREY, linewidth=2, linestyle="--", marker="o", markersize=5, label="Autoencoder, untrained")
+        for name, label, colour, dash in (("largest positions", "The node's largest positions", GREEN, "-"), ("principal, each node's own", "The node's largest principal directions", BLUE, "-")):
+            ax.plot(SPARSITY, [results[f"sae_seed0-all-{size}-{k}"]["rebuilds"][name]["mrr"] for k in SPARSITY], color=colour, linewidth=2, linestyle=dash, marker="s", markersize=5, label=label)
+        whole = results[f"sae_seed0-all-{size}-32"]["mrr"]
+        ax.axhline(whole, color=INK, linewidth=1, linestyle=":")
+        ax.annotate("the whole vectors", (SPARSITY[0], whole), xytext=(0, 4), textcoords="offset points", fontsize=8.5, color=MUTED)
+        ax.set_xscale("log", base=2)
+        ax.set_xticks(SPARSITY, [str(k) for k in SPARSITY])
+        ax.set_ylim(0, whole * 1.12)
+        ax.set_xlabel("units kept per node", fontsize=9, color=MUTED)
+        _style(ax)
+        _title(ax, f"{size:,} features")
+    axes[0].set_ylabel("validation MRR", fontsize=9, color=MUTED)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.tight_layout(rect=(0, 0, 1, 0.86))
+    fig.legend(handles, labels, frameon=False, fontsize=9, loc="upper center", ncol=3)
+    fig.savefig(out, dpi=150, facecolor="white")
+    plt.close(fig)
+
+
+def figure_sae_units(results: dict, out: Path, k: int = 32) -> None:
+    """Autoencoder features beside positions: agreement with node sets, and features found again."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.8), gridspec_kw={"width_ratios": [5, 5, 4]})
+    own = results["concepts_distmult"]["sets"]["units"]
+    for ax, (which, title) in zip(axes, (("all", "Best node set, every node"), ("one_per_family", "Best node set, one node per family"))):
+        groups = [("Positions", np.array(own[which]["kappa"]), GREEN)]
+        for size in SIZES:
+            for name, label, colour in ((f"random-{size}-{k}", "untrained", GREY), (f"seed0-all-{size}-{k}", "all nodes", ORANGE), (f"seed0-one-{size}-{k}", "one per\nfamily", PURPLE)):
+                sae = results[f"sae_{name}"]
+                groups.append((f"{size:,}\n{label}", np.array(sae["sets"]["units"][which]["kappa"])[alive(sae)], colour))
+        strips(ax, groups, np.random.default_rng(0))
+        ax.set_ylim(0, 1)
+        _title(ax, title)
+    axes[0].set_ylabel("agreement above chance", fontsize=9, color=MUTED)
+    ax, names, x = axes[2], [], 0
+    rows = [("Positions", {"another seed": np.concatenate([p["matched"] for p in results["agreement"]["pairs"] if p["first"] == 0]), "control": np.concatenate([p["matched_random_basis"] for p in results["agreement"]["pairs"] if p["first"] == 0])})]
+    for nodes in TRAINED_ON:
+        for size in SIZES:
+            pairs = results[f"sae_agreement-{nodes}-{size}"]["pairs"]
+            rows.append((f"{size:,}, {'all' if nodes == 'all' else 'one per family'}", {"same vectors": pairs[0]["matched"], "another seed": np.concatenate([pairs[1]["matched"], pairs[2]["matched"]]), "control": pairs[3]["matched"]}))
+    shown = {"same vectors": (BLUE, "Autoencoder trained again, same vectors"), "another seed": (ORANGE, "Another DistMult seed"), "control": (GREY, "Random basis or untrained autoencoder")}
+    for y, (name, values) in enumerate(reversed(rows)):
+        for key, (colour, label) in shown.items():
+            if key in values:
+                ax.scatter([np.median(values[key])], [y], s=70, color=colour, zorder=3, edgecolor="white", linewidth=1, label=label if name == rows[1][0] else None)
+    ax.set_yticks(range(len(rows)), [name for name, _ in reversed(rows)], fontsize=8.5)
+    ax.set_xlim(0, 1)
+    ax.set_xlabel("median |correlation| with its partner", fontsize=9, color=MUTED)
+    ax.legend(frameon=False, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.17))
+    _style(ax, "x")
+    _title(ax, "Found again?")
+    _save(fig, out)
+
+
+FIGURES = {
+    "distmult-vectors-basis": lambda r, out: figure_basis(r["scores_seed0"], out),
+    "distmult-vectors-concentration": lambda r, out: figure_concentration(r["scores_seed0"], out),
+    "distmult-vectors-positions": lambda r, out: figure_positions(r["scores_seed0"], r["concepts_distmult"], out),
+    "distmult-vectors-concepts": figure_concepts,
+    "distmult-vectors-seeds": lambda r, out: figure_seeds(r["agreement"], out),
+    "distmult-vectors-sae-scores": figure_sae_scores,
+    "distmult-vectors-sae-units": figure_sae_units,
+}
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Draw the figures of docs/pilot/distmult-vectors.md")
+    parser.add_argument("--results-dir", type=Path, default=Path("data/distmult_vectors"))
+    parser.add_argument("--figures-dir", type=Path, default=Path("docs/pilot/figures"))
+    parser.add_argument("--only", choices=FIGURES, nargs="*", default=None)
+    args = parser.parse_args(argv)
+    import matplotlib
+
+    matplotlib.use("Agg")  # files only; no window
+
+    results = load(args.results_dir)
+    args.figures_dir.mkdir(parents=True, exist_ok=True)
+    for name in args.only or FIGURES:
+        FIGURES[name](results, args.figures_dir / f"{name}.png")
+        print(f"wrote {args.figures_dir / name}.png", flush=True)
+
+
+if __name__ == "__main__":
+    main()

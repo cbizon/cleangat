@@ -6,6 +6,7 @@
   - ``concepts``   which node sets the units line up with: DistMult's positions, their controls, and the GAT's channels on the same footing
   - ``sae``        the same questions asked of one sparse autoencoder's features
   - ``sae-agreement``  autoencoder features of different runs paired up
+  - ``blind``      a small blind store for labelling: features, positions and a control for each, in the layout of ``cleangat.units``
 
 ``cleangat.distmult_vectors_page`` draws from the result files.
 """
@@ -118,12 +119,14 @@ def unit_measures(nodes: torch.Tensor, weights: torch.Tensor, directions: torch.
     relation, margin = dv.margins(nodes, weights, directions, eval_set, amounts)
     found = dv.concentration(relation, margin)
     change = dv.loss_changes(nodes, weights, directions, eval_set, amounts)
+    # a sparse feature that none of the edges' nodes have changes nothing, and has no selectivity
     used = np.abs(change).sum(axis=1) > 0
     out = {"per_prediction": np.quantile(found["per_prediction"], np.linspace(0, 1, 101)), "largest": np.quantile(found["largest"], np.linspace(0, 1, 101)),
            "relations": found["relations"], "per_relation": found["per_relation"], "mean_margin": margin.mean(axis=0, dtype=np.float64), "units_used": int(used.sum()), "labels": {}}
     for label, (number, names) in groups.items():
         delta, error = grouped_change(change[used], number, len(names))
-        out["labels"][label] = selectivity(delta, error)
+        some = np.abs(delta).sum(axis=1) > 0
+        out["labels"][label] = selectivity(delta[some], error[some])
     return out
 
 
@@ -327,6 +330,45 @@ def sae_agreement(args: argparse.Namespace) -> None:
     write({"first": str(args.saes[0]), "pairs": pairs}, args.output)
 
 
+def blind(args: argparse.Namespace) -> None:
+    """Units for ``label-tool``: ``per_kind`` each of trained and untrained autoencoder features, positions, and random directions.
+
+    The key uses ``cleangat.units``' names. Model ``autoencoder``: ``channel`` is
+    a trained feature, ``random_init`` one of an untrained autoencoder. Model
+    ``distmult``: ``channel`` is a position, ``rotated`` a random direction.
+    Features are drawn from those active on at least ``min_active`` nodes.
+    """
+    from dataclasses import replace
+
+    from cleangat.sae import encode, load_sae, unit_length
+    from cleangat.units import Unit, _deal, materialise, write_key
+
+    if args.out_dir.resolve() in args.key.resolve().parents:
+        raise SystemExit("the key must not be inside the blind store: labellers read that directory")
+    rng = np.random.default_rng(args.seed)
+    x = unit_length(dv.normalise(*dv.load_vectors(args.checkpoint))[0])[0]
+    directories, chosen, source = {}, [], {}
+    for name, path in (("trained", args.sae), ("untrained", args.untrained_sae)):
+        sae, _ = load_sae(path)
+        code = encode(sae, x)[0].tocsc()
+        eligible = np.flatnonzero(np.diff(code.indptr) >= args.min_active)
+        source[name] = np.sort(rng.choice(eligible, args.per_kind, replace=False))
+        directories[name] = args.work_dir / name
+        directories[name].mkdir(parents=True, exist_ok=True)
+        np.save(directories[name] / "layer_1.npy", code[:, source[name]].toarray().T.astype(np.float32))
+        chosen += [Unit(1, -1, "channel" if name == "trained" else "random_init", "autoencoder", channel=i) for i in range(args.per_kind)]
+    directories["positions"] = args.work_dir / "positions"
+    directories["positions"].mkdir(parents=True, exist_ok=True)
+    np.save(directories["positions"] / "layer_1.npy", x.numpy().T)
+    chosen += [Unit(1, -1, "channel", "distmult", channel=int(c)) for c in np.sort(rng.choice(x.shape[1], args.per_kind, replace=False))]
+    chosen += [Unit(1, -1, "rotated", "distmult", seed=int(rng.integers(2**31))) for _ in range(args.per_kind)]
+    rows = rng.permutation(len(chosen))
+    units = _deal([replace(unit, index=int(row)) for unit, row in zip(chosen, rows)], args.batch_size, rng)
+    units = materialise(units, {"autoencoder": directories["trained"], "distmult": directories["positions"]}, {"autoencoder": directories["untrained"]}, args.out_dir)
+    write_key(args.key, units, {"seed": args.seed, "sae": str(args.sae), "untrained_sae": str(args.untrained_sae), "features": {k: v.tolist() for k, v in source.items()}})
+    print(f"{len(units)} units in {max(u.batch for u in units) + 1} batches", flush=True)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -359,6 +401,15 @@ def main(argv: list[str] | None = None) -> None:
     sub = command("sae-agreement", sae_agreement)
     sub.add_argument("--saes", type=Path, nargs="+", required=True, help="the first is paired with each of the others")
     sub.add_argument("--families-dir", type=Path, required=True)
+    sub = commands.add_parser("blind")
+    sub.set_defaults(run=blind)
+    sub.add_argument("--checkpoint", type=Path, required=True, help="the run both autoencoders were made from")
+    for name in ("sae", "untrained-sae", "work-dir", "out-dir", "key"):
+        sub.add_argument(f"--{name}", type=Path, required=True)
+    sub.add_argument("--per-kind", type=int, default=10)
+    sub.add_argument("--min-active", type=int, default=500)
+    sub.add_argument("--batch-size", type=int, default=8)
+    sub.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
     torch.set_flush_denormal(True)
     args.run(args)
