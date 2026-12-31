@@ -1,0 +1,237 @@
+"""Figures and summary numbers for docs/pilot/tracin-middle-edge.md, from the outputs of ``middle_edge`` and ``middle_edge_saved``.
+
+Uncertainty is a 95% bootstrap interval over predictions (resampling whole
+predictions), on the mean of a per-prediction difference, so a prediction's
+top list and its controls stay paired.
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from cleangat.middle_edge import CONTROLS
+
+BOOTSTRAP = 2000
+GROUPS = {"treats-like": True, "other relations": False}
+VERSIONS = {"all": "all far nodes", "no_hubs": "hubs left out"}
+FULL_VERSIONS = {"true_edges_only": "true edges only", "false_edges_in_training_loss": "false edges in the training loss",
+                 "false_edges_in_both_losses": "false edges in both losses"}
+
+
+def bootstrap_mean(values: np.ndarray, rng: np.random.Generator, draws: int = BOOTSTRAP) -> dict:
+    values = np.asarray(values, dtype=float)
+    if not len(values):
+        return {"n": 0, "mean": None, "low": None, "high": None}
+    means = values[rng.integers(0, len(values), size=(draws, len(values)))].mean(axis=1)
+    return {"n": int(len(values)), "mean": float(values.mean()), "low": float(np.percentile(means, 2.5)), "high": float(np.percentile(means, 97.5))}
+
+
+def join_summary(predictions: list[dict], version: str, k: str, treats: bool, rng: np.random.Generator, category: str = "linked") -> dict | None:
+    rows = [p[version]["joins"][k] for p in predictions if p["treats_like"] == treats and k in p[version]["joins"]]
+    if not rows:
+        return None
+    top = np.array([r["top"][category] for r in rows])
+    out = {"n": len(rows), "top": bootstrap_mean(top, rng)}
+    for kind in CONTROLS:
+        control = np.array([r[kind][category] for r in rows])
+        out[kind] = bootstrap_mean(control, rng)
+        out[f"top_minus_{kind}"] = bootstrap_mean(top - control, rng)
+        out[f"top_above_{kind}"] = float(np.mean(top > control))
+    return out
+
+
+def likeness_summary(predictions: list[dict], version: str, k: str, treats: bool, which: str, rng: np.random.Generator) -> dict:
+    values = [p[version]["likeness"][k][which] for p in predictions if p["treats_like"] == treats and p[version]["likeness"][k][which] is not None]
+    return bootstrap_mean(np.array(values), rng)
+
+
+def full_summary(full: list[dict]) -> dict:
+    """Per TracIn version: medians over predictions of how many edges sharing nothing score nonzero, their largest score against the tail's, and the middle-edge AUC."""
+    out = {}
+    for version in FULL_VERSIONS:
+        rows = [f[version] for f in full]
+        # positive scores (proponents) are what a top list shows; with false edges in the training loss most of the new scores are negative
+        ratio = [max(r["unrelated"]["max"], 0.0) / max(r["tail"]["max"], r["head"]["max"]) for r in rows]
+        ratio_abs = [r["unrelated"]["max_abs"] / max(r["tail"]["max_abs"], r["head"]["max_abs"]) for r in rows]
+        out[version] = {
+            "unrelated_nonzero": [r["unrelated"]["nonzero"] for r in rows],
+            "unrelated_edges": rows[0]["unrelated"]["edges"],
+            "unrelated_max_over_end_max": ratio,
+            "unrelated_max_abs_over_end_max_abs": ratio_abs,
+            "middle_auc": [r["middle"]["auc_vs_other_unrelated"] for r in rows],
+            "unrelated_in_top1000": [r["top1000_kinds"][3] for r in rows],
+            "middle_in_top1000": [r["top1000_middle"] for r in rows],
+        }
+    return out
+
+
+def summarise(heldout: dict, saved: dict, seed: int = 0) -> dict:
+    rng = np.random.default_rng(seed)
+    predictions = heldout["predictions"]
+    ks = [str(k) for k in heldout["ks"]]
+    out = {"joins": {}, "same": {}, "two_step": {}, "likeness": {}, "full": full_summary(heldout["full"]), "saved": [], "counts": {
+        "predictions": len(predictions), "treats_like": int(sum(p["treats_like"] for p in predictions)), "hubs": heldout["hubs"], "hub_degree": heldout["hub_degree"]}}
+    for version in VERSIONS:
+        for group, treats in GROUPS.items():
+            for k in ks:
+                key = f"{version}|{group}|{k}"
+                out["joins"][key] = join_summary(predictions, version, k, treats, rng)
+                out["same"][key] = join_summary(predictions, version, k, treats, rng, "same")
+                out["two_step"][key] = join_summary(predictions, version, k, treats, rng, "two_step")
+                out["likeness"][key] = {which: likeness_summary(predictions, version, k, treats, which, rng) for which in ("tail_to_s", "head_to_o")}
+    for p in saved["predictions"]:
+        out["saved"].append({
+            "name": p["name"], "label": f"{p['s_label']} -> {p['o_label']}", "coverage": p["coverage"],
+            "joins": {v: {k: {c: p[v]["joins"][k][c]["linked"] for c in ("top", *CONTROLS)} for k in p[v]["joins"]} for v in VERSIONS},
+            "likeness": {v: {k: {w: p[v]["likeness"][k][w] for w in ("tail_to_s", "head_to_o")} for k in p[v]["likeness"]} for v in VERSIONS},
+            "unrelated": {key: p["unrelated"][key] for key in ("unrelated_middle", "middle_auc", "near_auc", "middle_share_top1000", "near_share_top1000")},
+            "kinds": p["unrelated"]["kinds"],
+        })
+    return out
+
+
+# --------------------------------------------------------------------------- figures
+
+COLOURS = {"top": "#1f4e79", "random": "#bbbbbb", "relation": "#e0a040", "degree": "#7aa95c"}
+LABELS = {"top": "top TracIn far nodes", "random": "random far nodes", "relation": "matched on relation", "degree": "matched on degree"}
+
+
+def _errorbar(ax, x, entry, colour, label):
+    ax.errorbar(x, entry["mean"], yerr=[[entry["mean"] - entry["low"]], [entry["high"] - entry["mean"]]], fmt="o", color=colour, label=label, capsize=3)
+
+
+def figure_joins(summary: dict, out: Path, ks: list[str]) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(2, 2, figsize=(10, 7))
+    for row, version in enumerate(VERSIONS):
+        for col, group in enumerate(GROUPS):
+            ax = axes[row, col]
+            for i, k in enumerate(ks):
+                entry = summary["joins"].get(f"{version}|{group}|{k}")
+                if entry is None:
+                    continue
+                for j, kind in enumerate(("top", *CONTROLS)):
+                    _errorbar(ax, i + (j - 1.5) * 0.15, entry[kind], COLOURS[kind], LABELS[kind] if i == 0 else None)
+                ax.text(i, -0.03, f"n={entry['n']}", ha="center", fontsize=8, color="#555")
+            ax.set_xticks(range(len(ks)), [f"k={k}" for k in ks])
+            ax.set_title(f"{group}, {VERSIONS[version]}", fontsize=10)
+            ax.set_ylim(-0.05, max(ax.get_ylim()[1], 0.3))
+            if col == 0:
+                ax.set_ylabel("share of (x, S') pairs joined by one edge")
+    axes[0, 0].legend(fontsize=8, loc="upper right")
+    fig.suptitle("Held-out edges, our RotatE: are the top far nodes at S and at O joined by one training edge?", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(out, dpi=150, facecolor="white")
+    plt.close(fig)
+
+
+def figure_likeness(summary: dict, out: Path, ks: list[str]) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), sharey=True)
+    for ax, (which, title) in zip(axes, (("tail_to_s", "tail side: is S' like S?"), ("head_to_o", "head side: is O' like O?"))):
+        for g, (group, colour) in enumerate(zip(GROUPS, ("#1f4e79", "#e0a040"))):
+            for i, k in enumerate(ks):
+                entry = summary["likeness"][f"all|{group}|{k}"][which]
+                if entry["n"]:
+                    _errorbar(ax, i + (g - 0.5) * 0.2, entry, colour, group if i == 0 else None)
+        for s, marker in zip(summary["saved"], ("s", "D", "^", "v")):
+            xs = [i + 0.3 for i, k in enumerate(ks) if s["likeness"]["all"].get(k, {}).get(which) is not None]
+            ys = [s["likeness"]["all"][k][which] for k in ks if s["likeness"]["all"].get(k, {}).get(which) is not None]
+            ax.scatter(xs, ys, marker=marker, color="#888", s=25, label=f"saved: {s['label'][:38]}")
+        ax.axhline(0.5, color="#999", lw=0.8, ls="--")
+        ax.set_xticks(range(len(ks)), [f"k={k}" for k in ks])
+        ax.set_title(title, fontsize=10)
+    axes[0].set_ylabel("percentile of the top k among\nall far nodes of that side (0.5 = chance)")
+    axes[1].legend(fontsize=6.5, loc="lower left")
+    fig.tight_layout()
+    fig.savefig(out, dpi=150, facecolor="white")
+    plt.close(fig)
+
+
+def figure_saved(summary: dict, out: Path, ks: list[str]) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 4, figsize=(13, 3.4), sharey=True)
+    for ax, s in zip(axes, summary["saved"]):
+        for i, k in enumerate(ks):
+            entry = s["joins"]["all"].get(k)
+            if entry is None:
+                continue
+            for j, kind in enumerate(("top", *CONTROLS)):
+                ax.bar(i + (j - 1.5) * 0.2, entry[kind], width=0.2, color=COLOURS[kind], label=LABELS[kind] if i == 0 else None)
+        ax.set_xticks(range(len(ks)), [f"k={k}" for k in ks])
+        ax.set_title(s["label"], fontsize=8.5)
+    axes[0].set_ylabel("share of (x, S') pairs joined by one edge")
+    axes[0].legend(fontsize=7)
+    fig.tight_layout()
+    fig.savefig(out, dpi=150, facecolor="white")
+    plt.close(fig)
+
+
+def figure_unrelated(summary: dict, saved: dict, out: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+    ax = axes[0]
+    for i, (version, label) in enumerate(FULL_VERSIONS.items()):
+        values = summary["full"][version]["unrelated_max_over_end_max"]
+        ax.scatter(np.full(len(values), i) + np.linspace(-0.15, 0.15, len(values)), values, color="#1f4e79", s=18)
+    for j, s in enumerate(summary["saved"]):
+        kinds = s["kinds"]
+        ratio = kinds["unrelated"]["max"] / max(kinds["tail"]["max"], kinds["head"]["max"])
+        ax.scatter([3 + (j - 1.5) * 0.1], [ratio], color="#e0a040", marker="D", s=22, label="saved results" if j == 0 else None)
+    ax.set_xticks(range(4), ["our RotatE:\ntrue edges only", "false edges in\ntraining loss", "false edges in\nboth losses", "saved\nresults"], fontsize=8)
+    ax.set_ylabel("largest positive score sharing nothing\n/ largest score at S or O")
+    ax.set_yscale("symlog", linthresh=1e-3)
+    ax.set_ylim(-2e-4, 2)
+    ax.legend(fontsize=8)
+    ax = axes[1]
+    for p, marker in zip(saved["predictions"][:3], ("s", "D", "^")):
+        if not p["unrelated"]["middle_share_by_decile"]:
+            continue
+        ax.plot(range(1, 11), p["unrelated"]["middle_share_by_decile"], marker=marker, label=f"{p['s_label']} -> {p['o_label'][:28]}")
+    ax.set_xticks(range(1, 11))
+    ax.set_xlabel("decile of score among edges sharing nothing (1 = highest)")
+    ax.set_ylabel("share that could be a middle edge\n(joins a neighbour of S to one of O)")
+    ax.legend(fontsize=7)
+    fig.tight_layout()
+    fig.savefig(out, dpi=150, facecolor="white")
+    plt.close(fig)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Summary and figures for the middle-edge page")
+    parser.add_argument("--heldout", type=Path, required=True)
+    parser.add_argument("--saved", type=Path, required=True)
+    parser.add_argument("--summary", type=Path, required=True)
+    parser.add_argument("--figures", type=Path, required=True)
+    args = parser.parse_args(argv)
+    heldout, saved = json.loads(args.heldout.read_text()), json.loads(args.saved.read_text())
+    summary = summarise(heldout, saved)
+    args.summary.write_text(json.dumps(summary, indent=1) + "\n")
+    ks = [str(k) for k in heldout["ks"]]
+    args.figures.mkdir(parents=True, exist_ok=True)
+    figure_joins(summary, args.figures / "middle-edge-joins.png", ks)
+    figure_likeness(summary, args.figures / "middle-edge-likeness.png", ks)
+    figure_saved(summary, args.figures / "middle-edge-saved.png", ks)
+    figure_unrelated(summary, saved, args.figures / "middle-edge-unrelated.png")
+
+
+if __name__ == "__main__":
+    main()

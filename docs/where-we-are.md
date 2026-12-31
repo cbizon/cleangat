@@ -1044,6 +1044,36 @@ with no layers had 50 epochs and the GATs 20; each is at its best epoch.
 
 Detail: [pilot/distmult.md](pilot/distmult.md).
 
+### 9.12 Do the loose ends of TracIn join through one hidden edge? Barely.
+
+TracIn's top training edges for a prediction S -r-> O touch S or O and rarely
+form a path. The idea tested: the model predicts by likeness, via a chain
+S - x - S' - O whose middle edge x - S' TracIn cannot see. If so, the far ends
+of the top edges at S and at O should be joined by one training edge more
+often than chance.
+
+- On 120 held-out edges, our RotatE was scored with one-checkpoint TracIn.
+  For treats-like edges, 22% of pairs of top far nodes are joined by one
+  edge, against 12% for random far nodes. But it is 20% for far nodes of the
+  same degree and 19% for the same relation. The excess over those is 2 to 3
+  points. For other relations there is none.
+- True two-step paths (x = S') are 0.03% of pairs.
+- The top S' are somewhat like S: the 66th percentile of likeness among
+  everything linked to O, where the 50th is chance. The likeness shows up as
+  shared neighbours and hubs, not single edges.
+- The four saved TracIn results could not be traced to their code, model or
+  training graph. In our graph they join partly: two of four show an excess
+  at k = 20 to 50.
+- Their scores on edges sharing nothing with the prediction do not come from
+  RotatE TracIn as computed here. Those edges score exactly zero with true
+  edges only. With false edges they score in the thousands, not the 91,000 or
+  more the files show, and with no preference for middle edges, which the
+  files have.
+- A TracIn that credits the middle edge does not look worth building.
+  Showing the neighbours S' shares with S is the more direct explanation.
+
+Detail: [pilot/tracin-middle-edge.md](pilot/tracin-middle-edge.md).
+
 ## 10. Where this leaves the project, and what needs deciding
 
 **What now looks settled:**
@@ -1176,6 +1206,7 @@ Detail: [pilot/distmult.md](pilot/distmult.md).
   [the same analysis on other graphs](pilot/other-graphs.md),
   [other kinds of model on the same edges](pilot/other-models.md),
   [why DistMult wins](pilot/distmult.md),
+  [whether TracIn's loose ends join through one hidden edge](pilot/tracin-middle-edge.md),
   [what a second seed and a no-text run show](pilot/runs.md),
   [what "already clean" can mean](pilot/clean.md) with its tables for
   [relations](pilot/relations.md) and [seed-stable directions](pilot/stable.md),
@@ -1197,6 +1228,9 @@ Detail: [pilot/distmult.md](pilot/distmult.md).
 - `data/labels/run2-archive/`: 17 labels from three batches that were
   interrupted and then redone.
 - `data/directions.json`: the numbers behind the direction analysis.
+- `data/middle_edge/`: the TracIn middle-edge results (`heldout.json`,
+  `saved.json`, `summary.json`) and the subject, predicate and object of
+  every edge of the full ROBOKOP 1.0.5 dump, used for coverage.
 - `data/similarity/`: the similarity baseline's sweep and per-edge ranks on
   the validation and test splits, and its comparison with the GAT. The
   shards are on Hatteras under `/home/bizon/cleangat/similarity/results/`.
