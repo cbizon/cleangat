@@ -23,7 +23,7 @@ mkdir -p "$OUT" "$ROOT/logs"
 sharded() {
   local name=$1 shards_dir=$2 merge=$3 output=$4 command=$5 array
   shift 5
-  array=$(sbatch --parsable --job-name="pr-$GRAPH-$name" --output="$ROOT/logs/%x-%A_%a.out" --array="0-$((SHARDS - 1))" --cpus-per-task=1 --mem=24G \
+  array=$(sbatch --parsable --job-name="pr-$GRAPH-$name" --output="$ROOT/logs/%x-%A_%a.out" --array="0-$((SHARDS - 1))" --cpus-per-task=1 --mem=24G ${AFTER[@]+"${AFTER[@]}"} \
     "$HERE/path-rules.sbatch" "$command" --inputs-dir="$INPUTS" --shards-dir="$shards_dir" --num-shards="$SHARDS" "$@")
   sbatch --parsable --job-name="pr-$GRAPH-$name-merge" --output="$ROOT/logs/%x-%j.out" --dependency="afterok:$array" --cpus-per-task=1 --mem=48G \
     "$HERE/path-rules.sbatch" "$merge" --inputs-dir="$INPUTS" --shards-dir="$shards_dir" --num-shards="$SHARDS" --output="$output" ${MERGE_ARGS[@]+"${MERGE_ARGS[@]}"}
@@ -40,9 +40,14 @@ count)
   ;;
 predict)
   [[ -n $RUN ]] || { echo "predict needs a DistMult run directory" >&2; exit 2; }
+  FIT_SHARDS=8
+  fitted=$(sbatch --parsable --job-name="pr-$GRAPH-fit" --output="$ROOT/logs/%x-%A_%a.out" --array="0-$((FIT_SHARDS - 1))" --cpus-per-task=1 --mem=24G \
+    "$HERE/path-rules.sbatch" fit --inputs-dir="$INPUTS" --shards-dir="$OUT/fit" --num-shards=$FIT_SHARDS --counts="$OUT/counts.npz" --checkpoint-of="$RUN")
+  AFTER=(--dependency="afterok:$fitted")
   for split in valid test; do
     MERGE_ARGS=(--split=$split)
-    sharded "$split" "$OUT/predict_$split" merge-ranks "$OUT/ranks_$split.npz" predict --split=$split --counts="$OUT/counts.npz" --checkpoint-of="$RUN"
+    sharded "$split" "$OUT/predict_$split" merge-ranks "$OUT/ranks_$split.npz" predict --split=$split --counts="$OUT/counts.npz" --checkpoint-of="$RUN" \
+      --fitted-dir="$OUT/fit" --fitted-shards=$FIT_SHARDS
   done
   ;;
 overlap)

@@ -41,7 +41,7 @@ def test_scores_command(inputs, tmp_path):
     folder, triples = inputs
     valid = triples["valid"]
     rng = np.random.default_rng(0)
-    rank = rng.integers(1, 9, (len(valid), 2, 1 + 36 * 6)).astype(np.int16)
+    rank = rng.integers(1, 9, (len(valid), 2, 1 + 48 * 6)).astype(np.int16)
     edges = {"src": valid.src, "rel": valid.rel, "dst": valid.dst}
     np.savez(tmp_path / "ranks.npz", **edges, rank=rank, reached=np.ones((len(valid), 2), dtype=bool))
     np.savez(tmp_path / "saved.npz", **edges, ranks=rank[:, :, 0], rivals=rank[:, :, 0])
@@ -51,7 +51,7 @@ def test_scores_command(inputs, tmp_path):
     path_rules_page.main([*command, "--saved-distmult", str(tmp_path / "saved.npz")])
     result = json.loads((tmp_path / "out.json").read_text())
     assert result["agreement_with_evaluate"] == 1.0
-    column = 1 + 36 + path_rules.configurations(list(path_rules_page.SET_NAMES)).index(("distmult", 20, "paths"))
+    column = 1 + 48 + path_rules.configurations(list(path_rules_page.SET_NAMES)).index(("distmult", 20, "paths"))
     assert result["scores"]["distmult/20/paths+0.3"]["mrr"] == pytest.approx((1 / rank[:, :, column]).mean())
     np.savez(tmp_path / "other.npz", src=valid.dst, rel=valid.rel, dst=valid.src, ranks=rank[:, :, 0])
     with pytest.raises(ValueError, match="other edges"):

@@ -6,6 +6,7 @@ from itertools import product
 import numpy as np
 import pytest
 import torch
+from scipy import sparse
 
 from cleangat import path_rules
 from cleangat.evaluate import ranking_metrics
@@ -141,13 +142,46 @@ def test_top_rules_are_the_best_of_each_head():
     assert chosen.tolist() == [2, 3, 1, 4] and place.tolist() == [0, 1, 0, 1]
 
 
+def test_pair_paths_and_fit():
+    triples = random_graph(8)
+    train = path_rules.without_loops(triples["train"])
+    dense = np.zeros((2 * R, N, N))
+    dense[2 * train.rel, train.src, train.dst] = 1
+    dense[1::2] = dense[::2].transpose(0, 2, 1)
+    steps = {s: sparse.csr_matrix(dense[s]) for s in range(2 * R)}
+    a, b, x, y = np.array([0, 3, 5]), np.array([1, 2, 6]), np.array([0, 4, 7, 9]), np.array([1, 5, 2, 8])
+    expected = np.stack([(dense[i] @ dense[j])[x, y] for i, j in zip(a, b)], axis=1)
+    np.testing.assert_allclose(path_rules.pair_paths(steps, a, b, x, y), expected)
+
+    rng = np.random.default_rng(0)
+    features = rng.normal(size=(5000, 3))
+    label = (rng.random(5000) < 1 / (1 + np.exp(-(features @ [2.0, 0.0, -1.0] - 1)))).astype(float)
+    np.testing.assert_allclose(path_rules.fit_logistic(features, label), [2.0, 0.0, -1.0], atol=0.15)
+
+
+def test_fitted_weights_favour_the_rule_that_explains_the_relation():
+    # relation 2 holds exactly where relation 0 then relation 1 leads; relation 3 is noise
+    rng = np.random.default_rng(0)
+    n = 200
+    first, last = rng.integers(0, 40, 150), rng.integers(100, 200, 150)
+    middle = np.arange(40, 40 + 50).repeat(3)
+    noise = rng.integers(0, n, (2, 400))
+    joined = {(s, o) for s, m in zip(first, middle) for o in last[middle == m]}
+    s, o = np.array(sorted(joined)).T
+    train = Triples(np.r_[first, middle, s, noise[0]], np.r_[np.zeros(150, int), np.ones(150, int), np.full(len(s), 2), np.full(400, 3)], np.r_[middle, last, o, noise[1]])
+    rules = {2: {"a": np.array([0, 6]), "b": np.array([2, 7]), "weight": np.array([[0.9, 0.1], [0.0, 0.1]])}}
+    fitted = path_rules.fit_rules({"train": train}, n, 4, rules, [2])[2]
+    assert fitted[0, 0] > 1 > abs(fitted[0, 1]) and fitted[1, 0] == 0
+
+
 def test_aggregate():
     paths = np.array([[1, 0], [0, 3], [2, 1], [0, 0]])
     weight = np.array([[0.5, 0.2], [0.0, 0.4]])
-    best, noisy, by_paths = path_rules.aggregate(paths, weight)[0]
+    best, noisy, by_paths, fitted = path_rules.aggregate(paths, weight, np.array([[-1.0, 2.0], [0, 0]]))[0]
     np.testing.assert_allclose(noisy, [-np.log(0.5), -np.log(0.8), -np.log(0.4), 0], atol=1e-6)
     assert best[2] > best[0] > best[1] > best[3] == 0  # the tie between 0 and 2 on the best rule goes to the one with more rules
     np.testing.assert_allclose(by_paths, [0.5 * np.log(2), 0.2 * np.log(4), 0.5 * np.log(3) + 0.2 * np.log(2), 0], atol=1e-6)
+    np.testing.assert_allclose(fitted, [-np.log(2), 2 * np.log(4), -np.log(3) + 2 * np.log(2), 0], atol=1e-6)
 
 
 @pytest.fixture
@@ -161,6 +195,8 @@ def predicted(triples, model, num_shards):
     vectors, weights = model.node_emb.weight.detach().numpy(), model.rel_emb.weight.detach().numpy()
     sets = path_rules.rule_sets(table, weights)
     rules = path_rules.head_rules(table, sets, R)
+    for r, weight in path_rules.fit_rules(triples, N, R, rules, list(rules)).items():
+        rules[r]["fitted"] = weight
     parts = [path_rules.predict_shard(triples, N, R, "valid", rules, len(sets), vectors, weights, i, num_shards, num_candidates=20, budget=500) for i in range(num_shards)]
     return table, sets, path_rules.merge_ranks(parts, len(triples["valid"]))
 
@@ -219,11 +255,14 @@ def test_commands_end_to_end(tmp_path, model, monkeypatch, capsys):
     counts = path_rules.load_arrays(tmp_path / "counts.npz")
     assert counts["edges_train"].sum() == len(triples["train"])
     assert counts["subjects"][0] == len({s for t in triples.values() for s in t.src[t.rel == 0].tolist()})
+    model_and_counts = ["--counts", str(tmp_path / "counts.npz"), "--checkpoint-of", str(run)]
     for shard in ("0", "1"):
-        path_rules.main(["predict", *common, "--shards-dir", str(tmp_path / "ranks"), "--shard", shard, "--split", "test", "--counts", str(tmp_path / "counts.npz"), "--checkpoint-of", str(run)])
+        path_rules.main(["fit", *common, "--shards-dir", str(tmp_path / "fit"), "--shard", shard, *model_and_counts])
+    for shard in ("0", "1"):
+        path_rules.main(["predict", *common, "--fitted-dir", str(tmp_path / "fit"), "--fitted-shards", "2", *model_and_counts, "--shards-dir", str(tmp_path / "ranks"), "--shard", shard, "--split", "test"])
     path_rules.main(["merge-ranks", *common, "--shards-dir", str(tmp_path / "ranks"), "--split", "test", "--output", str(tmp_path / "ranks.npz")])
     ranked = path_rules.load_arrays(tmp_path / "ranks.npz")
-    assert ranked["rank"].shape == (len(triples["test"]), 2, 1 + 36 * 6) and (ranked["rank"] >= 1).all()
+    assert ranked["rank"].shape == (len(triples["test"]), 2, 1 + 48 * 6) and (ranked["rank"] >= 1).all()
     with pytest.raises(FileNotFoundError):
         path_rules.shard_paths(tmp_path / "ranks", 3)
     torch.save({"kind": "gat"}, tmp_path / "other.pt")

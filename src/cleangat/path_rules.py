@@ -52,8 +52,11 @@ MIN_RELATION_EDGES = 100  # a relation with fewer training edges is in no rule: 
 MIN_SUPPORT = 20  # training edges a rule must explain
 UNSEEN = 5  # added to the body when a rule's confidence is used as a weight, so a rule seen a few times does not outrank one seen often
 SET_SIZES = (5, 20, 100)  # rules kept per head relation
-AGGREGATIONS = ("max", "noisy_or", "paths")
+AGGREGATIONS = ("max", "noisy_or", "paths", "fitted")
 MIXES = (0.3, 1.0, 3.0, 10.0, 30.0)  # weight of the rules' score when added to DistMult's
+FIT_EDGES = 2000  # training edges per relation that the "fitted" weights are learned from
+FIT_NEGATIVES = 5  # false edges per side for each of them
+FIT_PENALTY = 1.0
 SCORE_DECIMALS = 6
 
 
@@ -304,21 +307,89 @@ def head_rules(table: dict[str, np.ndarray], sets: dict[str, tuple[np.ndarray, n
             for j, size in enumerate(SET_SIZES):
                 kept = rows[place < size]
                 weight[i * len(SET_SIZES) + j, np.searchsorted(union, kept)] = confidence[kept]
-        out[int(r)] = {"lookup": lookup, "weight": weight}
+        out[int(r)] = {"a": a, "b": b, "lookup": lookup, "weight": weight}
     return out
 
 
-def aggregate(paths: np.ndarray, weight: np.ndarray) -> np.ndarray:
+def pair_paths(steps_by_sid: dict[int, sparse.csr_matrix], a: np.ndarray, b: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """(pairs, rules) number of a-b paths from each x to its y, for rules ``a``, ``b``."""
+    out = np.zeros((len(x), len(a)), dtype=np.float32)
+    first = {s: steps_by_sid[s][x] for s in np.unique(a)}
+    last = {s: steps_by_sid[s ^ 1][y] for s in np.unique(b)}  # the middle nodes from which step b ends at y
+    for k in range(len(a)):
+        out[:, k] = np.asarray(first[a[k]].multiply(last[b[k]]).sum(axis=1)).ravel()
+    return out
+
+
+def fit_logistic(features: np.ndarray, label: np.ndarray, penalty: float = FIT_PENALTY) -> np.ndarray:
+    """Weights of a logistic regression with an unpenalised intercept, which is dropped: only the order of candidates matters."""
+    from scipy.optimize import minimize
+
+    features = np.column_stack([features, np.ones(len(features))]).astype(np.float64)
+
+    def loss(w):
+        logit = features @ w
+        error = 1 / (1 + np.exp(-logit)) - label
+        return np.logaddexp(0, logit).sum() - logit @ label + penalty / 2 * (w[:-1] ** 2).sum(), features.T @ error + penalty * np.r_[w[:-1], 0]
+
+    found = minimize(loss, np.zeros(features.shape[1]), jac=True, method="L-BFGS-B", options={"maxiter": 1000})
+    if not found.success:
+        raise RuntimeError(f"The logistic fit did not converge: {found.message}")
+    return found.x[:-1]
+
+
+def fit_rules(triples: dict[str, Triples], num_nodes: int, num_relations: int, rules: dict[int, dict], relations: list[int], seed: int = 0,
+              edges: int = FIT_EDGES, negatives: int = FIT_NEGATIVES) -> dict[int, np.ndarray]:
+    """For each relation, weights shaped like ``rules[r]["weight"]`` learned from training edges against false ones.
+
+    The false edges are drawn as the ranking draws its candidates, so what is
+    learned is what tells a true edge from an equally popular false one. A
+    draw that is a training edge is left out; held-out edges are not looked
+    at. No path uses the edge itself, since the middle node is a third node.
+    """
+    train = without_loops(triples["train"])
+    pools = RelationPools.from_train(triples["train"], num_relations)
+    known = KnownTriples.from_triples([triples["train"]], num_nodes, num_relations)
+    order = np.argsort(train.rel, kind="stable")
+    ptr = np.searchsorted(train.rel[order], np.arange(num_relations + 1))
+    one = lambda row, col: sparse.csr_matrix((np.ones(len(row), dtype=np.float32), (row, col)), shape=(num_nodes, num_nodes))
+    out = {}
+    for r in relations:
+        rng = np.random.default_rng([seed, r])
+        rows = order[ptr[r] : ptr[r + 1]]
+        true = train.take(rng.choice(rows, size=min(edges, len(rows)), replace=False))
+        x, y, rel = (np.tile(v, negatives) for v in (true.src, true.dst, true.rel))
+        false_x = np.concatenate([x, pools.draw(rel, np.zeros(len(rel), dtype=int), rng)])
+        false_y = np.concatenate([pools.draw(rel, np.ones(len(rel), dtype=int), rng), y])
+        keep = ~known.contains(false_x, np.full(len(false_x), r), false_y) & (false_x != false_y)
+        x, y = np.r_[true.src, false_x[keep]], np.r_[true.dst, false_y[keep]]
+        a, b = rules[r]["a"], rules[r]["b"]
+        steps = {}
+        for relation in np.unique(np.r_[a, b] // 2):
+            of = order[ptr[relation] : ptr[relation + 1]]
+            steps[2 * relation], steps[2 * relation + 1] = one(train.src[of], train.dst[of]), one(train.dst[of], train.src[of])
+        features = np.log1p(pair_paths(steps, a, b, x, y))
+        label = np.r_[np.ones(len(true)), np.zeros(int(keep.sum()))]
+        weight = np.zeros_like(rules[r]["weight"])
+        for i, member in enumerate(rules[r]["weight"] > 0):
+            weight[i, member] = fit_logistic(features[:, member], label)
+        out[r] = weight
+    return out
+
+
+def aggregate(paths: np.ndarray, weight: np.ndarray, fitted: np.ndarray) -> np.ndarray:
     """(sets, len(AGGREGATIONS), candidates) scores from path counts (candidates, rules) and rule weights (sets, rules).
 
     ``max`` is the best rule's confidence, ties going to ``noisy_or``, which
     treats rules as independent chances. ``paths`` sums confidence times
     log(1 + number of paths), so many middle nodes count for more than one.
+    ``fitted`` is the same sum with the weights of ``fit_rules``.
     """
     fires = paths > 0
     noisy = -np.log1p(-weight) @ fires.T.astype(np.float64)
     best = np.stack([(fires * w).max(axis=1) for w in weight])
-    return np.stack([best + 1e-4 * noisy / (1 + noisy), noisy, weight @ np.log1p(paths).T], axis=1).round(SCORE_DECIMALS)
+    many = np.log1p(paths).T
+    return np.stack([best + 1e-4 * noisy / (1 + noisy), noisy, weight @ many, fitted @ many], axis=1).round(SCORE_DECIMALS)
 
 
 def ranks(scores: np.ndarray, filtered: np.ndarray, tie: float) -> np.ndarray:
@@ -333,7 +404,7 @@ def predict_shard(triples: dict[str, Triples], num_nodes: int, num_relations: in
                   shard: int = 0, num_shards: int = 1, num_candidates: int = DEFAULT_NUM_CANDIDATES, seed: int = 0, budget: float = 3e7) -> dict[str, np.ndarray]:
     """Ranks of the shard's held-out edges by DistMult, by each configuration of rules, and by DistMult plus each at every weight in ``MIXES``.
 
-    ``rules`` is ``head_rules``. ``rank`` is (queries, 1 + configurations * (1
+    ``rules`` is ``head_rules`` with each relation's ``fitted`` weights added. ``rank`` is (queries, 1 + configurations * (1
     + len(MIXES))): DistMult, then the rules alone, then each mix in turn.
     ``reached`` says whether any rule of any set reaches the true node.
     """
@@ -370,7 +441,7 @@ def predict_shard(triples: dict[str, Triples], num_nodes: int, num_relations: in
                     if r in rules:
                         paths = by_end[candidates].toarray()
                         reached[q] = paths[0].any()
-                        by_rules = aggregate(paths, rules[r]["weight"]).reshape(num_configurations, -1)
+                        by_rules = aggregate(paths, rules[r]["weight"], rules[r]["fitted"]).reshape(num_configurations, -1)
                     else:  # a relation too small to have rules: every candidate ties
                         by_rules = np.zeros((num_configurations, len(candidates)))
                     scores = np.concatenate([model[None], by_rules] + [model + mix * by_rules for mix in MIXES])
@@ -418,18 +489,21 @@ def load_arrays(path: Path) -> dict[str, np.ndarray]:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Mine two-step rules by counting and from DistMult's relation weights, and rank held-out edges with them")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("count", "merge", "predict", "merge-ranks"):
+    for name in ("count", "merge", "fit", "predict", "merge-ranks"):
         sub = commands.add_parser(name)
         sub.add_argument("--inputs-dir", type=Path, required=True)
         sub.add_argument("--shards-dir", type=Path, required=True)
         sub.add_argument("--num-shards", type=int, default=1)
-        if name in ("count", "predict"):
+        if name in ("count", "fit", "predict"):
             sub.add_argument("--shard", type=int, default=0)
         if name in ("count", "merge"):
             sub.add_argument("--exclude-nodes", type=Path, default=None, help="a .npy of node indices to leave out with their edges, e.g. all but one of each near-duplicate family")
         if name in ("predict", "merge-ranks"):
             sub.add_argument("--split", required=True, choices=["valid", "test"])
         if name == "predict":
+            sub.add_argument("--fitted-dir", type=Path, required=True, help="the shards fit wrote")
+            sub.add_argument("--fitted-shards", type=int, default=1)
+        if name in ("fit", "predict"):
             sub.add_argument("--counts", type=Path, required=True)
             sub.add_argument("--checkpoint-of", type=Path, required=True, help="a DistMult run directory")
         if name in ("merge", "merge-ranks"):
@@ -452,14 +526,22 @@ def main(argv: list[str] | None = None) -> None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(args.output, **merged, **one, **edges, **distinct)
         print(json.dumps({"rules_with_a_body": len(merged["key"]), "with_support": int((merged["train"] >= MIN_SUPPORT).sum())}))
-    elif args.command == "predict":
+    elif args.command in ("fit", "predict"):
         from cleangat.evaluate import best_checkpoint
 
         counts = load_arrays(args.counts)
         vectors, weights = load_relation_weights(best_checkpoint(args.checkpoint_of))
         table = rule_table(counts, num_relations, counts["edges_train"], MIN_SUPPORT)
         sets = rule_sets(table, weights)
-        out = predict_shard(triples, num_nodes, num_relations, args.split, head_rules(table, sets, num_relations), len(sets), vectors, weights, args.shard, args.num_shards)
+        rules = head_rules(table, sets, num_relations)
+        if args.command == "fit":
+            fitted = fit_rules(triples, num_nodes, num_relations, rules, sorted(rules)[args.shard :: args.num_shards])
+            out = {str(r): weight for r, weight in fitted.items()}
+        else:
+            for path in shard_paths(args.fitted_dir, args.fitted_shards):
+                for r, weight in load_arrays(path).items():
+                    rules[int(r)]["fitted"] = weight
+            out = predict_shard(triples, num_nodes, num_relations, args.split, rules, len(sets), vectors, weights, args.shard, args.num_shards)
         args.shards_dir.mkdir(parents=True, exist_ok=True)
         np.savez(args.shards_dir / f"shard_{args.shard:03d}.npz", **out)
     else:
