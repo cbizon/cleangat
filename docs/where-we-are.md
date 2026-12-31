@@ -1046,6 +1046,12 @@ Detail: [pilot/distmult.md](pilot/distmult.md).
 
 ### 9.12 Do rules help predict hidden links? Added to DistMult, yes, but mostly not by finding new biology.
 
+> **Warning: the numbers here that involve DistMult are leaky and will be
+> replaced**, including those for rules added to it. Its training never called a
+> hidden link false, which gives hidden links away. Rules found by counting, and
+> copying from look-alikes, are not affected. Details are at the top of
+> [the page](pilot/distmult-rules.md).
+
 A rule here is a two-step path that implies a direct link. For example: a gene
 is linked to a disease, and that disease has a symptom, so the gene is linked to
 the symptom. The paper that introduced DistMult says such rules can be read off

@@ -3,6 +3,21 @@
 *Written 31 December 2026. Follows [why DistMult wins](distmult.md). The code
 names and settings are at the end.*
 
+> **Warning, 31 December 2026: every number here that involves DistMult is
+> leaky and will be replaced.** While training, DistMult is shown made-up false
+> links. Our code skipped any made-up link that was really a hidden one, so
+> hidden links were never called false, and the model could learn from that. On
+> FB15k-237, fixing it takes DistMult's score on the tuning links from 0.59 to
+> 0.26. The size of the effect on ROBOKOP is not known yet.
+>
+> - **Affected:** DistMult alone; any rules added to DistMult, including
+>   counting's; the rules DistMult picks; and the shuffled DistMult check.
+> - **Not affected:** rules found by counting, and rules alone from counting. The
+>   step that weighs the rules does use made-up false links, but it skips
+>   training links only, so it gives hidden links no protection. The scores for
+>   copying from look-alikes are not affected either, as nothing is trained.
+> - A clean DistMult is being trained, and these tests will be run again on it.
+
 ## The question
 
 A **rule** here is a two-step path that implies a direct link. For example: a

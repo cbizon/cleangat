@@ -278,3 +278,15 @@ def test_control_sets():
     repeats = (table["a"] // 2 == table["r"]) | (table["b"] // 2 == table["r"])
     assert repeats[sets["repeats"][0]].all() and not repeats[sets["new"][0]].any() and len(sets["new"][0])
     assert set(sets["shuffled_1"][0]) != set(sets["shuffled_2"][0])
+
+
+def test_fitted_weights_never_see_held_out_edges():
+    """A held-out edge spared from being drawn as false would tell the fit which absent edges are true (the leak in the first DistMult runs)."""
+    triples = random_graph(10)
+    table = small_table(triples)
+    rules = path_rules.head_rules(table, path_rules.rule_sets(table, np.random.default_rng(0).normal(size=(R, 8))), R)
+    other = random_graph(11)
+    changed = {"train": triples["train"], "valid": other["valid"], "test": other["test"]}
+    before, after = (path_rules.fit_rules(t, N, R, rules, list(rules)) for t in (triples, changed))
+    for r in rules:
+        np.testing.assert_array_equal(before[r], after[r])
