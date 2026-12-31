@@ -53,6 +53,8 @@ def test_scores_command(inputs, tmp_path):
     assert result["agreement_with_evaluate"] == 1.0
     column = 1 + 48 + path_rules.configurations(list(path_rules_page.SET_NAMES)).index(("distmult", 20, "paths"))
     assert result["scores"]["distmult/20/paths+0.3"]["mrr"] == pytest.approx((1 / rank[:, :, column]).mean())
+    path_rules_page.main(command)
+    assert json.loads((tmp_path / "out.json").read_text())["agreement_with_evaluate"] is None
     np.savez(tmp_path / "other.npz", src=valid.dst, rel=valid.rel, dst=valid.src, ranks=rank[:, :, 0])
     with pytest.raises(ValueError, match="other edges"):
         path_rules_page.main([*command, "--saved-distmult", str(tmp_path / "other.npz")])

@@ -257,7 +257,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--ranks", type=Path, required=True)
     sub.add_argument("--overlap-dir", type=Path, required=True)
     sub.add_argument("--num-shards", type=int, default=1)
-    sub.add_argument("--saved-distmult", type=Path, required=True, help="the rank file cleangat.evaluate wrote for the same checkpoint, to check ours against")
+    sub.add_argument("--saved-distmult", type=Path, default=None, help="the rank file cleangat.evaluate wrote for the same checkpoint, to check ours against")
     sub.add_argument("--lookup", type=Path, default=None, help="the similarity lookup's rank file for the same split")
     sub.add_argument("--output", type=Path, required=True)
     sub = commands.add_parser("quality")
@@ -278,11 +278,13 @@ def main(argv: list[str] | None = None) -> None:
         ranked = path_rules.load_arrays(args.ranks)
         parts = [path_rules.load_arrays(p) for p in path_rules.shard_paths(args.overlap_dir, args.num_shards)]
         sample, overlap = (np.concatenate([p[name] for p in parts]) for name in ("edge", "overlap"))
-        saved = path_rules.load_arrays(args.saved_distmult)
-        for name in ("src", "rel", "dst"):
-            if not np.array_equal(saved[name], ranked[name]):
-                raise ValueError(f"{args.saved_distmult} ranks other edges")
-        agree = float((saved["ranks"] == ranked["rank"][:, :, 0]).mean())
+        agree = None
+        if args.saved_distmult is not None:
+            saved = path_rules.load_arrays(args.saved_distmult)
+            for name in ("src", "rel", "dst"):
+                if not np.array_equal(saved[name], ranked[name]):
+                    raise ValueError(f"{args.saved_distmult} ranks other edges")
+            agree = float((saved["ranks"] == ranked["rank"][:, :, 0]).mean())
         lookup = {} if args.lookup is None else {"lookup": similarity_ranks(args.lookup)["ranks"]}
         result = score_table(ranked, sample, overlap, lookup) | {"agreement_with_evaluate": agree}
         args.output.parent.mkdir(parents=True, exist_ok=True)
