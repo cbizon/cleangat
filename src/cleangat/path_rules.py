@@ -231,10 +231,19 @@ def type_possible(train: Triples, node_type: np.ndarray, num_relations: int) -> 
     return out
 
 
+def pack_key(a: np.ndarray, b: np.ndarray, r: np.ndarray, num_relations: int) -> np.ndarray:
+    return (a * 2 * num_relations + b) * num_relations + r
+
+
+def unpack(key: np.ndarray, num_relations: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The first step, second step and head of each rule key."""
+    body, r = np.divmod(key, num_relations)
+    return *np.divmod(body, 2 * num_relations), r
+
+
 def rule_table(counts: dict[str, np.ndarray], num_relations: int, relation_edges: np.ndarray, min_support: int = MIN_SUPPORT) -> dict[str, np.ndarray]:
     """The two-step rules worth ranking, as parallel arrays with their confidence and lift over popularity."""
-    body, r = np.divmod(counts["key"], num_relations)
-    a, b = np.divmod(body, 2 * num_relations)
+    a, b, r = unpack(counts["key"], num_relations)
     big = relation_edges >= MIN_RELATION_EDGES
     keep = (counts["train"] >= min_support) & big[r] & big[a // 2] & big[b // 2]
     table = {"a": a, "b": b, "r": r} | {name: counts[name] for name in COUNTS}

@@ -14,13 +14,21 @@ from pathlib import Path
 import numpy as np
 
 from cleangat import path_rules
-from cleangat.graph_data import KnownTriples
+from cleangat.features import NodeTable, load_node_table, load_relation_names
+from cleangat.graph_data import KnownTriples, Triples
 from cleangat.graph_lookalikes import load_triples, similarity_ranks
 from cleangat.lipids import TWIN_OVERLAP, edge_twins, neighbourhood_matrix
 from cleangat.no_twins import by_overlap
 
 SAMPLE = 30_000
 SET_NAMES = ("counting", "counting_lift", "distmult", "shuffled")
+SHUFFLES = 20
+GOOD_CONFIDENCE = 0.1  # "good" for a proposal made without looking at the graph
+PER_HEAD = (1, 2, 3, 5, 10, 20, 50)
+PROPOSED = (10, 30, 100, 300, 1000, 3000)
+# What a rule must pass to be listed: more often right than popularity and random pairs explain, and not a family of near-duplicates
+LISTED = {"train": 100, "lift": 5.0, "held_out_lift": 5.0, "kept_when_collapsed": 0.5}
+SAME_FACT = 0.5  # two relations joined by a one-step rule at least this confident record much the same fact
 
 
 def sampled_edges(num_edges: int, sample: int = SAMPLE, seed: int = 0) -> np.ndarray:
@@ -66,6 +74,176 @@ def score_table(ranked: dict[str, np.ndarray], sample: np.ndarray, overlap: np.n
             "reached": {"all": float(reached.mean()), "no_twin": float(reached[sample][~twin].mean()), "no_stand_in": float(reached[sample][overlap == 0].mean()) if (overlap == 0).any() else None}}
 
 
+# ---------------------------------------------------------------- how good the chosen rules are
+
+
+def auc(score: np.ndarray, good: np.ndarray) -> float:
+    """Chance that a random good item scores above a random other one; ties count half."""
+    from scipy.stats import rankdata
+
+    number = int(good.sum())
+    if number in (0, len(good)):
+        raise ValueError("AUC needs both good and other items")
+    return float((rankdata(score)[good].sum() - number * (number + 1) / 2) / (number * (len(good) - number)))
+
+
+def head_auc(table: dict[str, np.ndarray], score: np.ndarray, quality: np.ndarray, min_rules: int = 30) -> float:
+    """Mean over head relations of the AUC of ``score`` for the relation's best tenth of rules by ``quality``."""
+    out = []
+    for r in np.unique(table["r"]):
+        of_head = table["r"] == r
+        good = quality[of_head] >= np.quantile(quality[of_head], 0.9)
+        if of_head.sum() >= min_rules and not good.all():
+            out.append(auc(score[of_head], good))
+    return float(np.mean(out))
+
+
+def shuffles(weights: np.ndarray, big: np.ndarray, number: int = SHUFFLES, seed: int = 0):
+    """``weights`` with the rows of ``big`` permuted among themselves, ``number`` times."""
+    rng = np.random.default_rng(seed)
+    for _ in range(number):
+        out = weights.copy()
+        out[big] = weights[rng.permutation(big)]
+        yield out
+
+
+def full_table(counts: dict[str, np.ndarray], num_relations: int) -> dict[str, np.ndarray]:
+    """Every supported rule with its rates, and the held-out share of a random askable pair as ``random_precision``."""
+    held_out = counts["edges_valid"] + counts["edges_test"]
+    askable = counts["subjects"].astype(np.float64) * counts["objects"]
+    table = path_rules.rule_table(counts, num_relations, counts["edges_train"])
+    table |= path_rules.rates(table, counts["edges_train"], held_out, askable)
+    return table | {"random_precision": (held_out / np.maximum(askable - counts["edges_train"], 1))[table["r"]]}
+
+
+def spread(values: list[float]) -> dict:
+    return {"mean": float(np.mean(values)), "low": float(np.min(values)), "high": float(np.max(values))}
+
+
+def quality(counts: dict[str, np.ndarray], weights: np.ndarray, node_square: np.ndarray) -> dict:
+    """How far DistMult's closeness, shuffled closeness and counting find the good rules of one graph."""
+    num_relations = len(weights)
+    edges = counts["edges_train"]
+    big = np.flatnonzero(edges >= path_rules.MIN_RELATION_EDGES)
+    table = full_table(counts, num_relations)
+    of_rule = lambda near: near[table["a"] // 2, table["b"] // 2, table["r"]]
+    weighted = table["train"] / (table["body"] + path_rules.UNSEEN)
+    measures = {"confidence": weighted, "lift": table["lift"], "held_out_precision": table["held_out_precision"]}
+    shuffled = list(shuffles(weights, big))
+    out = {"rules": len(weighted), "heads": len(np.unique(table["r"])), "relations_used": len(big)}
+
+    # one step: every ordered pair of different relations, either way round
+    a, r = np.divmod(np.arange(2 * num_relations**2), num_relations)
+    pairs = np.isin(a // 2, big) & np.isin(r, big) & (a // 2 != r)
+    confidence = counts["one_train"] / np.maximum(counts["one_body"], 1)
+    good = (confidence >= SAME_FACT) & (counts["one_train"] >= path_rules.MIN_SUPPORT)
+    one = lambda w: auc(path_rules.one_step_closeness(w)[a[pairs] // 2, r[pairs]], good[pairs])
+    out["one_step"] = {"pairs": int(pairs.sum()), "good": int((good & pairs).sum()), "distmult": one(weights), "shuffled": spread([one(w) for w in shuffled])}
+
+    # two steps: within each head relation, among the rules counting supports
+    near = lambda w, **how: of_rule(path_rules.closeness(w, **how))
+    readings = {"distmult": near(weights), "euclidean": near(weights, measure="euclidean"), "node_weighted": near(weights, node_square=node_square),
+                "rescaled": near(weights * node_square)}
+    controls = [near(w) for w in shuffled]
+    out["two_step"] = {name: {"distmult": {reading: head_auc(table, score, by) for reading, score in readings.items()}, "shuffled": spread([head_auc(table, c, by) for c in controls])}
+                       for name, by in measures.items()}
+
+    # the best rules each method puts first for every head relation
+    rng = np.random.default_rng(0)
+    def first(score):
+        rows, place = path_rules.top_rules(table, score, max(PER_HEAD), rng)
+        return [{name: float(np.mean([table[name][rows[(place < k) & (table["r"][rows] == r)]].mean() for r in np.unique(table["r"])])) for name in ("confidence", "held_out_precision")} for k in PER_HEAD]
+    out["first_rules"] = {"per_head": PER_HEAD, "counting": first(weighted), "counting_lift": first(table["lift"]), "distmult": first(readings["distmult"]),
+                          "shuffled": [{name: spread([run[i][name] for run in runs]) for name in ("confidence", "held_out_precision")} for runs in [[first(c) for c in controls]] for i in range(len(PER_HEAD))],
+                          "random_pairs": float(np.mean([table["random_precision"][table["r"] == r][0] for r in np.unique(table["r"])]))}
+
+    # proposals with no counts at all: unordered {r1, r2} and r, over every composition some path realises, judged by the best way of walking it
+    a, b, r = path_rules.unpack(counts["key"], num_relations)
+    kept = np.isin(a // 2, big) & np.isin(b // 2, big) & np.isin(r, big)
+    a, b, r = a[kept] // 2, b[kept] // 2, r[kept]
+    supported = np.where(counts["train"] >= path_rules.MIN_SUPPORT, counts["train"] / (counts["body"] + path_rules.UNSEEN), 0)[kept]
+    key, at = np.unique((np.minimum(a, b) * num_relations + np.maximum(a, b)) * num_relations + r, return_inverse=True)
+    best = np.zeros(len(key))
+    np.maximum.at(best, at, supported)
+    lo, hi, r = key // num_relations**2, key // num_relations % num_relations, key % num_relations
+    has_head = (lo == r) | (hi == r)
+    def proposed(w):
+        order = np.argsort(-path_rules.closeness(w)[lo, hi, r], kind="stable")
+        return [float((best[order[:n]] >= GOOD_CONFIDENCE).mean()) for n in PROPOSED], [float(has_head[order[:n]].mean()) for n in PROPOSED]
+    precision, repeats = proposed(weights)
+    control = [proposed(w)[0] for w in shuffled]
+    out["proposals"] = {"number": PROPOSED, "compositions": len(key), "good": int((best >= GOOD_CONFIDENCE).sum()), "distmult": precision, "distmult_repeats_head": repeats,
+                        "repeats_head": float(has_head.mean()), "shuffled": [spread([run[i] for run in control]) for i in range(len(PROPOSED))]}
+    return out
+
+
+def collapse(table: dict[str, np.ndarray], collapsed: dict[str, np.ndarray], num_relations: int) -> np.ndarray:
+    """Each rule's confidence with one node kept per near-duplicate family, 0 where the rule is gone."""
+    key = path_rules.pack_key(table["a"], table["b"], table["r"], num_relations)
+    at = np.minimum(np.searchsorted(collapsed["key"], key), len(collapsed["key"]) - 1)
+    return np.where(collapsed["key"][at] == key, collapsed["train"][at] / np.maximum(collapsed["body"][at], 1), 0)
+
+
+def same_fact(counts: dict[str, np.ndarray], num_relations: int) -> np.ndarray:
+    """(R, R) whether two relations record much the same fact: one implies the other, in some direction, on at least ``SAME_FACT`` of its pairs."""
+    confidence = np.where(counts["one_train"] >= path_rules.MIN_SUPPORT, counts["one_train"] / np.maximum(counts["one_body"], 1), 0)
+    implies = confidence.reshape(num_relations, 2, num_relations).max(axis=1) >= SAME_FACT
+    return implies | implies.T | np.eye(num_relations, dtype=bool)
+
+
+def filters(table: dict[str, np.ndarray], collapsed_confidence: np.ndarray, same: np.ndarray) -> dict[str, np.ndarray]:
+    """The tests a listed rule must pass, each as a mask over the table."""
+    return {"support": table["train"] >= LISTED["train"], "beats_popularity": table["lift"] >= LISTED["lift"], "beats_random_held_out": table["held_out_lift"] >= LISTED["held_out_lift"],
+            "survives_collapse": collapsed_confidence >= LISTED["kept_when_collapsed"] * table["confidence"],
+            "body_is_not_the_head": ~(same[table["a"] // 2, table["r"]] | same[table["b"] // 2, table["r"]])}
+
+
+def example_edge(triples: dict[str, Triples], a: int, b: int, r: int, num_nodes: int, rng: np.random.Generator) -> tuple[int, int, int] | None:
+    """A random held-out edge of ``r`` the rule reaches, with its least connected middle node: (x, z, y)."""
+    train = path_rules.without_loops(triples["train"])
+    held = [np.concatenate([getattr(triples[s], f)[triples[s].rel == r] for s in ("valid", "test")]) for f in ("src", "dst")]
+    ends = lambda sid: (train.src, train.dst)[:: -1 if sid % 2 else 1]
+    of = {sid: train.rel == sid // 2 for sid in (a, b)}
+    degree = np.bincount(np.r_[train.src, train.dst], minlength=num_nodes)
+    for i in rng.permutation(len(held[0])):
+        x, y = int(held[0][i]), int(held[1][i])
+        middle = np.intersect1d(ends(a)[1][of[a] & (ends(a)[0] == x)], ends(b)[0][of[b] & (ends(b)[1] == y)])
+        middle = middle[(middle != x) & (middle != y)]
+        if len(middle):
+            return x, int(middle[np.argmin(degree[middle])]), y
+    return None
+
+
+def convincing(counts: dict[str, np.ndarray], collapsed: dict[str, np.ndarray], weights: np.ndarray, triples: dict[str, Triples], nodes: NodeTable, names: list[str], shown: int = 20) -> dict:
+    """The most confident rules that pass every filter, one per {r1, r2} and head, with how many rules each filter alone leaves."""
+    num_relations = len(names)
+    table = full_table(counts, num_relations)
+    after = collapse(table, collapsed, num_relations)
+    masks = filters(table, after, same_fact(counts, num_relations))
+    passed = np.flatnonzero(np.logical_and.reduce(list(masks.values())))
+    near = path_rules.closeness(weights)[table["a"] // 2, table["b"] // 2, table["r"]]
+    place = np.zeros(len(near))  # the share of its head's rules DistMult puts above it
+    for r in np.unique(table["r"]):
+        of_head = np.flatnonzero(table["r"] == r)
+        place[of_head] = np.argsort(np.argsort(-near[of_head])) / len(of_head)
+    step = lambda sid: names[sid // 2] + (" (backwards)" if sid % 2 else "")
+    name = lambda node: f"{nodes.names[node] or nodes.ids[node]} [{nodes.type_names[nodes.primary_type[node]]}]"
+    rng, seen, rows = np.random.default_rng(0), set(), []
+    for k in passed[np.argsort(-after[passed], kind="stable")]:
+        a, b, r = (int(table[c][k]) for c in ("a", "b", "r"))
+        if (*sorted((a // 2, b // 2)), r) in seen:
+            continue
+        seen.add((*sorted((a // 2, b // 2)), r))
+        found = example_edge(triples, a, b, r, nodes.num_nodes, rng)
+        rows.append({"first": step(a), "second": step(b), "implies": names[r], "confidence_collapsed": float(after[k]), "distmult_place": float(place[k]),
+                     **{c: float(table[c][k]) for c in ("confidence", "train", "lift", "held_out_precision", "held_out_lift")},
+                     "example": None if found is None else [name(node) for node in found]})
+        if len(rows) == shown:
+            break
+    return {"rules": len(after), "left_by_each_filter": {key: int(m.sum()) for key, m in masks.items()}, "left_by_all": len(passed), "shown": rows,
+            "median_place_of_passed": float(np.median(place[passed]))}
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Numbers and figures of the DistMult rules page")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -82,8 +260,18 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--saved-distmult", type=Path, required=True, help="the rank file cleangat.evaluate wrote for the same checkpoint, to check ours against")
     sub.add_argument("--lookup", type=Path, default=None, help="the similarity lookup's rank file for the same split")
     sub.add_argument("--output", type=Path, required=True)
+    sub = commands.add_parser("quality")
+    sub.add_argument("--graph-dir", type=Path, required=True, help="holds counts.npz, weights.npz and, to list rules, counts_collapsed.npz")
+    sub.add_argument("--inputs-dir", type=Path, default=None, help="the graph, to list its most convincing rules")
     args = parser.parse_args(argv)
-    if args.command == "overlap":
+    if args.command == "quality":
+        counts, model = (path_rules.load_arrays(args.graph_dir / name) for name in ("counts.npz", "weights.npz"))
+        (args.graph_dir / "quality.json").write_text(json.dumps(quality(counts, model["weights"], model["node_square"])) + "\n")
+        if args.inputs_dir is not None:
+            collapsed = path_rules.load_arrays(args.graph_dir / "counts_collapsed.npz")
+            listed = convincing(counts, collapsed, model["weights"], load_triples(args.inputs_dir), load_node_table(args.inputs_dir), load_relation_names(args.inputs_dir))
+            (args.graph_dir / "convincing.json").write_text(json.dumps(listed, indent=1) + "\n")
+    elif args.command == "overlap":
         args.shards_dir.mkdir(parents=True, exist_ok=True)
         np.savez(args.shards_dir / f"shard_{args.shard:03d}.npz", **overlap_shard(args.inputs_dir, args.split, args.shard, args.num_shards))
     else:

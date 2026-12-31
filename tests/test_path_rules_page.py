@@ -58,3 +58,77 @@ def test_scores_command(inputs, tmp_path):
         path_rules_page.main([*command, "--saved-distmult", str(tmp_path / "other.npz")])
     with pytest.raises(ValueError, match="scores, expected"):
         path_rules_page.score_table({"rank": rank[:, :, :5], "reached": None}, None, None, {})
+
+
+def test_auc():
+    score = np.array([3.0, 1.0, 2.0, 2.0])
+    assert path_rules_page.auc(score, np.array([True, False, False, False])) == 1.0
+    assert path_rules_page.auc(score, np.array([False, False, True, False])) == pytest.approx(0.5)  # above one, tied with one, below one
+    with pytest.raises(ValueError):
+        path_rules_page.auc(score, np.zeros(4, dtype=bool))
+
+
+@pytest.fixture
+def mined(inputs, tmp_path, monkeypatch):
+    """A graph directory with counts for a graph where relation 2 is relation 0 then relation 1, and relation 3 is relation 0 plus noise."""
+    monkeypatch.setattr(path_rules, "MIN_RELATION_EDGES", 1)
+    monkeypatch.setattr(path_rules_page, "SHUFFLES", 3)
+    rng = np.random.default_rng(0)
+    n = 200
+    first, last, middle = rng.integers(0, 40, 300), rng.integers(100, 200, 300), 40 + np.arange(300) % 50
+    joined = np.array(sorted({(s, o) for s, m in zip(first, middle) for o in last[middle == m]}))
+    noise = np.concatenate([rng.integers(0, n, (2, 600)), [first, middle]], axis=1)  # relation 3 also repeats every edge of relation 0
+    src = np.r_[first, middle, joined[:, 0], noise[0]]
+    dst = np.r_[middle, last, joined[:, 1], noise[1]]
+    rel = np.r_[np.zeros(300, int), np.ones(300, int), np.full(len(joined), 2), np.full(900, 3)]
+    split = np.where(rng.random(len(rel)) < np.where(rel == 2, 0.2, 0.02), rng.integers(1, 3, len(rel)), 0).astype(np.uint8)
+    folder = tmp_path / "graph"
+    folder.mkdir()
+    np.savez(folder / "edges.npz", src=src, dst=dst, edge_type=rel, split=split)
+    np.save(folder / "node_categories.npy", np.ones((n, 1), dtype=np.uint8))
+    (folder / "nodes.tsv").write_text("index\tid\tprimary_type\tname\n" + "".join(f"{i}\tX:{i}\tbiolink:Thing\tnode {i}\n" for i in range(n)))
+    (folder / "categories.json").write_text('["biolink:Thing"]')
+    (folder / "edge_types.json").write_text(json.dumps([{"name": name, "count": 1} for name in ("first", "second", "both", "noise")]))
+    common = ["--inputs-dir", str(folder), "--shards-dir", str(folder / "shards")]
+    path_rules.main(["count", *common])
+    for name in ("counts.npz", "counts_collapsed.npz"):
+        path_rules.main(["merge", *common, "--output", str(folder / name)])
+    weights = rng.normal(size=(4, 32))
+    weights[2] = weights[0] * weights[1]
+    np.savez(folder / "weights.npz", weights=weights, node_square=np.ones(32))
+    return folder
+
+
+def test_quality_and_listing(mined, monkeypatch):
+    monkeypatch.setattr(path_rules_page, "head_auc", lambda table, score, by: path_rules_page.auc(score, by >= np.quantile(by, 0.9)))
+    monkeypatch.setitem(path_rules_page.LISTED, "lift", 1.5)
+    path_rules_page.main(["quality", "--graph-dir", str(mined), "--inputs-dir", str(mined)])
+    result = json.loads((mined / "quality.json").read_text())
+    assert result["heads"] == 4 and len(result["first_rules"]["shuffled"]) == len(path_rules_page.PER_HEAD)
+    assert 0 <= result["proposals"]["distmult"][0] <= 1
+    top = json.loads((mined / "convincing.json").read_text())["shown"][0]
+    assert (top["first"], top["second"], top["implies"]) == ("first", "second", "both")
+    assert top["distmult_place"] == 0.0 and top["confidence"] > 0.7 and top["held_out_lift"] > 5
+    x, z, y = (int(name.split()[1]) for name in top["example"])
+    with np.load(mined / "edges.npz") as saved:
+        edges = set(zip(saved["src"].tolist(), saved["edge_type"].tolist(), saved["dst"].tolist(), (saved["split"] > 0).tolist()))
+    assert {(x, 0, z, False), (z, 1, y, False), (x, 2, y, True)} <= edges
+
+
+def test_head_auc_averages_heads():
+    table = {"r": np.repeat([0, 1], 40)}
+    by = np.tile(np.arange(40.0), 2)
+    assert path_rules_page.head_auc(table, np.r_[np.arange(40), -np.arange(40)], by) == pytest.approx(0.5)
+    assert path_rules_page.head_auc(table, by, by) == 1.0
+
+
+def test_collapse_and_same_fact():
+    table = {"a": np.array([0, 1]), "b": np.array([2, 2]), "r": np.array([1, 0])}
+    key = path_rules.pack_key(table["a"], table["b"], table["r"], 2)
+    collapsed = {"key": key[:1], "train": np.array([3.0]), "body": np.array([6.0])}
+    np.testing.assert_allclose(path_rules_page.collapse(table, collapsed, 2), [0.5, 0])
+    counts = {"one_train": np.zeros(8), "one_body": np.full(8, 30.0)}
+    counts["one_train"][3] = 25  # signed relation 1 (relation 0 backwards) implies relation 1
+    assert path_rules_page.same_fact(counts, 2).all()
+    counts["one_train"][3] = 5
+    assert path_rules_page.same_fact(counts, 2).tolist() == [[True, False], [False, True]]
