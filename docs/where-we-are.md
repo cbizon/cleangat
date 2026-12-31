@@ -1,5 +1,8 @@
 # Where we are, from the ground up
 
+> **Warning, 31 December 2026: the scores of trained models here are wrong.** Training leaked which edges were held out. See [the
+> summary](summary.md) for what is and is not affected. The models are being rerun.
+
 *For what it all adds up to, read [the summary](summary.md) first, then
 [what-we-learned.md](what-we-learned.md).*
 

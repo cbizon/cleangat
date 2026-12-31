@@ -1,5 +1,8 @@
 # Why does DistMult win?
 
+> **Warning, 31 December 2026: the scores of trained models here are wrong.** Training leaked which edges were held out. See [the
+> summary](../summary.md) for what is and is not affected. The models are being rerun.
+
 *Written 28 December 2026. Follows [is it a GAT problem?](other-models.md) and
 [is it a ROBOKOP problem?](other-graphs.md). Every term (overlap, stand-in,
 twin, fixed and free vectors) is defined in

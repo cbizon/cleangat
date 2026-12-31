@@ -1,5 +1,17 @@
 # Summary: what link prediction on ROBOKOP is really doing
 
+> **Warning, 31 December 2026: the scores of trained models here are wrong.**
+> Training discarded any made-up false edge that was really true, and checked
+> against all edges, including the hidden ones used for testing. So hidden
+> edges were never used as false examples, and a model could learn which
+> edges were hidden. With this fixed, DistMult's validation MRR on FB15k-237
+> falls from 0.591 to 0.263, the same as the lookup that has no model.
+>
+> - **Do not rely on** any score of a GAT, DistMult, RotatE or other trained
+>   model, or on conclusions that compare them. The models are being rerun.
+> - **Not affected:** how many look-alikes each graph has, where the lipids
+>   come from, and the scores of the similarity lookup.
+
 *Written 30 December 2026, for someone who has not seen the project. The
 detail behind each point is linked at the end.*
 

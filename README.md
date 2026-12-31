@@ -5,9 +5,9 @@ the model's own channels rather than decompose an embedding. The design is in
 the vault note "GNN mechanistic interpretability"; ASHE notes are in the vault
 under `docs/`.
 
-**Start with [docs/summary.md](docs/summary.md)**, two pages on what came out:
-link prediction on this graph is mostly copying from similar nodes, and a
-simple model with no message passing does it best.
+**Start with [docs/summary.md](docs/summary.md)**, and read the warning at the
+top of it: training leaked which edges were held out, so the trained models'
+scores in this repository are wrong and are being rerun.
 
 ## Setup
 

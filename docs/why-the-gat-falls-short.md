@@ -1,5 +1,8 @@
 # Why our GAT falls short
 
+> **Warning, 31 December 2026: the scores of trained models here are wrong.** Training leaked which edges were held out. See [the
+> summary](summary.md) for what is and is not affected. The models are being rerun.
+
 *Written 30 December 2026. Follows [what we learned](what-we-learned.md) and
 joins the results of two investigations it led to. All terms are defined
 here, so it can be read alone. Figures are drawn by

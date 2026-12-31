@@ -1,5 +1,8 @@
 # What we learned
 
+> **Warning, 31 December 2026: the scores of trained models here are wrong.** Training leaked which edges were held out. See [the
+> summary](summary.md) for what is and is not affected. The models are being rerun.
+
 *Written 27 December 2026; PrimeKG added 30 December. A synthesis of the investigations into why these
 link predictors score as they do. Each section says what was run and then
 what came out. The step-by-step account is [where-we-are.md](where-we-are.md);
