@@ -33,6 +33,7 @@ import json
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import torch
@@ -163,8 +164,11 @@ def train_epoch(model: torch.nn.Module, optimizer: list[torch.optim.Optimizer], 
             "seconds": round(time.time() - started, 1)}
 
 
-def train_kge(config: KGEConfig, trace: "Trace | None" = None) -> dict:
-    """Train, validate after every epoch, and keep the checkpoint of the best epoch; returns the last epoch's summary."""
+def train_kge(config: KGEConfig, make_trace: Callable | None = None) -> dict:
+    """Train, validate after every epoch, and keep the checkpoint of the best epoch; returns the last epoch's summary.
+
+    ``make_trace(model, optimizer, train)`` returns a ``tracin.Trace``, which is then shown every step.
+    """
     from cleangat.extract import code_version
 
     device = pick_device(config.device)
@@ -187,12 +191,15 @@ def train_kge(config: KGEConfig, trace: "Trace | None" = None) -> dict:
                     "node_init": config.node_init}
     model = build_kge(**model_config).to(device)
     optimizer = optimizers(model, config.learning_rate)
+    trace = None if make_trace is None else make_trace(model, optimizer, train)
     rng = np.random.default_rng(config.seed)
     (config.output_dir / "config.json").write_text(json.dumps(config.to_dict() | {"code_commit": code_version()}, indent=2) + "\n")
 
     summary, best_mrr, best_path = {}, -1.0, None
     for epoch in range(1, config.epochs + 1):
         summary = {"epoch": epoch, **train_epoch(model, optimizer, train, pools, not_false, config, rng, device, near_duplicates, trace)}
+        if trace is not None:
+            trace.end_epoch(epoch)
         model.eval()
         with torch.no_grad():
             metrics = sampled_ranking(model, validated["valid"], valid_pools, known, rng, inputs.num_relations, config.eval_triples, config.eval_candidates, device)[1]

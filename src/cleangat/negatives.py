@@ -18,16 +18,24 @@ For a graph from ``cleangat.graph_surgery clone``:
 For any graph, ``overlap-pairs`` lists the pairs of nodes whose training
 neighbourhoods overlap by at least a threshold.
 
+``decoys`` writes a copy of a graph whose validation edges are made up: each is
+a real validation edge with one end swapped, and an edge of no split. The real
+validation edges are dropped. A model cannot learn anything true about a decoy,
+so whatever score decoys get above that of any other absent edge comes from
+how false edges are drawn. ``split-edges`` writes one split's edges as a file
+for ``--never-false``, to shield some held-out edges and not others.
+
 ``count`` draws one epoch's false edges and counts the kinds that matter.
 """
 
 import argparse
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
 
-from cleangat.graph_data import KnownTriples, RelationPools, Triples, pair_keys
+from cleangat.graph_data import SPLIT_IDS, KnownTriples, RelationPools, Triples, pair_keys
 from cleangat.similarity import incidence, load_edges, overlaps, pack
 from cleangat.train import add_negative_arguments, negative_rules, sample_negatives
 
@@ -98,6 +106,29 @@ def count_false(triples: dict[str, Triples], num_nodes: int, num_relations: int,
     return out
 
 
+def decoy_edges(valid: Triples, pools: RelationPools, known: KnownTriples, seed: int) -> Triples:
+    """One made-up edge per validation edge, drawn as the evaluation draws wrong answers, without repeats."""
+    drawn, unusable = sample_negatives(valid, pools, known, 1, np.random.default_rng(seed))
+    drawn = drawn.take(np.flatnonzero(~unusable))
+    _, first = np.unique(np.stack([drawn.src, drawn.rel, drawn.dst]), axis=1, return_index=True)
+    return drawn.take(np.sort(first))
+
+
+def write_decoys(inputs_dir: Path, output_dir: Path, seed: int = 0) -> int:
+    """Copy a graph with its validation edges replaced by ``decoy_edges``; returns how many there are."""
+    triples, num_nodes, num_relations = load_edges(inputs_dir)
+    known = KnownTriples.from_triples(list(triples.values()), num_nodes, num_relations)
+    decoys = decoy_edges(triples["valid"], RelationPools.from_train(triples["train"], num_relations), known, seed)
+    output_dir.mkdir(parents=True, exist_ok=False)
+    parts = {"train": triples["train"], "valid": decoys, "test": triples["test"]}
+    every = concatenate(list(parts.values()))
+    np.savez(output_dir / "edges.npz", src=every.src.astype(np.int32), dst=every.dst.astype(np.int32), edge_type=every.rel.astype(np.int32),
+             split=np.concatenate([np.full(len(part), SPLIT_IDS[name], dtype=np.uint8) for name, part in parts.items()]))
+    for name in ("node_categories.npy", "text_embeddings.npy"):
+        shutil.copy2(inputs_dir / name, output_dir / name)
+    return len(decoys)
+
+
 def load_clones(inputs_dir: Path) -> tuple[np.ndarray, np.ndarray, int]:
     """The clones' indices, what each is a clone of, and the number of original nodes."""
     clones, clone_of = np.load(inputs_dir / "clones.npy"), np.load(inputs_dir / "clone_of.npy")
@@ -109,16 +140,22 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     versions = commands.add_parser("clone-versions")
     versions.add_argument("--of", choices=("held-out", "train"), required=True, help="held-out is a diagnostic: it uses the held-out edges")
+    one_split = commands.add_parser("split-edges")
+    one_split.add_argument("--split", choices=tuple(SPLIT_IDS), required=True)
+    made_up = commands.add_parser("decoys")
     alike = commands.add_parser("overlap-pairs")
     alike.add_argument("--threshold", type=float, default=0.5)
     counting = commands.add_parser("count")
     counting.add_argument("--pairs", type=Path, required=True, help="the node pairs to call near-duplicates (.npy)")
     counting.add_argument("--versions", type=Path, default=None, help="edges to count among those drawn (.npz)")
     add_negative_arguments(counting)
-    for command in (versions, commands.add_parser("clone-pairs"), alike, counting):
+    for command in (versions, commands.add_parser("clone-pairs"), one_split, made_up, alike, counting):
         command.add_argument("--inputs-dir", type=Path, required=True)
         command.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "decoys":
+        print(f"{write_decoys(args.inputs_dir, args.output):,} decoys", flush=True)
+        return
     triples, num_nodes, num_relations = load_edges(args.inputs_dir)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.command == "clone-versions":
@@ -128,6 +165,10 @@ def main(argv: list[str] | None = None) -> None:
         found = clone_versions(edges, clone_of, original)
         np.savez(args.output, src=found.src, rel=found.rel, dst=found.dst)
         print(f"{len(found):,} edges", flush=True)
+    elif args.command == "split-edges":
+        chosen = triples[args.split]
+        np.savez(args.output, src=chosen.src, rel=chosen.rel, dst=chosen.dst)
+        print(f"{len(chosen):,} edges", flush=True)
     elif args.command == "clone-pairs":
         clones, clone_of, _ = load_clones(args.inputs_dir)
         np.save(args.output, np.stack([clone_of, clones], axis=1))

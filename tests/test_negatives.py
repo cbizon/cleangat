@@ -174,3 +174,23 @@ def test_the_default_options_do_not_leak_and_an_old_run_is_read_as_the_leaky_one
         check_resumable({"train_config": old}, TrainConfig(inputs_dir=Path("."), output_dir=Path(".")))
     check_resumable({"train_config": old}, TrainConfig(inputs_dir=Path("."), output_dir=Path("."), negative_filter="all"))
     assert config["negative_filter"] == "train" and config["never_false"] is None and config["near_duplicates"] is None
+
+
+def test_decoys_replace_the_validation_edges_and_are_true_nowhere(cloned, tmp_path):
+    main(["decoys", "--inputs-dir", str(cloned), "--output", str(tmp_path / "decoys")])
+    before, after = load_inputs(cloned), load_inputs(tmp_path / "decoys")
+    known = KnownTriples.from_triples(list(before.triples.values()), before.num_nodes, before.num_relations)
+    decoys = after.triples["valid"]
+    assert 0 < len(decoys) <= len(before.triples["valid"]) and len(set(listed(decoys))) == len(decoys)
+    assert not known.contains(decoys.src, decoys.rel, decoys.dst).any()
+    for split in ("train", "test"):
+        assert listed(before.triples[split]) == listed(after.triples[split])
+
+
+def test_one_split_can_be_shielded_on_its_own(cloned, tmp_path):
+    main(["split-edges", "--split", "valid", "--inputs-dir", str(cloned), "--output", str(tmp_path / "valid.npz")])
+    triples, n, relations = load_edges(cloned)
+    known, _ = negative_rules(triples, n, relations, "train", never_false=tmp_path / "valid.npz")
+    for split, shielded in (("train", True), ("valid", True), ("test", False)):
+        part = triples[split]
+        assert known.contains(part.src, part.rel, part.dst).all() == shielded
