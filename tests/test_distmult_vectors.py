@@ -229,7 +229,7 @@ def test_every_job_runs_end_to_end(lipid_inputs, checkpoints, tmp_path, monkeypa
     assert min(same["matched"]) == pytest.approx(1, abs=1e-4) and np.mean(other["matched"]) < 1
 
 
-def test_a_blind_store_holds_each_kind_and_its_key_stays_outside(checkpoints, tmp_path):
+def test_a_blind_store_holds_each_kind_and_its_key_stays_outside(checkpoints, lipid_inputs, tmp_path):
     from cleangat import sae
     from cleangat.units import load_key
 
@@ -246,5 +246,14 @@ def test_a_blind_store_holds_each_kind_and_its_key_stays_outside(checkpoints, tm
     position = next(unit for unit in key.values() if (unit.model, unit.kind) == ("distmult", "channel"))
     x = np.load(tmp_path / "work" / "positions" / "layer_1.npy")[position.channel]
     assert np.corrcoef(store[position.index], x)[0, 1] == pytest.approx(1, abs=1e-5)
+    run.main(["label-lipids", "--inputs-dir", str(lipid_inputs), "--blind-dir", str(tmp_path / "blind"), "--output", str(tmp_path / "lipids.json")])
+    shares = json.loads((tmp_path / "lipids.json").read_text())
+    assert set(shares) == {str(i) for i in range(8)} and all(0 <= v <= 1 for v in shares.values())
+    more = [str(tmp_path / "more") if a == str(tmp_path / "blind") else a for a in argv]
+    run.main([*more, "--key", str(tmp_path / "more.json"), "--exclude-key", str(tmp_path / "key.json")])
+    first, second = (json.loads((tmp_path / name).read_text()) for name in ("key.json", "more.json"))
+    assert not set(first["features"]["trained"]) & set(second["features"]["trained"]) and not set(first["features"]["untrained"]) & set(second["features"]["untrained"])
+    positions = [{u["channel"] for u in k["units"] if (u["model"], u["kind"]) == ("distmult", "channel")} for k in (first, second)]
+    assert not positions[0] & positions[1]
     with pytest.raises(SystemExit, match="must not be inside"):
         run.main([*argv, "--key", str(tmp_path / "blind" / "key.json")])

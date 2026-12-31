@@ -7,6 +7,7 @@
   - ``sae``        the same questions asked of one sparse autoencoder's features
   - ``sae-agreement``  autoencoder features of different runs paired up
   - ``blind``      a small blind store for labelling: features, positions and a control for each, in the layout of ``cleangat.units``
+  - ``label-lipids``  how much of each unit in a blind store is lipids, for marking them in the plots
 
 ``cleangat.distmult_vectors_page`` draws from the result files.
 """
@@ -345,6 +346,8 @@ def blind(args: argparse.Namespace) -> None:
     a trained feature, ``random_init`` one of an untrained autoencoder. Model
     ``distmult``: ``channel`` is a position, ``rotated`` a random direction.
     Features are drawn from those active on at least ``min_active`` nodes.
+    ``--exclude-key`` is the key of an earlier store made from the same vectors
+    and autoencoders: what was drawn for it is not drawn again.
     """
     from dataclasses import replace
 
@@ -355,11 +358,15 @@ def blind(args: argparse.Namespace) -> None:
         raise SystemExit("the key must not be inside the blind store: labellers read that directory")
     rng = np.random.default_rng(args.seed)
     x = unit_length(dv.normalise(*dv.load_vectors(args.checkpoint))[0])[0]
+    drawn = {"trained": [], "untrained": [], "positions": []}
+    if args.exclude_key is not None:
+        earlier = json.loads(args.exclude_key.read_text())
+        drawn = {**earlier["features"], "positions": [u["channel"] for u in earlier["units"] if (u["model"], u["kind"]) == ("distmult", "channel")]}
     directories, chosen, source = {}, [], {}
     for name, path in (("trained", args.sae), ("untrained", args.untrained_sae)):
         sae, _ = load_sae(path)
         code = encode(sae, x)[0].tocsc()
-        eligible = np.flatnonzero(np.diff(code.indptr) >= args.min_active)
+        eligible = np.setdiff1d(np.flatnonzero(np.diff(code.indptr) >= args.min_active), drawn[name])
         source[name] = np.sort(rng.choice(eligible, args.per_kind, replace=False))
         directories[name] = args.work_dir / name
         directories[name].mkdir(parents=True, exist_ok=True)
@@ -368,13 +375,29 @@ def blind(args: argparse.Namespace) -> None:
     directories["positions"] = args.work_dir / "positions"
     directories["positions"].mkdir(parents=True, exist_ok=True)
     np.save(directories["positions"] / "layer_1.npy", x.numpy().T)
-    chosen += [Unit(1, -1, "channel", "distmult", channel=int(c)) for c in np.sort(rng.choice(x.shape[1], args.per_kind, replace=False))]
+    chosen += [Unit(1, -1, "channel", "distmult", channel=int(c)) for c in np.sort(rng.choice(np.setdiff1d(np.arange(x.shape[1]), drawn["positions"]), args.per_kind, replace=False))]
     chosen += [Unit(1, -1, "rotated", "distmult", seed=int(rng.integers(2**31))) for _ in range(args.per_kind)]
     rows = rng.permutation(len(chosen))
     units = _deal([replace(unit, index=int(row)) for unit, row in zip(chosen, rows)], args.batch_size, rng)
     units = materialise(units, {"autoencoder": directories["trained"], "distmult": directories["positions"]}, {"autoencoder": directories["untrained"]}, args.out_dir)
     write_key(args.key, units, {"seed": args.seed, "sae": str(args.sae), "untrained_sae": str(args.untrained_sae), "features": {k: v.tolist() for k, v in source.items()}})
     print(f"{len(units)} units in {max(u.batch for u in units) + 1} batches", flush=True)
+
+
+def label_lipids(args: argparse.Namespace) -> None:
+    """For each unit of a blind store, the larger of its ends' shares of lipid nodes among the strongest. Units that are at one floor for most nodes have a high end only."""
+    from cleangat.features import load_node_table, load_relation_names
+    from cleangat.lipids import all_triples, lipid_sets
+    from cleangat.node_concepts import strongest
+
+    inputs = load_inputs(args.inputs_dir)
+    block = lipid_sets(load_node_table(args.inputs_dir), all_triples(inputs.triples), load_relation_names(args.inputs_dir)).block
+    store, shares = np.load(args.blind_dir / "layer_1.npy", mmap_mode="r"), {}
+    for i, row in enumerate(store):
+        values = np.asarray(row)[:, None]
+        floored = (values == values.min()).mean() > 0.5
+        shares[i] = max(float(block[strongest(values, STRONGEST, sign)[0]].mean()) for sign in ((1,) if floored else (1, -1)))
+    write(shares, args.output)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -409,11 +432,13 @@ def main(argv: list[str] | None = None) -> None:
     sub = command("sae-agreement", sae_agreement)
     sub.add_argument("--saes", type=Path, nargs="+", required=True, help="the first is paired with each of the others")
     sub.add_argument("--families-dir", type=Path, required=True)
+    command("label-lipids", label_lipids).add_argument("--blind-dir", type=Path, required=True)
     sub = commands.add_parser("blind")
     sub.set_defaults(run=blind)
     sub.add_argument("--checkpoint", type=Path, required=True, help="the run both autoencoders were made from")
     for name in ("sae", "untrained-sae", "work-dir", "out-dir", "key"):
         sub.add_argument(f"--{name}", type=Path, required=True)
+    sub.add_argument("--exclude-key", type=Path, default=None)
     sub.add_argument("--per-kind", type=int, default=10)
     sub.add_argument("--min-active", type=int, default=500)
     sub.add_argument("--batch-size", type=int, default=8)
