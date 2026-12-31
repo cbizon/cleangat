@@ -29,13 +29,13 @@ edges against the original graph's candidates.
 Which made-up edges may be used as false ones is set by three options, shared
 with ``cleangat.kge`` (``negative_rules``):
 
-  - ``--negative-filter all`` (the default, and what every run before the
-    option did) redraws a made-up edge that is an edge of *any* split. A
-    held-out edge is then the only kind of absent edge that training never
-    calls false, which tells the model something about it. ``train`` redraws
-    training edges only, so held-out edges are drawn as false like any other
-    absent edge. That is all a model may know when the held-out edges are
-    really unknown.
+  - ``--negative-filter train`` (the default) redraws a made-up edge only if
+    it is a training edge. Held-out edges are then drawn as false like any
+    other absent edge, which is all a model may know when they are really
+    unknown. ``all`` redraws an edge of *any* split, and LEAKS: a held-out
+    edge is then the only kind of absent edge that training never calls
+    false, and a model can learn which those are. Every run before 31
+    December 2026 did that. It is kept only to reproduce them.
   - ``--never-false`` names a file of further edges never to use
     (``cleangat.negatives`` writes them).
   - ``--near-duplicates`` names a file of node pairs. A node is then never
@@ -94,7 +94,7 @@ class TrainConfig:
     exclude_nodes: Path | None = None
     eval_exclude_nodes: Path | None = None  # further nodes left out of the validation edges and their candidates only
     uniform_negatives: float = 0.0
-    negative_filter: str = "all"  # the edges a negative may not be: those of every split, or of training only
+    negative_filter: str = "train"  # the edges a negative may not be: those of training, or ("all", which leaks) of every split
     never_false: Path | None = None  # further edges a negative may not be
     near_duplicates: Path | None = None  # node pairs that may not be swapped for each other
     node_vectors: bool = False  # a learned vector per node, added to the input
@@ -140,7 +140,7 @@ def pick_device(name: str = "auto") -> torch.device:
 DEFAULT_MAX_ROUNDS = 16
 
 
-def negative_rules(triples: dict[str, Triples], num_nodes: int, num_relations: int, negative_filter: str = "all", never_false: Path | None = None,
+def negative_rules(triples: dict[str, Triples], num_nodes: int, num_relations: int, negative_filter: str = "train", never_false: Path | None = None,
                    near_duplicates: Path | None = None) -> tuple[KnownTriples, np.ndarray | None]:
     """What ``sample_negatives`` may not draw: the edges, and the sorted keys of the node pairs not to swap."""
     if negative_filter not in NEGATIVE_FILTERS:
@@ -340,7 +340,7 @@ def latest_checkpoint(output_dir: Path) -> Path | None:
 
 IGNORED_ON_RESUME = {"epochs", "checkpoint_every", "eval_every", "device", "output_dir", "max_block_edges"}
 # Options added after the first runs, with what a run from before them did.
-BEFORE_THE_OPTION = {"exclude_nodes": None, "eval_exclude_nodes": None, "encoder": "gat", "num_bases": 8}
+BEFORE_THE_OPTION = {"exclude_nodes": None, "eval_exclude_nodes": None, "encoder": "gat", "num_bases": 8, "negative_filter": "all"}
 
 
 def check_resumable(saved: dict, current: TrainConfig) -> None:
@@ -450,8 +450,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def add_negative_arguments(parser: argparse.ArgumentParser) -> None:
     """The options of ``negative_rules``, the same for every trainer."""
-    parser.add_argument("--negative-filter", choices=NEGATIVE_FILTERS, default="all",
-                        help="the edges never used as false ones: those of every split, or of training only")
+    parser.add_argument("--negative-filter", choices=NEGATIVE_FILTERS, default="train",
+                        help="the edges never used as false ones: those of training, or of every split, which leaks the held-out edges")
     parser.add_argument("--never-false", type=Path, default=None, help="an .npz of further edges (src, rel, dst) never to use as false ones")
     parser.add_argument("--near-duplicates", type=Path, default=None, help="an .npy of node pairs (P, 2) never to swap for each other when making a false edge")
 
