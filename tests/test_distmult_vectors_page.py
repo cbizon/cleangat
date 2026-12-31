@@ -1,0 +1,64 @@
+import json
+
+import matplotlib
+import numpy as np
+import pytest
+
+from cleangat import distmult_vectors_page as page
+
+matplotlib.use("Agg")
+UNITS = 12
+
+
+def measures(rng, units=UNITS, ends=("1", "-1")):
+    kappa = np.linspace(0.05, 0.9, units).tolist()
+    found = {"kappa": kappa, "concept": (np.arange(units) // 2).tolist()}
+    makeup = {name: rng.random(units).tolist() for name in ("lipid", "one_family")}
+    return {"all": found, "one_per_family": found, "ends": {end: {"strongest": makeup, "one_percent": makeup} for end in ends}}
+
+
+@pytest.fixture
+def results(tmp_path):
+    rng = np.random.default_rng(0)
+    cell = {"per_prediction": np.linspace(5, 60, 101).tolist(), "per_relation": [3.0, 5.0], "keep": [1, 4, 12], "kept": {"query": [0.1, 0.2, 0.5]}, "removed": rng.random(UNITS).tolist()}
+    files = {"scores_seed0": {"mrr": 0.5, "controls": {"untrained": 0.01}, "untrained": cell, "bases": {"positions": [cell], "random": [cell, cell], "principal": [cell]},
+                              "rotations": [{"block": b, "grouping": g, "scale": "equal", "mrr": m} for b in (2, 4) for g in ("alike", "at random") for m in (0.1, 0.3)]
+                              + [{"block": 4, "grouping": "at random", "scale": "as trained", "mrr": 0.9}]}}
+    for name in {file for file, *_ in page.CONCEPT_SETS}:
+        files[f"concepts_{name}"] = {"block_share": 0.15, "sets": {kind: measures(rng) for kind in ("units", "random", "shuffled within type")}}
+    values = {name: rng.random(UNITS).tolist() for name in ("matched", "matched_random_basis", "predicted", "profile")}
+    files["agreement"] = {"pairs": [{"first": 0, "second": 1, **values}, {"first": 1, "second": 0, **values}]}
+    for name in ("random", "seed0-all", "seed0-one"):
+        for size in page.SIZES:
+            for k in page.SPARSITY:
+                files[f"sae_{name}-{size}-{k}"] = {"mrr": 0.5, "active_nodes": [0] + [10] * (UNITS - 1), "sets": {"units": measures(rng, ends=("1",))},
+                                                   "rebuilds": {r: {"mrr": 0.2} for r in ("sae", "largest positions", "principal, each node's own")}}
+    for nodes in page.TRAINED_ON:
+        for size in page.SIZES:
+            files[f"sae_agreement-{nodes}-{size}"] = {"pairs": [{"matched": rng.random(UNITS).tolist()} for _ in range(4)]}
+    folder = tmp_path / "results"
+    folder.mkdir()
+    for name, content in files.items():
+        (folder / f"{name}.json").write_text(json.dumps(content))
+    return folder
+
+
+def test_every_figure_is_drawn(results, tmp_path):
+    page.main(["--results-dir", str(results), "--figures-dir", str(tmp_path / "figures")])
+    assert {path.stem for path in (tmp_path / "figures").iterdir()} == set(page.FIGURES)
+
+
+def test_rotations_average_over_draws_and_leave_the_other_scale_out(results):
+    rows = page.rotation_rows(page.load(results)["scores_seed0"])
+    assert rows["at random"] == ([1, 2, 4], pytest.approx([0.5, 0.2, 0.2]))
+
+
+def test_matched_counts_units_and_different_sets(results):
+    found = {"one_per_family": {"kappa": [0.9, 0.6, 0.7, 0.2], "concept": [3, 3, 5, 6]}}
+    assert page.matched(found) == (3, 2, 4)
+    assert page.matched(found, np.array([True, False, False, True])) == (1, 1, 2)
+
+
+def test_no_results_is_an_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        page.load(tmp_path)

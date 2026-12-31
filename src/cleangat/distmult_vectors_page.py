@@ -19,6 +19,7 @@ CONCEPT_SETS = (  # file, set, label, colour
     ("residual_layernorm-checkpoint_epoch_0012", "random", "Residual GAT\nrandom basis", GREY), ("residual_layernorm-random_init_seed_0", "units", "Residual GAT\nuntrained", GREY))
 SPARSITY = (8, 16, 32, 64)
 SIZES = (1024, 4096)
+MATCHED = 0.5  # agreement above which a unit is said to match a node set
 TRAINED_ON = {"all": ("all nodes", ORANGE), "one": ("one node per family", PURPLE)}
 
 
@@ -39,15 +40,23 @@ def lipid_end(found: dict, which: str = "strongest") -> np.ndarray:
     return np.max([end[which]["lipid"] for end in found["ends"].values()], axis=0)
 
 
-def strips(ax, groups: list[tuple[str, np.ndarray, str]], rng: np.random.Generator) -> None:
+def matched(found: dict, chosen: np.ndarray | None = None, which: str = "one_per_family") -> tuple[int, int, int]:
+    """Units whose best node set agrees above ``MATCHED``, how many different node sets those are, and how many units there are."""
+    kappa, concept = np.array(found[which]["kappa"]), np.array(found[which]["concept"])
+    chosen = np.ones(len(kappa), dtype=bool) if chosen is None else chosen
+    good = chosen & (kappa > MATCHED)
+    return int(good.sum()), len(set(concept[good].tolist())), int(chosen.sum())
+
+
+def strips(ax, groups: list[tuple[str, np.ndarray, str]], rng: np.random.Generator, digits: int = 2) -> None:
     """One column of dots per group, with its median as a line and a number."""
     for x, (_, values, colour) in enumerate(groups):
         ax.scatter(x + rng.uniform(-0.28, 0.28, len(values)), values, s=9, color=colour, alpha=0.45, linewidth=0, zorder=3)
         middle = float(np.median(values))
         ax.plot([x - 0.36, x + 0.36], [middle, middle], color=INK, linewidth=2, zorder=4)
-        ax.annotate(f"{middle:.2f}", (x + 0.36, middle), xytext=(2, 3), textcoords="offset points", fontsize=8.5, color=INK, zorder=5)
+        ax.annotate(f"{middle:.{digits}f}", (x + 0.36, middle), xytext=(2, 3), textcoords="offset points", fontsize=8.5, color=INK, zorder=5)
     ax.set_xticks(range(len(groups)), [name for name, _, _ in groups], fontsize=8.5)
-    ax.set_xlim(-0.6, len(groups) - 0.2)
+    ax.set_xlim(-0.6, len(groups) - 0.1)
     _style(ax)
 
 
@@ -111,7 +120,7 @@ def figure_concentration(scores: dict, out: Path) -> None:
     left.legend(frameon=False, fontsize=9)
     _style(left, "both")
     _title(left, "One prediction")
-    strips(right, groups, rng)
+    strips(right, groups, rng, digits=0)
     right.set_ylim(0, 256)
     right.set_ylabel("effective number of units, of 256", fontsize=9, color=MUTED)
     _title(right, "One relation (each dot), averaged over its predictions")
@@ -133,7 +142,7 @@ def figure_positions(scores: dict, concepts: dict, out: Path) -> None:
     _title(top, f"Each position taken away on its own (MRR as trained {scores['mrr']:.3f}); orange: over half of the strongest 200 nodes at one end are lipids")
     bottom.bar(range(len(order)), lipid, color=colours, width=0.8)
     bottom.axhline(concepts["block_share"], color=MUTED, linewidth=1, linestyle=":")
-    bottom.annotate("share of all nodes", (len(order), concepts["block_share"]), xytext=(0, 3), textcoords="offset points", fontsize=8.5, color=MUTED, ha="right")
+    _title(bottom, "What its strongest nodes are; dotted: the lipid share of all nodes")
     bottom.set_ylabel("lipid share of an end's\nstrongest 200 nodes", fontsize=9, color=MUTED)
     bottom.set_xlabel("position, most important first", fontsize=9, color=MUTED)
     bottom.set_ylim(0, 1)
@@ -150,9 +159,13 @@ def figure_concepts(results: dict, out: Path) -> None:
     fig, axes = plt.subplots(2, 1, figsize=(13, 8), sharex=True)
     for ax, (which, title) in zip(axes, (("all", "Every node"), ("one_per_family", "One node per near-duplicate family"))):
         strips(ax, [(label, np.array(results[f"concepts_{file}"]["sets"][name][which]["kappa"]), colour) for file, name, label, colour in CONCEPT_SETS], np.random.default_rng(0))
-        ax.set_ylim(0, 1)
+        ax.axhline(MATCHED, color=MUTED, linewidth=1, linestyle=":")
+        for x, (file, name, _, _) in enumerate(CONCEPT_SETS):
+            count, _, of = matched(results[f"concepts_{file}"]["sets"][name], which=which)
+            ax.annotate(f"{count} of {of}", (x, 1.0), ha="center", fontsize=8.5, color=INK)
+        ax.set_ylim(0, 1.06)
         ax.set_ylabel("agreement with the best-matching\nnode set, above chance", fontsize=9, color=MUTED)
-        _title(ax, title)
+        _title(ax, f"{title}. Above each column: units over {MATCHED}")
     axes[0].tick_params(labelbottom=True)
     _save(fig, out)
 
@@ -216,22 +229,39 @@ def figure_sae_scores(results: dict, out: Path) -> None:
 
 
 def figure_sae_units(results: dict, out: Path, k: int = 32) -> None:
-    """Autoencoder features beside positions: agreement with node sets, and features found again."""
+    """Autoencoder features beside positions: agreement with node sets, how many sets are found, and features found again."""
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.8), gridspec_kw={"width_ratios": [5, 5, 4]})
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.9), gridspec_kw={"width_ratios": [6, 4, 4]})
     own = results["concepts_distmult"]["sets"]["units"]
-    for ax, (which, title) in zip(axes, (("all", "Best node set, every node"), ("one_per_family", "Best node set, one node per family"))):
-        groups = [("Positions", np.array(own[which]["kappa"]), GREEN)]
-        for size in SIZES:
-            for name, label, colour in ((f"random-{size}-{k}", "untrained", GREY), (f"seed0-all-{size}-{k}", "all nodes", ORANGE), (f"seed0-one-{size}-{k}", "one per\nfamily", PURPLE)):
-                sae = results[f"sae_{name}"]
-                groups.append((f"{size:,}\n{label}", np.array(sae["sets"]["units"][which]["kappa"])[alive(sae)], colour))
-        strips(ax, groups, np.random.default_rng(0))
-        ax.set_ylim(0, 1)
-        _title(ax, title)
-    axes[0].set_ylabel("agreement above chance", fontsize=9, color=MUTED)
-    ax, names, x = axes[2], [], 0
+    groups, counts = [("Positions", np.array(own["one_per_family"]["kappa"]), GREEN)], [matched(own)]
+    for size in SIZES:
+        for name, label, colour in ((f"random-{size}-{k}", "untrained", GREY), (f"seed0-all-{size}-{k}", "all nodes", ORANGE), (f"seed0-one-{size}-{k}", "one per\nfamily", PURPLE)):
+            sae = results[f"sae_{name}"]
+            groups.append((f"{size:,}\n{label}", np.array(sae["sets"]["units"]["one_per_family"]["kappa"])[alive(sae)], colour))
+            counts.append(matched(sae["sets"]["units"], alive(sae)))
+    strips(axes[0], groups, np.random.default_rng(0))
+    axes[0].axhline(MATCHED, color=MUTED, linewidth=1, linestyle=":")
+    for x, (count, _, of) in enumerate(counts):
+        axes[0].annotate(f"{count}\nof {of:,}", (x, 1.0), ha="center", fontsize=8.5, color=INK)
+    axes[0].set_ylim(0, 1.1)
+    axes[0].set_ylabel("agreement with the best-matching node set", fontsize=9, color=MUTED)
+    _title(axes[0], f"Best node set per feature, {k} kept per node")
+    for nodes, (label, colour) in TRAINED_ON.items():
+        for size, dash in zip(SIZES, (":", "-")):
+            sets = [matched(r["sets"]["units"], alive(r))[1] for r in (results[f"sae_seed0-{nodes}-{size}-{kept}"] for kept in SPARSITY)]
+            axes[1].plot(SPARSITY, sets, color=colour, linestyle=dash, linewidth=2, marker="o", markersize=5, label=f"{size:,}, {label}")
+    for size, dash in zip(SIZES, (":", "-")):
+        axes[1].plot(SPARSITY, [matched(r["sets"]["units"], alive(r))[1] for r in (results[f"sae_random-{size}-{kept}"] for kept in SPARSITY)], color=GREY, linestyle=dash, linewidth=2,
+                     marker="o", markersize=5, label=f"{size:,}, untrained")
+    axes[1].set_xscale("log", base=2)
+    axes[1].set_xticks(SPARSITY, [str(kept) for kept in SPARSITY])
+    axes[1].set_ylim(0, None)
+    axes[1].set_xlabel("features kept per node", fontsize=9, color=MUTED)
+    axes[1].legend(frameon=False, fontsize=8, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.17))
+    _style(axes[1])
+    _title(axes[1], f"Different node sets matched above {MATCHED}")
+    ax = axes[2]
     rows = [("Positions", {"another seed": np.concatenate([p["matched"] for p in results["agreement"]["pairs"] if p["first"] == 0]), "control": np.concatenate([p["matched_random_basis"] for p in results["agreement"]["pairs"] if p["first"] == 0])})]
     for nodes in TRAINED_ON:
         for size in SIZES:
