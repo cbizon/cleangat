@@ -1,6 +1,6 @@
 """Change how much look-alike structure a graph has, leaving everything else alone.
 
-Two operations, each the reverse of the other in what it does to a graph.
+``clone`` and ``thin`` are each the reverse of the other in what they do to a graph; ``scramble`` is a control for ``clone``.
 
 ``clone`` adds near-copies of nodes. A share of the nodes is picked at random
 and each gets a clone: a new node that carries a random ``keep`` (90%) of its
@@ -34,6 +34,14 @@ What a clone copies is the choice that matters:
 A clone's fixed random vector is drawn independently of its source's, so
 nothing but the edges says the two are alike. It copies its source's category
 flags.
+
+``scramble`` takes a cloned graph and makes the clones resemble nobody. Within
+each relation, and separately for the edges from a clone, to a clone and
+between two clones, the far ends of the added edges are shuffled. Every added
+node keeps its number of edges of each relation in each direction, every
+original node keeps the number of edges it gained, and each relation keeps
+the same heads and tails to draw false edges from. Only the likeness goes. It
+is the control for having more nodes and edges to learn.
 
 ``thin`` is the other direction, for ROBOKOP: it lists nodes to leave out so
 that no two of the nodes left are look-alikes. ``cleangat.twins`` keeps one
@@ -141,6 +149,41 @@ def clone(inputs_dir: Path, output_dir: Path, share: float, copy: str = "all", k
     return provenance
 
 
+def scrambled_edges(added: Triples, num_original: int, rng: np.random.Generator) -> Triples:
+    """``added`` with tails shuffled among the edges of the same relation and the same kind (which ends are added nodes)."""
+    kind = (added.rel * 2 + (added.src >= num_original)) * 2 + (added.dst >= num_original)
+    order = np.argsort(kind, kind="stable")
+    shuffled = np.lexsort((rng.random(len(added)), kind))
+    dst = np.empty_like(added.dst)
+    dst[order] = added.dst[shuffled]
+    return Triples(added.src, added.rel, dst)
+
+
+def scramble(cloned_dir: Path, output_dir: Path, seed: int = 0) -> dict:
+    """Write a copy of a cloned graph whose added nodes have the same number of edges but resemble nobody."""
+    output_dir.mkdir(parents=True, exist_ok=False)
+    original = int(np.load(cloned_dir / "clones.npy")[0])
+    with np.load(cloned_dir / "edges.npz") as edges:
+        src, dst, rel, split = (edges[name] for name in ("src", "dst", "edge_type", "split"))
+    is_added = (src >= original) | (dst >= original)
+    added = Triples(src[is_added].astype(np.int64), rel[is_added].astype(np.int64), dst[is_added].astype(np.int64))
+    if (split[is_added] != TRAIN).any():
+        raise ValueError(f"{cloned_dir} has held-out edges on its added nodes")
+    moved = scrambled_edges(added, original, np.random.default_rng(seed))
+    # shuffling can repeat an edge or join a node to itself; both are dropped and counted
+    _, first = np.unique(np.stack([moved.src, moved.rel, moved.dst]), axis=1, return_index=True)
+    moved = moved.take(np.sort(first[moved.src[first] != moved.dst[first]]))
+    kept = ~is_added
+    np.savez(output_dir / "edges.npz", src=np.concatenate([src[kept], moved.src]).astype(np.int32), dst=np.concatenate([dst[kept], moved.dst]).astype(np.int32),
+             edge_type=np.concatenate([rel[kept], moved.rel]).astype(np.int32), split=np.concatenate([split[kept], np.full(len(moved), TRAIN, dtype=split.dtype)]))
+    for name in ("node_categories.npy", "text_embeddings.npy", "text_embeddings.json", "clones.npy", "nodes.tsv", "categories.json", "edge_types.json"):
+        shutil.copy2(cloned_dir / name, output_dir / name)
+    provenance = {"source": str(cloned_dir), "operation": "scramble", "seed": seed, "original_nodes": original, "edges_added": len(moved),
+                  "edges_dropped_as_repeats_or_loops": len(added) - len(moved)}
+    (output_dir / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    return provenance
+
+
 def greedy_thinning(train: Triples, num_nodes: int, threshold: float, min_neighbours: int = 1, budget: float = 3e7) -> np.ndarray:
     """Nodes to leave out so that no kept node overlaps an earlier-kept node by ``threshold`` or more.
 
@@ -181,6 +224,10 @@ def main(argv: list[str] | None = None) -> None:
     cloning.add_argument("--copy", choices=COPIES, default="all", help="whether a clone copies its source's held-out edges (as training edges) or only its training edges")
     cloning.add_argument("--keep", type=float, default=DEFAULT_KEEP, help="share of its source's edges a clone carries")
     cloning.add_argument("--seed", type=int, default=0)
+    scrambling = commands.add_parser("scramble")
+    scrambling.add_argument("--inputs-dir", type=Path, required=True, help="a graph written by clone")
+    scrambling.add_argument("--output-dir", type=Path, required=True)
+    scrambling.add_argument("--seed", type=int, default=0)
     thinning = commands.add_parser("thin")
     thinning.add_argument("--inputs-dir", type=Path, required=True)
     thinning.add_argument("--output", type=Path, required=True, help="node indices to leave out (.npy)")
@@ -191,6 +238,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.command == "clone":
         print(json.dumps(clone(args.inputs_dir, args.output_dir, args.share, args.copy, args.keep, args.seed), indent=2), flush=True)
+        return
+    if args.command == "scramble":
+        print(json.dumps(scramble(args.inputs_dir, args.output_dir, args.seed), indent=2), flush=True)
         return
     triples, num_nodes, num_relations = load_edges(args.inputs_dir)
     already = np.zeros(0, dtype=np.int64) if args.exclude_nodes is None else load_excluded(args.exclude_nodes, num_nodes)
