@@ -85,7 +85,7 @@ class KGEConfig:
     # a standard normal for the free vectors under the scorer. "normal" and "xavier" (model.NODE_VECTOR_INITS) set it for any model.
     node_init: str | None = None
     eval_exclude_nodes: Path | None = None  # nodes trained on but left out of the validation edges and their candidates, as in cleangat.train
-    negative_filter: str = "all"  # these three are train.negative_rules
+    negative_filter: str = "train"  # these three are train.negative_rules
     never_false: Path | None = None
     near_duplicates: Path | None = None
 

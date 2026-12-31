@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -8,7 +9,7 @@ from cleangat.graph_data import KnownTriples, RelationPools, Triples, load_input
 from cleangat.graph_surgery import clone, scramble, scrambled_edges
 from cleangat.negatives import clone_versions, count_false, main, overlap_pairs
 from cleangat.similarity import load_edges
-from cleangat.train import TrainConfig, negative_rules, sample_negatives
+from cleangat.train import TrainConfig, check_resumable, negative_rules, sample_negatives
 from cleangat.twins import jaccard
 from cleangat.relation_scores import neighbourhoods
 from tests.test_graph_surgery import random_inputs
@@ -86,12 +87,14 @@ def test_near_duplicates_are_never_swapped_for_each_other(cloned, tmp_path):
     main(["clone-pairs", "--inputs-dir", str(cloned), "--output", str(tmp_path / "pairs.npy")])
     pairs = np.load(tmp_path / "pairs.npy")
     triples, n, relations = load_edges(cloned)
-    free = count_false(triples, n, relations, pairs, negative_rules(triples, n, relations), num_negatives=20)
-    spared = count_false(triples, n, relations, pairs, negative_rules(triples, n, relations, near_duplicates=tmp_path / "pairs.npy"), num_negatives=20)
+    free = count_false(triples, n, relations, pairs, negative_rules(triples, n, relations, "all"), num_negatives=20)
+    spared = count_false(triples, n, relations, pairs, negative_rules(triples, n, relations, "all", near_duplicates=tmp_path / "pairs.npy"), num_negatives=20)
     assert free["swaps"] > 0 and spared["swaps"] == 0
     for counted in (free, spared):
         assert counted["false_edges"] + counted["left_out"] == 20 * counted["training_edges"]
         assert counted["held_out_edges"] == 0
+    default = count_false(triples, n, relations, pairs, negative_rules(triples, n, relations), num_negatives=20)
+    assert default["held_out_edges"] > 0  # the default draws held-out edges as false like any other absent edge
 
 
 def test_a_swap_still_forbidden_after_every_round_is_left_out():
@@ -164,6 +167,10 @@ def test_both_trainers_take_the_options_and_record_them(cloned, tmp_path, traine
     assert row["valid"]["num_triples"] == len(valid) and not np.isin(valid.src, clones).any()
 
 
-def test_the_default_options_leave_old_runs_as_they_were():
+def test_the_default_options_do_not_leak_and_an_old_run_is_read_as_the_leaky_one_it_was():
     config = TrainConfig(inputs_dir=".", output_dir=".").to_dict()
-    assert config["negative_filter"] == "all" and config["never_false"] is None and config["near_duplicates"] is None
+    old = {key: value for key, value in config.items() if key != "negative_filter"}
+    with pytest.raises(ValueError, match="negative_filter"):
+        check_resumable({"train_config": old}, TrainConfig(inputs_dir=Path("."), output_dir=Path(".")))
+    check_resumable({"train_config": old}, TrainConfig(inputs_dir=Path("."), output_dir=Path("."), negative_filter="all"))
+    assert config["negative_filter"] == "train" and config["never_false"] is None and config["near_duplicates"] is None
