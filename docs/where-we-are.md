@@ -1044,6 +1044,37 @@ with no layers had 50 epochs and the GATs 20; each is at its best epoch.
 
 Detail: [pilot/distmult.md](pilot/distmult.md).
 
+### 9.12 Do rules predict what copying cannot? Partly, and DistMult is not needed to find them.
+
+A rule here is a path of two relations that implies a third. Every such rule
+was counted exactly over ROBOKOP's training edges, and compared with the rules
+DistMult's relation weights suggest, as in the paper that introduced DistMult.
+
+![What each set of rules adds on edges with no twin](pilot/figures/distmult-rules-gain.png)
+
+Change in test MRR on edges with no twin when a set of rules is added to
+DistMult's score.
+
+- **DistMult's weights show which relations mean the same, not which compose.**
+  They rank a pair of near-synonyms above another pair 85% of the time (99% on
+  FB15k-237; 50% is guessing). For good two-step rules it is 52% to 58%. The first rule counting picks
+  for a relation is right on 21% of its new pairs, DistMult's on 2%.
+- **It does rank the few largest rules high**, so its set predicts about as well
+  as counting's.
+- **Rules alone predict badly** (0.21). **Added to DistMult they help**: 0.543 to
+  0.579 on test, and 0.275 to 0.331 on edges with no twin.
+- **Nearly all of the gain comes from rules that pass the same relation along**, such
+  as up the Gene Ontology. Other rules add 0.006.
+- **Nearly half of it is on `has_phenotype`, where the main rule is a stored join.** 97% of the edges from a gene to a
+  phenotype are "gene, associated disease, its phenotype". Filling those in is
+  not predicting biology.
+- `regulates` stays at chance. The most convincing rules mostly restate how
+  the ontologies were built.
+- Not known: whether text, the lookup or a larger vector added the same way
+  would give the same gain, and what longer rules would do.
+
+Detail: [pilot/distmult-rules.md](pilot/distmult-rules.md).
+
 ## 10. Where this leaves the project, and what needs deciding
 
 **What now looks settled:**
@@ -1176,6 +1207,7 @@ Detail: [pilot/distmult.md](pilot/distmult.md).
   [the same analysis on other graphs](pilot/other-graphs.md),
   [other kinds of model on the same edges](pilot/other-models.md),
   [why DistMult wins](pilot/distmult.md),
+  [whether DistMult finds rules, and what rules predict](pilot/distmult-rules.md),
   [what a second seed and a no-text run show](pilot/runs.md),
   [what "already clean" can mean](pilot/clean.md) with its tables for
   [relations](pilot/relations.md) and [seed-stable directions](pilot/stable.md),

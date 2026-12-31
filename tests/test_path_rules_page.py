@@ -172,3 +172,13 @@ def test_prune_then_count(monkeypatch):
     # the last rule's body holds its own head, so it is never used; keeping two of three leaves the first two by score
     kept = path_rules_page.prune_then_count(table, np.array([3.0, 2.0, 1.0, 9.0]), kept=2 / 3)
     np.testing.assert_allclose(kept, [6 / 10, 8 / 30, 8 / 30])
+
+
+def test_beyond_confidence():
+    rng = np.random.default_rng(0)
+    confidence, extra = rng.normal(size=(2, 4000))
+    table = {"r": np.repeat([0, 1], 2000), "held_out_precision": confidence + extra}
+    assert path_rules_page.beyond_confidence(table, extra, confidence)["mean"] > 0.9
+    nothing = path_rules_page.beyond_confidence(table, confidence + rng.normal(size=4000), confidence)
+    assert nothing["heads"] == 2 and abs(nothing["mean"]) < 0.06
+    assert path_rules_page.beyond_confidence(table, extra, confidence, min_rules=5000) == {"heads": 0}

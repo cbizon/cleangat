@@ -117,6 +117,20 @@ def explained(table: dict[str, np.ndarray]) -> np.ndarray:
     return table["train"] * np.log(np.maximum(table["lift"], 1))
 
 
+def beyond_confidence(table: dict[str, np.ndarray], score: np.ndarray, confidence: np.ndarray, min_rules: int = 50) -> dict:
+    """Partial rank correlation of ``score`` with held-out precision given counted confidence, averaged over heads: what a score knows that counting does not."""
+    from scipy.stats import rankdata
+
+    values = []
+    for r in np.unique(table["r"]):
+        rows = np.flatnonzero(table["r"] == r)
+        columns = [v[rows] for v in (score, table["held_out_precision"], confidence)]
+        if len(rows) >= min_rules and all(len(np.unique(c)) > 1 for c in columns):
+            c = np.corrcoef([rankdata(v) for v in columns])
+            values.append((c[0, 1] - c[0, 2] * c[1, 2]) / np.sqrt((1 - c[0, 2] ** 2) * (1 - c[1, 2] ** 2)))
+    return {"heads": len(values), "mean": float(np.mean(values)), "error": float(np.std(values) / np.sqrt(len(values)))} if values else {"heads": 0}
+
+
 def shuffles(weights: np.ndarray, big: np.ndarray, number: int = SHUFFLES, seed: int = 0):
     """``weights`` with the rows of ``big`` permuted among themselves, ``number`` times."""
     rng = np.random.default_rng(seed)
@@ -180,6 +194,8 @@ def quality(counts: dict[str, np.ndarray], weights: np.ndarray, node_square: np.
     controls = [near(w) for w in shuffled]
     out["two_step"] = {name: {"distmult": {reading: head_auc(table, score, by) for reading, score in readings.items()}, "shuffled": spread([head_auc(table, c, by) for c in controls])}
                        for name, by in measures.items()}
+
+    out["beyond_confidence"] = beyond_confidence(table, readings["distmult"], weighted)
 
     # the best rules each method puts first for every head relation
     rng = np.random.default_rng(0)
@@ -466,9 +482,9 @@ def figure_gain(valid: dict, test: dict, names: list[str], out: Path, shown: int
         right.annotate(f"{gain:+.2f} on {n:,} edges", (part, y), xytext=(5, 0), textcoords="offset points", va="center", fontsize=8.5, color=INK)
     right.set_yticks(range(len(parts)), [p[1] for p in parts], fontsize=9)
     right.invert_yaxis()
-    right.set_xlim(0, parts[0][0] * 1.3)
-    right.set_xlabel("Share of the total change that comes from this relation, in MRR", fontsize=9, color=MUTED)
-    for ax, title in ((left, "ROBOKOP test edges with no twin, by who chose the rules"), (right, "Where it comes from (counting, by lift)")):
+    right.set_xlim(0, parts[0][0] * 1.7)
+    right.set_xlabel("Part of the total change, in MRR", fontsize=9, color=MUTED)
+    for ax, title in ((left, "Edges with no twin, by who chose the rules"), (right, "Where it comes from (counting, by lift)")):
         _title(ax, title)
         _style(ax, "x")
     _save(fig, out)
