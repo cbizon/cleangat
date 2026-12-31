@@ -193,6 +193,7 @@ def test_every_job_runs_end_to_end(lipid_inputs, checkpoints, tmp_path, monkeypa
 
     monkeypatch.setattr(node_concepts, "MIN_CONCEPT", 5)
     monkeypatch.setattr(run, "MIN_PROFILE_EDGES", 10)
+    monkeypatch.setattr(run, "MIN_GROUP_EDGES", 20)
     monkeypatch.setattr(run, "STRONGEST", 20)
     inputs, first = ["--inputs-dir", str(lipid_inputs)], str(checkpoints[0])
     kept = ["--families-dir", str(tmp_path / "families")]

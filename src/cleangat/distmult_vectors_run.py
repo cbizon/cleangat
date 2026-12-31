@@ -20,6 +20,7 @@ import torch
 
 from cleangat import distmult_vectors as dv
 from cleangat.graph_data import KnownTriples, RelationPools, Triples, load_inputs
+from cleangat.relations import MIN_LOSS_EDGES as MIN_GROUP_EDGES
 from cleangat.replace import EvalSet, build_eval_set
 
 RANK_TRIPLES = 20_000
@@ -140,7 +141,7 @@ def scores(args: argparse.Namespace) -> None:
     raw = dv.load_vectors(args.checkpoint)
     nodes, weights = dv.normalise(*raw)
     types = np.asarray(table.primary_type)
-    groups = edge_groups(held_out, names, types, table.type_names)
+    groups = edge_groups(held_out, names, types, table.type_names, MIN_GROUP_EDGES)
     reference = dv.score_vectors(nodes, weights, held_out)
     rng = np.random.default_rng(0)
     untrained = dv.normalise(*dv.untrained_vectors(*nodes.shape[:1], len(weights), nodes.shape[1], 0))
@@ -302,7 +303,7 @@ def sae_measures(args: argparse.Namespace) -> None:
     active = np.asarray((code > 0).sum(axis=0)).ravel()
     lipid = np.asarray((code[block] > 0).sum(axis=0)).ravel()
     result |= {"active_nodes": active, "active_lipid": lipid, "active_per_node": float(active.sum() / len(x))}
-    groups = edge_groups(held_out, names, types, table.type_names)
+    groups = edge_groups(held_out, names, types, table.type_names, MIN_GROUP_EDGES)
     result["units"] = unit_measures(nodes, weights, sae.decoder.detach(), held_out, groups, code.multiply(length.numpy()).tocsr().astype(np.float32))
     result["sets"] = {"units": concept_measures(code.tocsc(), known, representatives, block, family, types)}
     alive = active > 0
