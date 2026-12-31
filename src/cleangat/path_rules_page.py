@@ -112,6 +112,11 @@ def head_auc(table: dict[str, np.ndarray], score: np.ndarray, quality: np.ndarra
     return float(np.mean(out))
 
 
+def explained(table: dict[str, np.ndarray]) -> np.ndarray:
+    """How much of a relation a rule accounts for: training edges it reaches times the log of its lift over popularity."""
+    return table["train"] * np.log(np.maximum(table["lift"], 1))
+
+
 def shuffles(weights: np.ndarray, big: np.ndarray, number: int = SHUFFLES, seed: int = 0):
     """``weights`` with the rows of ``big`` permuted among themselves, ``number`` times."""
     rng = np.random.default_rng(seed)
@@ -156,7 +161,7 @@ def quality(counts: dict[str, np.ndarray], weights: np.ndarray, node_square: np.
     table = full_table(counts, num_relations)
     of_rule = lambda near: near[table["a"] // 2, table["b"] // 2, table["r"]]
     weighted = table["train"] / (table["body"] + path_rules.UNSEEN)
-    measures = {"confidence": weighted, "lift": table["lift"], "held_out_precision": table["held_out_precision"]}
+    measures = {"confidence": weighted, "lift": table["lift"], "held_out_precision": table["held_out_precision"], "explained": explained(table)}
     shuffled = list(shuffles(weights, big))
     out = {"rules": len(weighted), "heads": len(np.unique(table["r"])), "relations_used": len(big)}
 
@@ -274,7 +279,16 @@ def convincing(counts: dict[str, np.ndarray], collapsed: dict[str, np.ndarray], 
                      "example": None if found is None else [name(node) for node in found]})
         if len(rows) == shown:
             break
-    return {"rules": len(after), "left_by_each_filter": {key: int(m.sum()) for key, m in masks.items()}, "left_by_all": len(passed), "shown": rows,
+    largest = []  # the rules that account for most edges, whatever their body
+    for k in np.argsort(-explained(table), kind="stable")[:200]:
+        a, b, r = (int(table[c][k]) for c in ("a", "b", "r"))
+        if any(row["implies"] == names[r] for row in largest):
+            continue
+        found = example_edge(triples, a, b, r, nodes.num_nodes, rng)
+        largest.append({"first": step(a), "second": step(b), "implies": names[r], "share_of_edges": float(table["train"][k] / counts["edges_train"][r]), "distmult_place": float(place[k]),
+                        **{c: float(table[c][k]) for c in ("confidence", "train", "lift", "held_out_precision")}, "confidence_collapsed": float(after[k]),
+                        "example": None if found is None else [name(node) for node in found]})
+    return {"largest": largest[:12], "rules": len(after), "left_by_each_filter": {key: int(m.sum()) for key, m in masks.items()}, "left_by_all": len(passed), "shown": rows,
             "median_place_of_passed": float(np.median(place[passed]))}
 
 
@@ -291,17 +305,17 @@ def figure_closeness(graphs: dict[str, dict], out: Path) -> None:
     """AUC of DistMult's closeness for the good rules, beside the range of 20 shuffles; one panel per graph."""
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, len(graphs), figsize=(6.4 * len(graphs), 3.4), sharey=True, squeeze=False)
-    labels = ["One step: relations\nthat imply each other", "Two steps: best tenth\nby confidence", "Two steps: best tenth\nby lift over popularity", "Two steps: best tenth by\nheld-out precision"]
+    fig, axes = plt.subplots(1, len(graphs), figsize=(6.4 * len(graphs), 4.0), sharey=True, squeeze=False)
+    labels = ["One step: relations\nthat imply each other", "Two steps: best tenth\nby confidence", "Two steps: best tenth\nby lift over popularity", "Two steps: best tenth by\nheld-out precision", "Two steps: best tenth by\nedges explained"]
     for ax, (graph, q) in zip(axes[0], graphs.items()):
-        rows = [(q["one_step"]["distmult"], q["one_step"]["shuffled"])] + [(q["two_step"][by]["distmult"]["distmult"], q["two_step"][by]["shuffled"]) for by in ("confidence", "lift", "held_out_precision")]
+        rows = [(q["one_step"]["distmult"], q["one_step"]["shuffled"])] + [(q["two_step"][by]["distmult"]["distmult"], q["two_step"][by]["shuffled"]) for by in ("confidence", "lift", "held_out_precision", "explained")]
         for y, (value, control) in enumerate(rows):
             ax.plot([control["low"], control["high"]], [y, y], color=GREY, linewidth=7, alpha=0.35, solid_capstyle="round", label="Range of 20 shuffles of the weights" if y == 0 else None)
             ax.scatter([value], [y], s=80, color=ORANGE, zorder=3, label="DistMult's weights" if y == 0 else None)
             ax.annotate(f"{value:.2f}", (value, y), xytext=(0, 8), textcoords="offset points", ha="center", fontsize=9, color=INK)
         ax.axvline(0.5, color=MUTED, linewidth=1, linestyle=":")
-        ax.set_yticks(range(4), labels, fontsize=9)
-        ax.set_ylim(3.6, -0.6)
+        ax.set_yticks(range(5), labels, fontsize=9)
+        ax.set_ylim(4.6, -0.6)
         ax.set_xlim(0.3, 1.03)
         ax.set_xlabel("AUC: chance a good rule is ranked above another (0.5 is guessing)", fontsize=9, color=MUTED)
         _title(ax, graph)
