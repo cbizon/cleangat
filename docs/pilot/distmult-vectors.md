@@ -34,24 +34,43 @@ for meaning something one at a time than a GAT's channels had been.
 We looked at four kinds of unit. A unit is anything that gives one number per
 node.
 
-- **Positions**: the 256 positions themselves.
-- **Random directions**: random mixtures of the positions, 256 of them at right
-  angles to each other. They are the control for positions. They hold the same
-  information and give exactly the same scores when the products are added up
-  along them, so any difference from the positions is due to the choice of
-  axes.
-- **Autoencoder directions.** We trained a sparse autoencoder to rewrite each
-  node's vector as a constant plus a few directions taken from a larger set that
-  it learns. We used sets of 1,024 and 4,096, with at most 8, 16, 32 or 64 used
-  per node. Unless we say otherwise, it is 1,024 with 32 per node.
-- **Untrained autoencoder directions**: the same autoencoder left at its random
-  start. They are the control for the autoencoder.
+- **DistMult positions**: the 256 positions themselves.
+- **Rotated DistMult**: random mixtures of the positions, 256 of them at right
+  angles to each other. They hold the same information as the positions and are
+  the control for them: if the positions are special, they should be easier to
+  describe than these.
+- **Autoencoder directions**: directions learned by a sparse autoencoder,
+  described in the next section.
+- **Untrained autoencoder**: the same autoencoder left at its random start,
+  applied to the same trained vectors. It is the control for the autoencoder's
+  directions.
 
 Two things about the vectors are arbitrary, and we fixed them first. Doubling a
 position in every node and dividing it by four in every relation changes no
 score, so we scaled every position to the same average size over nodes.
 Flipping a position's sign in every node changes no score either, so we treat
 its two ends alike.
+
+## The autoencoder
+
+A sparse autoencoder rewrites each node's vector as a constant plus a few
+directions, each with a positive amount, taken from a larger set of directions
+that it learns. We trained it on the 316,952 node vectors to make the rewritten
+vectors as close to the originals as possible. We tried sets of 1,024 and 4,096
+directions with at most k = 8, 16, 32 or 64 used per node, and trained each once
+on every node and once on one node from each near-duplicate family.
+
+Its loss is the part of the vectors' variation over nodes that the rewrite misses.
+The figure shows the rest, the part it gets right. For comparison we kept each
+node's k largest DistMult positions, or its k largest principal directions, and
+measured the same thing.
+
+![Share of the vectors' variation each autoencoder rebuilds](figures/distmult-vectors-sae-loss.png)
+
+With 1,024 directions and 32 per node the autoencoder rebuilds 86% of the
+variation. The 32 largest principal directions of each node rebuild 75%, and its
+32 largest positions 37%. Training on one node per family rebuilds slightly less.
+Everything below uses 1,024 directions, 32 per node, trained on every node.
 
 ## Labelling the units
 
@@ -80,7 +99,7 @@ the time, and the difference in medians has a 95% interval of 0.05 to 0.18. On
 the second measure they scored 27% and 14%, with an interval on the difference
 of 1 to 28 points.
 
-Positions scored 0.020 and random directions 0.031 on the first measure, and 11%
+DistMult positions scored 0.020 and rotated DistMult 0.031 on the first measure, and 11%
 and 13% on the second. Neither difference can be told from zero.
 The one position near 100% on the second measure has a rule that names only the
 proteasome genes, about 2% of that position's strongest nodes; a rule is judged
@@ -111,104 +130,6 @@ typical one 8%. The comparison rests on ten units of each kind from one
 autoencoder, so it says that the difference is there and not how large it is
 across all 1,024 directions.
 
-## Mixing the positions together
-
-We rotated the node vectors so that positions were mixed with each other, left the
-relation weights as they were, and scored the model again. We mixed random pairs
-of positions, then groups of four, and so on up to all 256, three times each. We
-also did it with groups chosen so that the relations weight their positions
-alike.
-
-![MRR as positions are mixed, and as only a few are kept](figures/distmult-vectors-basis.png)
-
-Mixing all the positions took the MRR from 0.245 to 0.029; an untrained DistMult
-scores 0.015. Mixing them only in random pairs took it to 0.117. Mixing pairs
-that the relations weight alike took it to 0.181. So the model depends on its
-particular positions almost entirely.
-
-We then left the vectors alone and ranked each query's candidates from only part
-of it. A query is a node and a relation. We kept the largest 1, 2, 4 and so on
-of its 256 products of node value and relation weight, and ignored the rest
-(right-hand panel). Keeping 32 gave 0.167 and keeping 128 gave 0.234. Random
-directions gave 0.169 and 0.237. So although the model needs its positions, it
-does not rely on a few of them for any one query.
-
-## Dividing each score over the positions
-
-For each of 40,000 queries we took the gap between the true answer's score and the
-average wrong answer's score, and worked out how much of it came from each
-position. We turned that into an effective number of positions: 1 if a single
-position gives the whole gap, 256 if all give the same. We did the same along
-random directions, and again for each of the 36 relations that have at least 60
-queries, using the average gap over the relation's queries.
-
-![Effective number of units per prediction and per relation](figures/distmult-vectors-concentration.png)
-
-A typical prediction is spread over 72 positions, against 102 random directions. A
-typical relation is spread over 82, against 164. We also removed each position
-from every node vector in turn and ranked again. The largest loss was 0.003,
-and for 65 of the 256 the score went slightly up.
-
-To see how relations use the positions we drew the weights of the 30 largest
-relations. Each row is a relation and each column a position.
-
-![How the 30 largest relations weight each position](figures/distmult-vectors-weights.png)
-
-Nearly every relation has weight on nearly every position, and relations differ
-mostly in which weights are positive and which negative. A positive weight
-rewards two nodes for being on the same side of a position, and a negative one
-for being on opposite sides. We checked how much the signs alone carry by
-replacing every weight with its sign times the relation's average size. The MRR
-was 0.220. With the sizes kept and every sign made positive it was 0.037.
-
-## Pairing up the positions of different runs
-
-We took each pair of the three training runs and matched their positions one to
-one, choosing the pairing that makes matched positions agree as closely as
-possible over all 316,952 nodes. As a control we matched the first run's
-positions with random directions of the second.
-
-![Positions of two runs matched one to one](figures/distmult-vectors-seeds.png)
-
-A typical position correlates 0.39 with its partner, against 0.29 with a random
-direction, and at most 2 of the 256 correlate above 0.7. The pairing was made
-from node values only, so we could check it on the relation weights: those of
-paired positions correlate 0.5, and of positions paired at random 0.02. All 256
-positions of one run together predict 53% of the variation of a typical
-position of another. So another training run finds about half of the same
-content, and arranges it along different positions.
-
-We did the same with autoencoder directions, training one autoencoder on each
-run's vectors. About 280 of the 1,024 directions have a partner above 0.7 in
-another run, against 1 for the untrained autoencoder. Training a second
-autoencoder on the same vectors gives 439, so that is about as many as could be
-expected.
-
-## Scoring the model with rewritten vectors
-
-We replaced every node's vector with the autoencoder's rewrite of it and ranked the
-validation edges again. We compared this with keeping the same number of each
-node's largest positions, or of its largest principal directions, and with the
-untrained autoencoder. We trained each autoencoder twice: on every node, and on
-one node from each near-duplicate family, because the large families would
-otherwise dominate its training. We scored all edges, and separately the edges
-with no lipid at either end.
-
-![MRR with vectors rebuilt from a few units per node](figures/distmult-vectors-sae-scores.png)
-
-On edges with no lipid, the original vectors score 0.226. Rewrites from 1,024
-directions score 0.133 to 0.196 depending on how many are used per node, and
-from 4,096 directions 0.198 to 0.211. The other ways of keeping as many numbers
-per node do worse at every setting.
-
-Over all edges the rewrites from 4,096 directions score slightly *above* the
-original, 0.252 to 0.269 against 0.245. That holds on 20,000 test edges and in
-the other two runs. Since they score lower away from the lipids, the gain is all
-on lipid edges. We have not looked into why.
-
-Training on one node per family gave about the same scores, and cut the
-directions that are mostly about lipids from 127 to 55 of 1,024.
-
 ## Screening the units against groups of nodes from the graph
 
 *Labelling covers 40 units. To say something about all of them we also ran a rough
@@ -231,8 +152,8 @@ nodes shuffled among others of the same type.
 
 ![Best-matching group for every unit](figures/distmult-vectors-concepts.png)
 
-7 of 256 positions matched a group, 13 random directions did, and 7 positions did
-after shuffling. In an untrained DistMult none did.
+7 of 256 DistMult positions matched a group, 13 directions of rotated DistMult did,
+and 7 positions did after shuffling. In an untrained DistMult none did.
 
 ![Autoencoder directions: best group, groups found, and agreement between runs](figures/distmult-vectors-sae-units.png)
 
@@ -247,31 +168,24 @@ model learned its training data.
 
 We also used these lists to ask how much of the vectors is taken up by the large
 lipid families. 121 of the 256 positions have an end where most of the 200
-strongest nodes are lipids, against 80 random directions. Among the 16
+strongest nodes are lipids, against 80 in rotated DistMult. Among the 16
 positions whose removal costs the most, 2 do.
 
 ![MRR lost without each position, and the lipid share of its strongest nodes](figures/distmult-vectors-positions.png)
 
 [A separate page](distmult-vectors-positions.md) lists every position with the
 relations that weight it most, its strongest nodes, its best group and the score
-lost without it.
+lost without it. [Another](distmult-positions-in-use.md) covers how the model uses
+its positions: whether it needs them, how many a prediction rests on, and
+whether another training run finds the same ones.
 
 ## What we do not know
 
 - What the autoencoder directions that match no group are.
-- Why rewriting the vectors helps on lipid edges and hurts on the others.
 - How the units of a GAT compare. The same screen will be run on the final layer of
   the GATs when they finish training.
 - Whether any of this holds for RotatE, for vectors of other sizes, or for the
   DistMult that also reads each node's text.
-
-## An aside on the score and what can be read
-
-An earlier DistMult was trained with a mistake that let it learn which edges were
-held out, which nearly doubled its score after the same number of epochs (0.467
-against 0.245). Its predictions were spread over as many positions, and about as
-many of its autoencoder directions matched a group (428 against 410). So how
-well a model scores says little about how much of it these measures pick up.
 
 ## Files
 
