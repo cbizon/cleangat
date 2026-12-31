@@ -262,7 +262,7 @@ def test_commands_end_to_end(tmp_path, model, monkeypatch, capsys):
         path_rules.main(["predict", *common, "--fitted-dir", str(tmp_path / "fit"), "--fitted-shards", "2", *model_and_counts, "--shards-dir", str(tmp_path / "ranks"), "--shard", shard, "--split", "test"])
     path_rules.main(["merge-ranks", *common, "--shards-dir", str(tmp_path / "ranks"), "--split", "test", "--output", str(tmp_path / "ranks.npz")])
     ranked = path_rules.load_arrays(tmp_path / "ranks.npz")
-    assert ranked["rank"].shape == (len(triples["test"]), 2, 1 + 48 * 6) and (ranked["rank"] >= 1).all()
+    assert ranked["rank"].shape == (len(triples["test"]), 2, 1 + 48 * (1 + len(path_rules.MIXES))) and (ranked["rank"] >= 1).all()
     with pytest.raises(FileNotFoundError):
         path_rules.shard_paths(tmp_path / "ranks", 3)
     torch.save({"kind": "gat"}, tmp_path / "other.pt")

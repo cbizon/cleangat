@@ -41,7 +41,7 @@ def test_scores_command(inputs, tmp_path):
     folder, triples = inputs
     valid = triples["valid"]
     rng = np.random.default_rng(0)
-    rank = rng.integers(1, 9, (len(valid), 2, 1 + 48 * 6)).astype(np.int16)
+    rank = rng.integers(1, 9, (len(valid), 2, 1 + 48 * (1 + len(path_rules.MIXES)))).astype(np.int16)
     edges = {"src": valid.src, "rel": valid.rel, "dst": valid.dst}
     np.savez(tmp_path / "ranks.npz", **edges, rank=rank, reached=np.ones((len(valid), 2), dtype=bool))
     np.savez(tmp_path / "saved.npz", **edges, ranks=rank[:, :, 0], rivals=rank[:, :, 0])
@@ -149,10 +149,10 @@ def test_figures(inputs, mined, tmp_path, monkeypatch):
     monkeypatch.setattr(path_rules_page, "head_auc", lambda table, score, by: path_rules_page.auc(score, by >= np.quantile(by, 0.9)))
     path_rules_page.main(["quality", "--graph-dir", str(mined), "--inputs-dir", str(mined)])
     rng = np.random.default_rng(0)
-    ranked = {"rank": rng.integers(1, 9, (400, 2, 1 + 48 * 6)), "reached": np.ones((400, 2), dtype=bool), "rel": rng.integers(0, 3, 400)}
+    ranked = {"rank": rng.integers(1, 9, (400, 2, 1 + 48 * (1 + len(path_rules.MIXES)))), "reached": np.ones((400, 2), dtype=bool), "rel": rng.integers(0, 3, 400)}
     overlap = rng.random(400)
     scores = path_rules_page.score_table(ranked, np.arange(400), overlap, {"lookup": ranked["rank"][:, :, 3]})
-    ranked["rank"] = rng.integers(1, 9, (400, 2, 1 + 72 * 6))
+    ranked["rank"] = rng.integers(1, 9, (400, 2, 1 + 72 * (1 + len(path_rules.MIXES))))
     controls = path_rules_page.score_table(ranked, np.arange(400), overlap, {}, "controls")
     for graph in ("robokop", "fb15k237"):
         (tmp_path / "data" / graph).mkdir(parents=True)

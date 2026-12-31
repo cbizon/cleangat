@@ -75,12 +75,11 @@ def score_table(ranked: dict[str, np.ndarray], sample: np.ndarray, overlap: np.n
         raise ValueError(f"The rank file has {ranked['rank'].shape[2]} scores, expected {len(columns)}")
     base = (1.0 / ranked["rank"][:, :, 0]).mean(axis=1)
     out = {name: summarise((1.0 / ranked["rank"][:, :, i]).mean(axis=1), overlap, sample, base) for i, name in enumerate(columns)}
-    for name in names:  # which relations the gain on edges with no twin comes from, for the mix that is best there
-        best = max((f"{name}+{mix}" for mix in path_rules.MIXES), key=lambda mixed: out[mixed]["no_twin"])
-        change = ((1.0 / ranked["rank"][:, :, columns.index(best)]).mean(axis=1) - base)[sample]
-        without = overlap < TWIN_OVERLAP
-        out[best]["no_twin_by_relation"] = {str(r): [int((without & (ranked["rel"][sample] == r)).sum()), float(change[without & (ranked["rel"][sample] == r)].mean())]
-                                            for r in np.unique(ranked["rel"][sample][without])}
+    rel, without = ranked["rel"][sample], overlap < TWIN_OVERLAP
+    for i, name in enumerate(columns):  # which relations a mix's gain on edges with no twin comes from
+        if "+" in name:
+            change = ((1.0 / ranked["rank"][:, :, i]).mean(axis=1) - base)[sample]
+            out[name]["no_twin_by_relation"] = {str(r): [int((without & (rel == r)).sum()), float(change[without & (rel == r)].mean())] for r in np.unique(rel[without])}
     out |= {name: summarise((1.0 / rank).mean(axis=1), overlap, sample, base) for name, rank in others.items()}
     reached = ranked["reached"]
     twin = overlap >= TWIN_OVERLAP
@@ -474,7 +473,7 @@ def figure_gain(valid: dict, test: dict, names: list[str], out: Path, shown: int
     left.set_ylim(len(rows) - 0.4, -0.8)
     left.axvline(0, color=INK, linewidth=1)
     left.set_xlabel("Change in DistMult's score (bars: two standard errors)", fontsize=9, color=MUTED)
-    by_relation = next(v["no_twin_by_relation"] for k, v in test["counting_lift"].items() if k.startswith(f"counting_lift/{max(path_rules.SET_SIZES)}/fitted+") and "no_twin_by_relation" in v)
+    by_relation = test["counting"][chosen({"scores": valid["counting"]}, "counting", True)]["no_twin_by_relation"]
     total = sum(n for n, _ in by_relation.values())
     parts = sorted(((n * gain / total, names[int(r)], n, gain) for r, (n, gain) in by_relation.items()), reverse=True)[:shown]
     right.barh(range(len(parts)), [p[0] for p in parts], color=BLUE, height=0.6)
