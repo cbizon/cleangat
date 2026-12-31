@@ -1,5 +1,8 @@
 # Does the loss care which way the channels point, and which directions do the predictions rest on?
 
+> **Warning, 31 December 2026: the scores of trained models here are wrong.** Training leaked which edges were held out. See [the
+> summary](../summary.md) for what is and is not affected. The models are being rerun.
+
 Back to [where we are](../where-we-are.md). This follows from
 [are channels a rotation of a few real directions](basis.md).
 
