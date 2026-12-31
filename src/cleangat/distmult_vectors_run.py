@@ -7,6 +7,7 @@
   - ``sae``        the same questions asked of one sparse autoencoder's features
   - ``sae-agreement``  autoencoder features of different runs paired up
   - ``blind``      a small blind store for labelling: features, positions and a control for each, in the layout of ``cleangat.units``
+  - ``label-rewrite``  the model scored with labelled autoencoder directions replaced by what their labels predict
   - ``label-lipids``  how much of each unit in a blind store is lipids, for marking them in the plots
 
 ``cleangat.distmult_vectors_page`` draws from the result files.
@@ -400,6 +401,59 @@ def label_lipids(args: argparse.Namespace) -> None:
     write(shares, args.output)
 
 
+def label_rewrite(args: argparse.Namespace) -> None:
+    """Score the model with labelled autoencoder directions replaced by what their labels predict.
+
+    Every node's vector is the autoencoder's rebuild. In it, the amounts of the
+    labelled directions are swapped, all at once, for: the label's prediction;
+    node type's alone, the part every label gets for free; the label's
+    prediction dealt out again among nodes of the same type; or the
+    direction's mean at every node, which takes away what it says about nodes.
+    Only labels of trained directions are used.
+    """
+    from cleangat.features import build_graph_facts
+    from cleangat.replace import fit_mask
+    from cleangat.rules import predict
+    from cleangat.sae import encode, load_sae, unit_length
+    from cleangat.score import shuffled_within_type, type_values
+
+    held_out, _, _ = eval_sets(load_inputs(args.inputs_dir), args.rank_triples)
+    facts = build_graph_facts(args.inputs_dir)
+    fit, types = fit_mask(facts.nodes.num_nodes, 0), facts.nodes.primary_type
+    sae, saved = load_sae(args.sae)
+    nodes, weights = dv.normalise(*dv.load_vectors(args.checkpoint))
+    x, length = unit_length(nodes)
+    code, rebuilt = encode(sae, x)
+    code = code.tocsc()
+    amounts = {name: [] for name in ("as rebuilt", "label", "type", "shuffled", "mean")}
+    chosen = []
+    for key_path, labels in zip(args.keys, args.labels, strict=True):
+        key = json.loads(key_path.read_text())
+        for unit in key["units"]:
+            if (unit["model"], unit["kind"]) != ("autoencoder", "channel"):
+                continue
+            found = sorted(labels.rglob(f"L1_C{unit['index']:03d}.json"))
+            if len(found) != 1:
+                raise ValueError(f"{len(found)} labels for unit {unit['index']} in {labels}")
+            feature = key["features"]["trained"][unit["channel"]]
+            true = code[:, feature].toarray().ravel().astype(np.float64)
+            z = (true - unit["mean"]) / unit["std"]
+            prediction, by_type = predict(json.loads(found[0].read_text()), facts, z, fit).values, type_values(facts, z, fit)
+            swaps = {"label": prediction, "type": by_type, "shuffled": shuffled_within_type(prediction, by_type, types, np.random.default_rng([0, feature])), "mean": np.zeros(len(z))}
+            amounts["as rebuilt"].append(true)
+            for name, values in swaps.items():
+                amounts[name].append(np.clip(values * unit["std"] + unit["mean"], 0, None))  # an amount is never negative
+            chosen.append(feature)
+    directions = sae.decoder.detach()[torch.as_tensor(chosen)]
+    rest = rebuilt - torch.as_tensor(np.stack(amounts["as rebuilt"], axis=1), dtype=torch.float32) @ directions
+    result = {"directions": chosen, "of": int(sae.decoder.shape[0]), "original": dv.score_vectors(nodes, weights, held_out).summary(), "swapped": {}}
+    for name, columns in amounts.items():
+        vectors = (rest + torch.as_tensor(np.stack(columns, axis=1), dtype=torch.float32) @ directions) * length
+        result["swapped"][name] = dv.score_vectors(vectors, weights, held_out).summary()
+        print(f"{name}: MRR {result['swapped'][name]['mrr']:.4f}, loss {result['swapped'][name]['loss']:.4f}", flush=True)
+    write(result, args.output)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -432,6 +486,12 @@ def main(argv: list[str] | None = None) -> None:
     sub = command("sae-agreement", sae_agreement)
     sub.add_argument("--saes", type=Path, nargs="+", required=True, help="the first is paired with each of the others")
     sub.add_argument("--families-dir", type=Path, required=True)
+    sub = command("label-rewrite", label_rewrite)
+    sub.add_argument("--checkpoint", type=Path, required=True)
+    sub.add_argument("--sae", type=Path, required=True)
+    sub.add_argument("--keys", type=Path, nargs="+", required=True, help="each labelling pass's key.json")
+    sub.add_argument("--labels", type=Path, nargs="+", required=True, help="each pass's label folder, in the same order")
+    sub.add_argument("--rank-triples", type=int, default=RANK_TRIPLES)
     command("label-lipids", label_lipids).add_argument("--blind-dir", type=Path, required=True)
     sub = commands.add_parser("blind")
     sub.set_defaults(run=blind)

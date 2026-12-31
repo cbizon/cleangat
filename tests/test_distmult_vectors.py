@@ -257,3 +257,32 @@ def test_a_blind_store_holds_each_kind_and_its_key_stays_outside(checkpoints, li
     assert not positions[0] & positions[1]
     with pytest.raises(SystemExit, match="must not be inside"):
         run.main([*argv, "--key", str(tmp_path / "blind" / "key.json")])
+
+
+def test_labelled_directions_are_swapped_for_what_their_labels_predict(checkpoints, lipid_inputs, tmp_path):
+    from cleangat import sae
+    from cleangat.units import load_key
+
+    first = str(checkpoints[0])
+    for steps in ("20", "0"):
+        sae.main(["--checkpoint", first, "--output", str(tmp_path / f"s{steps}.pt"), "--features", "12", "--k", "3", "--steps", steps, "--batch-size", "64"])
+    run.main(["blind", "--checkpoint", first, "--sae", str(tmp_path / "s20.pt"), "--untrained-sae", str(tmp_path / "s0.pt"), "--work-dir", str(tmp_path / "work"), "--out-dir", str(tmp_path / "blind"),
+              "--per-kind", "3", "--min-active", "1", "--batch-size", "4", "--key", str(tmp_path / "key.json")])
+    labels = tmp_path / "labels" / "batch1"
+    labels.mkdir(parents=True)
+    argv = ["label-rewrite", "--inputs-dir", str(lipid_inputs), "--checkpoint", first, "--sae", str(tmp_path / "s20.pt"), "--keys", str(tmp_path / "key.json"), "--labels", str(tmp_path / "labels"),
+            "--rank-triples", "100", "--output", str(tmp_path / "rewrite.json")]
+    with pytest.raises(ValueError, match="0 labels for unit"):
+        run.main(argv)
+    for unit in load_key(tmp_path / "key.json").values():
+        label = {"layer": 1, "channel": unit.index, "positive": {"text": "well connected", "rule": {"log1p": {"degree": {}}}}, "negative": None}
+        (labels / f"L1_C{unit.index:03d}.json").write_text(json.dumps(label))
+    run.main(argv)
+    found = json.loads((tmp_path / "rewrite.json").read_text())
+    assert len(found["directions"]) == 3 and found["of"] == 12 and set(found["swapped"]) == {"as rebuilt", "label", "type", "shuffled", "mean"}
+    nodes, weights = dv.normalise(*dv.load_vectors(checkpoints[0]))
+    x, length = sae.unit_length(nodes)
+    rebuilt = sae.encode(sae.load_sae(tmp_path / "s20.pt")[0], x)[1] * length
+    held_out = run.eval_sets(load_inputs(lipid_inputs), 100)[0]
+    assert found["swapped"]["as rebuilt"]["loss"] == pytest.approx(direct(rebuilt, weights, held_out).loss, rel=1e-3)
+    assert found["swapped"]["label"]["loss"] != found["swapped"]["mean"]["loss"]
