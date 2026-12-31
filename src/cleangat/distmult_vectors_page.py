@@ -1,7 +1,7 @@
 """The figures of docs/pilot/distmult-vectors.md, drawn from what ``cleangat.distmult_vectors_run`` wrote to ``data/distmult_vectors/``.
 
-``clean/`` holds the model trained without the leak and is what the page reports. ``leaky/`` holds the same measurements of the
-model every page before 31 December 2026 used, and ``gat/`` those of the two GATs, which were trained with the leak too.
+``clean/`` holds the model trained without the leak and is what the page reports. ``leaky/`` and ``leaky_short/`` hold the
+same measurements of models trained with it, and ``gat/`` those of the two GATs trained with it, which the page does not draw.
 
 The page's text is written by hand from the same files.
 """
@@ -163,11 +163,12 @@ def figure_concepts(results: dict, out: Path) -> None:
     """The best node set for every unit, beside its controls, for DistMult and both GATs."""
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(2, 1, figsize=(13, 8), sharex=True)
+    sets = [entry for entry in CONCEPT_SETS if f"concepts_{entry[0]}" in results]  # the GATs are drawn once they have been measured
+    fig, axes = plt.subplots(2, 1, figsize=(3 + 1.1 * len(sets), 8), sharex=True)
     for ax, (which, title) in zip(axes, (("all", "Every node"), ("one_per_family", "One node per near-duplicate family"))):
-        strips(ax, [(label, np.array(results[f"concepts_{file}"]["sets"][name][which]["kappa"]), colour) for file, name, label, colour in CONCEPT_SETS], np.random.default_rng(0))
+        strips(ax, [(label, np.array(results[f"concepts_{file}"]["sets"][name][which]["kappa"]), colour) for file, name, label, colour in sets], np.random.default_rng(0))
         ax.axhline(MATCHED, color=MUTED, linewidth=1, linestyle=":")
-        for x, (file, name, _, _) in enumerate(CONCEPT_SETS):
+        for x, (file, name, _, _) in enumerate(sets):
             count, _, of = matched(results[f"concepts_{file}"]["sets"][name], which=which)
             ax.annotate(f"{count} of {of}", (x, 1.0), ha="center", fontsize=8.5, color=INK)
         ax.set_ylim(0, 1.06)
@@ -291,46 +292,6 @@ def figure_sae_units(results: dict, out: Path, k: int = 32) -> None:
     _save(fig, out)
 
 
-TRAININGS = {"clean": ("Clean, epoch 6", ORANGE), "leaky_short": ("Leaky, epoch 6", PURPLE), "leaky": ("Leaky, epoch 48", BLUE)}
-
-
-def training_numbers(results: dict) -> dict[str, tuple[float, float | None]]:
-    """The page's main measures of one trained model, each with its control where it has one."""
-    scores, sae = results["scores_seed0"], results["sae_seed0-all-1024-32"]
-    own = results["concepts_distmult"]["sets"]
-    split = {name: float(np.mean([c["per_prediction"][50] for c in cells])) for name, cells in scores["bases"].items()}
-    return {
-        "Validation MRR\n(hollow: all positions mixed)": (scores["mrr"], rotation_rows(scores)["at random"][1][-1]),
-        "Units behind a prediction\n(hollow: random axes)": (split["positions"], split["random"]),
-        "Positions matching a node set, of 256\n(hollow: random axes)": (matched(own["units"])[0], matched(own["random"])[0]),
-        "Autoencoder features matching\na node set, of 1,024": (matched(sae["sets"]["units"], alive(sae))[0], None),
-        "Share of MRR kept by vectors\nrebuilt from 32 features": (sae["rebuilds"]["sae"]["mrr"] / sae["mrr"], None),
-    }
-
-
-def figure_leak(by_training: dict[str, dict], out: Path) -> None:
-    """The same measures on the clean model, a leaky one trained as long, and the leaky one trained eight times longer."""
-    import matplotlib.pyplot as plt
-
-    numbers = {name: training_numbers(results) for name, results in by_training.items()}
-    measures = list(next(iter(numbers.values())))
-    fig, axes = plt.subplots(1, len(measures), figsize=(3.4 * len(measures), 3.4), sharey=True)
-    for ax, measure in zip(axes, measures):
-        for y, name in enumerate(reversed(TRAININGS)):
-            value, control = numbers[name][measure]
-            if control is not None:
-                ax.scatter([control], [y], s=70, facecolor="white", edgecolor=GREY, linewidth=1.8, zorder=3)
-            ax.scatter([value], [y], s=80, color=TRAININGS[name][1], zorder=4, edgecolor="white", linewidth=1)
-            ax.annotate(f"{value:.2f}" if value < 1 else f"{value:.0f}", (value, y), xytext=(0, 9), textcoords="offset points", ha="center", fontsize=9, color=INK)
-        top = max(max(v for v in numbers[name][measure] if v is not None) for name in TRAININGS)
-        ax.set_xlim(0, 1.15 * top)
-        ax.set_ylim(-0.5, len(TRAININGS) - 0.4)
-        ax.set_yticks(range(len(TRAININGS)), [TRAININGS[name][0] for name in reversed(TRAININGS)], fontsize=9)
-        ax.set_title(measure, fontsize=9, color=INK, loc="left")
-        _style(ax, "x")
-    _save(fig, out)
-
-
 def relation_shares(scores: dict, minimum: int = 1000) -> tuple[np.ndarray, list[str], np.ndarray]:
     """Signed weights of every relation with ``minimum`` training edges, each relation's sizes adding up to 1; the relations' names and training edges."""
     edges = np.array(scores["train_edges"])
@@ -413,13 +374,11 @@ def main(argv: list[str] | None = None) -> None:
 
     matplotlib.use("Agg")  # files only; no window
 
-    results = load(args.results_dir, args.which, "gat")
+    results = load(args.results_dir, args.which)
     args.figures_dir.mkdir(parents=True, exist_ok=True)
     for name in args.only or FIGURES:
         FIGURES[name](results, args.figures_dir / f"{name}.png")
         print(f"wrote {args.figures_dir / name}.png", flush=True)
-    if args.only is None:
-        figure_leak({name: load(args.results_dir, name) for name in TRAININGS}, args.figures_dir / "distmult-vectors-leak.png")
     args.positions_page.write_text(position_page(results["scores_seed0"], results["concepts_distmult"]))
     print(f"wrote {args.positions_page}", flush=True)
 

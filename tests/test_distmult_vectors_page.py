@@ -43,16 +43,12 @@ def results(tmp_path):
         path = folder / ("gat" if "checkpoint" in name or "random_init" in name else "clean") / f"{name}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(content))
-        if path.parent.name == "clean":
-            for other in ("leaky", "leaky_short"):
-                (folder / other).mkdir(exist_ok=True)
-                (folder / other / path.name).write_text(json.dumps(content))
     return folder
 
 
 def test_every_figure_is_drawn(results, tmp_path):
     page.main(["--results-dir", str(results), "--figures-dir", str(tmp_path / "figures"), "--positions-page", str(tmp_path / "positions.md")])
-    assert {path.stem for path in (tmp_path / "figures").iterdir()} == {*page.FIGURES, "distmult-vectors-leak"}
+    assert {path.stem for path in (tmp_path / "figures").iterdir()} == set(page.FIGURES)
     rows = [line for line in (tmp_path / "positions.md").read_text().splitlines() if line.startswith("| ") and line[2].isdigit()]
     assert len(rows) == UNITS and all(row.count("|") == 7 for row in rows)
     lost = [float(row.split("|")[2]) for row in rows]
