@@ -350,6 +350,43 @@ def position_page(scores: dict, concepts: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+LABELLED = (("autoencoder", "channel", "Autoencoder\ndirections", ORANGE), ("autoencoder", "random_init", "Untrained\nautoencoder", GREY),
+            ("distmult", "channel", "Positions", GREEN), ("distmult", "rotated", "Random\ndirections", GREY))  # the key's names (``cleangat.units``) for each kind of unit
+
+
+def label_scores(scores: dict) -> dict[tuple[str, str], dict[str, np.ndarray]]:
+    """Per kind of labelled unit: what each label explains beyond node type, and its precision at the end it describes best. A label with no rule has precision 0."""
+    out = {}
+    for model, kind, _, _ in LABELLED:
+        records = [r for r in scores["units"] if (r["model"], r["kind"]) == (model, kind)]
+        if not records:
+            raise ValueError(f"No labelled unit of kind {model} {kind}")
+        ends = [[end["precision_at_top"] for end in r["precision"].values() if end is not None and "precision_at_top" in end] for r in records]
+        out[model, kind] = {"added": np.array([r["added_r2"] for r in records]), "precision": np.array([max(end, default=0.0) for end in ends])}
+    return out
+
+
+def figure_labels(scores: dict, out: Path) -> None:
+    """Every labelled unit's score on the nodes its labeller did not see, by kind."""
+    import matplotlib.pyplot as plt
+
+    found = label_scores(scores)
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.6))
+    for ax, measure, title in ((axes[0], "added", "Share of the unit's variation the label explains beyond node type"), (axes[1], "precision", "Share of the label's top picks that are in the unit's strongest 1%")):
+        for x, (model, kind, _, colour) in enumerate(LABELLED):
+            values = np.sort(found[model, kind][measure])
+            ax.scatter(x + np.linspace(-0.2, 0.2, len(values)), values, s=46, color=colour, edgecolor="white", linewidth=0.8, zorder=3)
+            middle = float(np.median(values))
+            ax.plot([x - 0.3, x + 0.3], [middle, middle], color=INK, linewidth=2, zorder=4)
+            ax.annotate(f"{middle:.2f}", (x + 0.3, middle), xytext=(3, -3), textcoords="offset points", fontsize=9, color=INK)
+        ax.set_xticks(range(len(LABELLED)), [label for _, _, label, _ in LABELLED], fontsize=9)
+        ax.set_xlim(-0.5, len(LABELLED) - 0.3)
+        ax.set_ylim(-0.01, None)
+        _style(ax)
+        _title(ax, title)
+    _save(fig, out)
+
+
 FIGURES = {
     "distmult-vectors-weights": lambda r, out: figure_weights(r["scores_seed0"], out),
     "distmult-vectors-basis": lambda r, out: figure_basis(r["scores_seed0"], out),
@@ -368,6 +405,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--which", choices=("clean", "leaky"), default="clean", help="the DistMult to draw")
     parser.add_argument("--figures-dir", type=Path, default=Path("docs/pilot/figures"))
     parser.add_argument("--only", choices=FIGURES, nargs="*", default=None)
+    parser.add_argument("--label-scores", type=Path, default=Path("data/labels/distmult_clean-key/scores_fit.json"), help="cleangat.score's output for the blind labels")
     parser.add_argument("--positions-page", type=Path, default=Path("docs/pilot/distmult-vectors-positions.md"))
     args = parser.parse_args(argv)
     import matplotlib
@@ -379,6 +417,7 @@ def main(argv: list[str] | None = None) -> None:
     for name in args.only or FIGURES:
         FIGURES[name](results, args.figures_dir / f"{name}.png")
         print(f"wrote {args.figures_dir / name}.png", flush=True)
+    figure_labels(json.loads(args.label_scores.read_text()), args.figures_dir / "distmult-vectors-labels.png")
     args.positions_page.write_text(position_page(results["scores_seed0"], results["concepts_distmult"]))
     print(f"wrote {args.positions_page}", flush=True)
 

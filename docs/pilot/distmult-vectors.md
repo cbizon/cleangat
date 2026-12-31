@@ -3,8 +3,18 @@
 *31 December 2026. MRR, near-duplicate and the training setup are defined in
 [what we learned](../what-we-learned.md).*
 
-*The opening summary will go here once the blind labels are scored. Five labelling
-sessions are running.*
+We gave blind labellers 40 units taken from a trained DistMult and asked them to say
+what each one responds to. Ten were single positions of its vectors, ten were
+random mixtures of positions, ten were directions found by a sparse autoencoder,
+and ten were directions of the same autoencoder before training. We then scored
+every description on nodes the labellers had not seen.
+
+Descriptions of the autoencoder's directions explained more than those of the
+untrained autoencoder: 8% of a typical unit's variation beyond what node type
+explains, against 1%. Descriptions of single positions did no better than those
+of random mixtures: 2% against 3%. So a person can say something true about
+many of the autoencoder's directions, and DistMult's own positions are not
+special in that way, even though the model depends on them completely.
 
 ## The model and the units
 
@@ -45,8 +55,59 @@ its two ends alike.
 
 ## Labelling the units
 
-*In progress: 40 units, ten of each kind, are being labelled blind. The scores will
-go here.*
+We drew ten units of each of the four kinds at random. Autoencoder directions were
+drawn from those used by at least 500 nodes. The 40 were shuffled, numbered and
+split among five separate agent sessions (Opus 5.0), eight each. A labeller got
+a dossier for each unit listing its 200 strongest nodes at each end with their
+names, types and connections, and could test ideas against half of the nodes. It
+wrote what the unit responds to in words, and the same claim as a rule that can
+be computed for every node, or said that nothing explained it. Labellers knew
+that some units were controls, but not which. This is the procedure we used for
+GAT channels, in the [labelling guide](../labelling-guide.md).
+
+We scored each rule on the other half of the nodes, in two ways. The first is how
+much of the unit's variation the rule explains on top of node type, which every
+label gets for free. The second takes the nodes the rule ranks highest and asks
+what share are really among the unit's strongest 1%, at whichever end the rule
+describes better; guessing would give 1%.
+
+![Scores of the 40 blind labels](figures/distmult-vectors-labels.png)
+
+Each dot is one unit and the line is the median. On the first measure the
+autoencoder's directions scored 0.083 and the untrained autoencoder's 0.009. If
+one unit of each kind is picked at random, the trained one scores higher 93% of
+the time, and the difference in medians has a 95% interval of 0.05 to 0.18. On
+the second measure they scored 27% and 14%, with an interval on the difference
+of 1 to 28 points.
+
+Positions scored 0.020 and random directions 0.031 on the first measure, and 11%
+and 13% on the second. Neither difference can be told from zero.
+The one position near 100% on the second measure has a rule that names only the
+proteasome genes, about 2% of that position's strongest nodes; a rule is judged
+only on the nodes it names.
+
+The labellers could not tell controls from the rest. Asked to guess, they called 18
+of the 20 controls real.
+
+These are the labels of the ten autoencoder directions, shortened.
+
+| What the labeller wrote | Explained beyond node type | Top picks in the strongest 1% |
+|---|---|---|
+| Screening compounds that act on serotonin, dopamine, adrenergic, muscarinic or histamine receptors | 0.33 | 35% |
+| Oxidoreductase activities, and the drug-metabolism pathways that run on them | 0.26 | 67% |
+| Phenotypes and diseases that name the body part they affect | 0.15 | 32% |
+| Reactome reactions assigned to a cell compartment | 0.12 | 42% |
+| Compounds that act on dopamine receptors, less so on opioid and sigma receptors | 0.08 | 18% |
+| A series of near-identical sulfonamide screening compounds | 0.08 | 21% |
+| Multi-subunit protein complexes and chromosome structures | 0.08 | 41% |
+| Fatty-acid metabolites and their derivatives | 0.08 | 18% |
+| Patent and screening compounds known only for decreasing a gene's activity | 0.06 | 12% |
+| Genes and diseases with many phenotype annotations | 0.01 | 10% |
+
+The labels are true but partial. Even the best explains a third of its unit, and the
+typical one 8%. The comparison rests on ten units of each kind from one
+autoencoder, so it says that the difference is there and not how large it is
+across all 1,024 directions.
 
 ## Mixing the positions together
 
@@ -148,8 +209,9 @@ directions that are mostly about lipids from 127 to 55 of 1,024.
 
 ## Screening the units against groups of nodes from the graph
 
-*This is a screen, not a test of meaning. We made the list of groups ourselves, and
-it can only find what we put on it.*
+*Labelling covers 40 units. To say something about all of them we also ran a rough
+screen. We made its list of groups ourselves, and it can only find what we put on
+it, so it does not test meaning.*
 
 A script went through the training edges and wrote down 17,679 groups of at least
 100 nodes. 17,389 of them are "every node joined to node X by relation R". The
