@@ -33,8 +33,8 @@ def results(tmp_path):
     for name in ("random", "seed0-all", "seed0-one"):
         for size in page.SIZES:
             for k in page.SPARSITY:
-                files[f"sae_{name}-{size}-{k}"] = {"mrr": 0.5, "active_nodes": [0] + [10] * (UNITS - 1), "sets": {"units": measures(rng, ends=("1",))},
-                                                   "rebuilds": {r: {"mrr": 0.2} for r in ("sae", "largest positions", "principal, each node's own")}}
+                files[f"sae_{name}-{size}-{k}"] = {"mrr": 0.5, "mrr_off_lipids": 0.4, "active_nodes": [0] + [10] * (UNITS - 1), "sets": {"units": measures(rng, ends=("1",))},
+                                                   "rebuilds": {r: {"mrr": 0.2, "mrr_off_lipids": 0.1} for r in ("sae", "largest positions", "principal, each node's own")}}
     for nodes in page.TRAINED_ON:
         for size in page.SIZES:
             files[f"sae_agreement-{nodes}-{size}"] = {"pairs": [{"matched": rng.random(UNITS).tolist()} for _ in range(4)]}

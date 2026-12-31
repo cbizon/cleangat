@@ -1082,9 +1082,10 @@ the same way. The control was the same autoencoder before training.
 
 - 410 of 1,024 directions match a named set, against 21 before training. Most are
   compounds acting on one target. About 280 come back in another DistMult run.
-- The rewritten vectors keep the score. With 4,096 directions they do slightly
-  better than the originals: 0.252 to 0.269 on validation, TESTRANGE on test
-  against TESTFULL.
+- The rewritten vectors keep most of the score. With 4,096 directions, 32 per node,
+  edges with no lipid score 0.205 against 0.226 for the original vectors. Over
+  every edge they score slightly higher than the originals (0.254 against
+  0.245), but only because lipid edges do better.
 - Nearly every match is a set of nodes sharing one edge, which is what DistMult was
   trained on. This makes the model easier to read; it is not new biology.
 - 40 units labelled blind, on the leaky model, agree in direction but are too few
@@ -1096,7 +1097,7 @@ score and left these measures of the vectors almost the same. The exception is
 that leaky vectors lose much more of their score when rewritten.
 
 Not known: whether an autoencoder on a GAT layer would do as well, why rewriting
-improves the score, and what the unmatched directions are. The GAT channels it
+helps on lipid edges and hurts elsewhere, and what the unmatched directions are. The GAT channels it
 was compared with come from the leaky GATs.
 
 ## 10. Where this leaves the project, and what needs deciding

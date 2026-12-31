@@ -43,9 +43,11 @@ matched 21. Many of these directions turned up again when DistMult was trained
 from another random start, which the positions did not. So the vectors do hold
 readable structure, and the autoencoder finds it where single positions do not.
 
-The rewritten vectors also still work. With 4,096 directions to choose from and
-only 8 used per node, the model scores 0.269 on validation and TEST8 on test,
-against 0.245 and TESTFULL for the original vectors.
+The model still works with the rewritten vectors, though not quite as well where it
+counts. With 4,096 directions and 32 used per node, edges with no lipid score
+0.205, against 0.226 for the original vectors. Over all edges the rewritten
+vectors score slightly higher (0.254 against 0.245), but only because they do
+better on the lipid edges.
 
 The limit on all this is what the readable directions are about. Almost all of
 them are groups of nodes that share an edge to the same node, which is what
@@ -150,9 +152,10 @@ training.
 ![Best-matching node set for every unit, DistMult and both GATs](figures/distmult-vectors-concepts.png)
 
 **What came out.** Seven of 256 positions match a named set, and 13 random
-directions do. The untrained model has none, so training does put named
-structure into the vectors. It is spread across positions and not lined up with
-them.
+directions do. Shuffling the nodes among others of their type also leaves 7, so
+those few matches are no more than node type would give. The untrained model
+has none, and section 5 shows that training does put named structure into the
+vectors. It is just not lined up with the positions.
 
 The GAT's channels match named sets far more often: 213 of 256 in the plain
 model and 80 in the residual one. But random mixtures of its channels do nearly
@@ -214,22 +217,25 @@ positions.
 
 ![MRR with vectors rebuilt from a few units per node](figures/distmult-vectors-sae-scores.png)
 
-Yes. With 1,024 features the score is somewhat lower: 0.215 with 32 per node.
-With 4,096 it is slightly *higher* than with the original vectors at every
-setting, 0.252 to 0.269 against 0.245. Keeping the same number of each node's
-largest positions, or largest principal directions, does much worse.
+Top row: every validation edge. Bottom row: only edges with no lipid at either end.
 
-Because a rewrite beating the original was a surprise, we checked it in three
-ways.
+Mostly, yes. Over every edge, vectors rewritten with 1,024 features and 32 per
+node score 0.215 against 0.245. With 4,096 features they score slightly *higher*
+than the original vectors at every setting, 0.252 to 0.269.
 
-- On 20,000 test edges, which were used for nothing else here, TESTSENT
-- On validation edges with no lipid at either end, LIPIDSENT
-- On the two other training runs, with 4,096 features and 32 per node, 0.253 and
-  0.261 against 0.246 and 0.243.
+Because a rewrite beating the original was a surprise, we checked it further. It
+holds on 20,000 test edges, which were used for nothing else here: 0.252 to
+0.272 against 0.246. It holds in the two other training runs. But it does not
+hold away from the lipids. On validation edges with no lipid at either end, the
+4,096-feature rewrites score 0.198 to 0.211 against 0.226, and the 1,024-feature ones
+0.133 to 0.196. So the gain comes entirely from the lipid edges, and everywhere
+else rewriting loses some of the score. We did not look into why lipid edges
+gain. One guess is that the rewrite makes near-identical lipids more alike,
+which is what predicting their edges needs.
 
-This model overfits: its validation score falls steadily after epoch 6. One
-explanation is that the autoencoder drops detail that does not carry over to
-new edges. We did not test that.
+Even away from the lipids, the autoencoder keeps far more of the score than
+keeping the same number of each node's largest positions or largest principal
+directions, as the figure shows.
 
 ### Are the features readable, and do they come back?
 
@@ -300,11 +306,12 @@ no more readable than random directions.
 
 Two things did change.
 
-- **How much score survives rewriting.** Vectors rebuilt from 1,024 features, 32
+- **How much score survives rewriting.** Over every edge, vectors rebuilt from 1,024 features, 32
   per node, keep 88% of the clean model's score, 74% of the 6-epoch leaky
   model's and 58% of the 48-epoch one's. So more of the leaky models' score sits
-  in detail the autoencoder drops. On the leaky model we had concluded that the
-  readable part was only about half of the model. On the clean one that is wrong.
+  in detail the autoencoder drops. From the leaky model we would have
+  concluded that the features hold little more than half of what the model uses.
+  For the clean one it is most of it.
 - **How alike two training runs are.** One leaky run predicts 31% of a typical
   position of another; for clean runs it is 53%. We had no second 6-epoch leaky
   run, so this could be the leak or the longer training.
@@ -315,7 +322,7 @@ Two things did change.
   Almost every match is a set of nodes sharing one edge.
 - What the unmatched features are. They could be combinations of sets we did not
   try, or nothing.
-- Why rewriting the vectors improves the score.
+- Why rewriting the vectors helps on lipid edges and hurts elsewhere.
 - Whether an autoencoder on a GAT layer would do as well. We compared with the
   GAT's channels only, and those GATs had the leak.
 - Whether any of this holds for RotatE, for other vector sizes, or for the version

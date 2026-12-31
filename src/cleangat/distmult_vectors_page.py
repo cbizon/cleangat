@@ -208,28 +208,31 @@ def figure_seeds(agreement: dict, out: Path) -> None:
 
 
 def figure_sae_scores(results: dict, out: Path) -> None:
-    """MRR when every node's vector is replaced by its rebuild, by numbers kept per node."""
+    """MRR when every node's vector is replaced by its rebuild, by numbers kept per node: on every edge, and on edges that touch no lipid."""
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.8), sharey=True)
-    for ax, size in zip(axes, SIZES):
-        for nodes, (label, colour) in TRAINED_ON.items():
-            ax.plot(SPARSITY, [results[f"sae_seed0-{nodes}-{size}-{k}"]["rebuilds"]["sae"]["mrr"] for k in SPARSITY], color=colour, linewidth=2, marker="o", markersize=6, label=f"Autoencoder, trained on {label}")
-        ax.plot(SPARSITY, [results[f"sae_random-{size}-{k}"]["rebuilds"]["sae"]["mrr"] for k in SPARSITY], color=GREY, linewidth=2, linestyle="--", marker="o", markersize=5, label="Autoencoder, untrained")
-        for name, label, colour, dash in (("largest positions", "The node's largest positions", GREEN, "-"), ("principal, each node's own", "The node's largest principal directions", BLUE, "-")):
-            ax.plot(SPARSITY, [results[f"sae_seed0-all-{size}-{k}"]["rebuilds"][name]["mrr"] for k in SPARSITY], color=colour, linewidth=2, linestyle=dash, marker="s", markersize=5, label=label)
-        whole = results[f"sae_seed0-all-{size}-32"]["mrr"]
-        ax.axhline(whole, color=INK, linewidth=1, linestyle=":")
-        ax.annotate("the vectors as trained", (SPARSITY[-1], whole), xytext=(0, 24), textcoords="offset points", fontsize=8.5, color=MUTED, ha="right", arrowprops={"arrowstyle": "-", "color": MUTED, "linewidth": 0.8})
-        ax.set_xscale("log", base=2)
-        ax.set_xticks(SPARSITY, [str(k) for k in SPARSITY])
-        ax.set_ylim(0, whole * 1.25)
+    fig, axes = plt.subplots(2, 2, figsize=(12.5, 8), sharex=True, sharey=True)
+    for row, (measure, edges) in zip(axes, (("mrr", "every edge"), ("mrr_off_lipids", "edges with no lipid"))):
+        for ax, size in zip(row, SIZES):
+            def line(names: list[str], rebuild: str) -> list[float]:
+                return [results[name]["rebuilds"][rebuild][measure] for name in names]
+
+            for nodes, (label, colour) in TRAINED_ON.items():
+                ax.plot(SPARSITY, line([f"sae_seed0-{nodes}-{size}-{k}" for k in SPARSITY], "sae"), color=colour, linewidth=2, marker="o", markersize=6, label=f"Autoencoder, trained on {label}")
+            ax.plot(SPARSITY, line([f"sae_random-{size}-{k}" for k in SPARSITY], "sae"), color=GREY, linewidth=2, linestyle="--", marker="o", markersize=5, label="Autoencoder, untrained")
+            for name, label, colour in (("largest positions", "The node's largest positions", GREEN), ("principal, each node's own", "The node's largest principal directions", BLUE)):
+                ax.plot(SPARSITY, line([f"sae_seed0-all-{size}-{k}" for k in SPARSITY], name), color=colour, linewidth=2, marker="s", markersize=5, label=label)
+            ax.axhline(results[f"sae_seed0-all-{size}-32"][measure], color=INK, linewidth=1.2, linestyle=":", label="The vectors as trained")
+            ax.set_xscale("log", base=2)
+            ax.set_xticks(SPARSITY, [str(k) for k in SPARSITY])
+            _style(ax)
+            _title(ax, f"{size:,} features, {edges}")
+        row[0].set_ylabel("validation MRR", fontsize=9, color=MUTED)
+    axes[0, 0].set_ylim(0, None)  # shared by all four, so only once everything is drawn
+    for ax in axes[1]:
         ax.set_xlabel("units kept per node", fontsize=9, color=MUTED)
-        _style(ax)
-        _title(ax, f"{size:,} features")
-    axes[0].set_ylabel("validation MRR", fontsize=9, color=MUTED)
-    handles, labels = axes[0].get_legend_handles_labels()
-    fig.tight_layout(rect=(0, 0, 1, 0.86))
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
     fig.legend(handles, labels, frameon=False, fontsize=9, loc="upper center", ncol=3)
     fig.savefig(out, dpi=150, facecolor="white")
     plt.close(fig)
