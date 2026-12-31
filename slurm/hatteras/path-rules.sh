@@ -9,13 +9,14 @@
 # From the checkout on the login node:
 #   slurm/hatteras/path-rules.sh count GRAPH INPUTS SHARDS            # counts, and collapsed counts where excluded/<graph>.npy exists
 #   slurm/hatteras/path-rules.sh predict GRAPH INPUTS SHARDS RUN      # needs counts.npz; RUN is a DistMult run directory
+#   slurm/hatteras/path-rules.sh overlap GRAPH INPUTS SHARDS          # best stand-in overlap of 30,000 edges of each split
 set -euo pipefail
 
 ROOT=${ROOT:-/home/bizon/cleangat/distmult-rules}
 STAGE=${1:-} GRAPH=${2:-} INPUTS=${3:-} SHARDS=${4:-} RUN=${5:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=$ROOT/$GRAPH
-[[ -n $SHARDS ]] || { echo "usage: $0 count|predict GRAPH INPUTS SHARDS [RUN]" >&2; exit 2; }
+[[ -n $SHARDS ]] || { echo "usage: $0 count|predict|overlap GRAPH INPUTS SHARDS [RUN]" >&2; exit 2; }
 mkdir -p "$OUT" "$ROOT/logs"
 
 # sharded NAME SHARDS_DIR MERGE_COMMAND OUTPUT COMMAND ARGS...: one single-core task per shard, then the merge.
@@ -25,12 +26,12 @@ sharded() {
   array=$(sbatch --parsable --job-name="pr-$GRAPH-$name" --output="$ROOT/logs/%x-%A_%a.out" --array="0-$((SHARDS - 1))" --cpus-per-task=1 --mem=24G \
     "$HERE/path-rules.sbatch" "$command" --inputs-dir="$INPUTS" --shards-dir="$shards_dir" --num-shards="$SHARDS" "$@")
   sbatch --parsable --job-name="pr-$GRAPH-$name-merge" --output="$ROOT/logs/%x-%j.out" --dependency="afterok:$array" --cpus-per-task=1 --mem=48G \
-    "$HERE/path-rules.sbatch" "$merge" --inputs-dir="$INPUTS" --shards-dir="$shards_dir" --num-shards="$SHARDS" --output="$output" "${MERGE_ARGS[@]}"
+    "$HERE/path-rules.sbatch" "$merge" --inputs-dir="$INPUTS" --shards-dir="$shards_dir" --num-shards="$SHARDS" --output="$output" ${MERGE_ARGS[@]+"${MERGE_ARGS[@]}"}
 }
 
 case $STAGE in
 count)
-  MERGE_ARGS=(--num-shards="$SHARDS")
+  MERGE_ARGS=()
   sharded count "$OUT/count" merge "$OUT/counts.npz" count
   if [[ -e $ROOT/excluded/$GRAPH.npy ]]; then
     MERGE_ARGS=(--exclude-nodes="$ROOT/excluded/$GRAPH.npy")
@@ -42,6 +43,12 @@ predict)
   for split in valid test; do
     MERGE_ARGS=(--split=$split)
     sharded "$split" "$OUT/predict_$split" merge-ranks "$OUT/ranks_$split.npz" predict --split=$split --counts="$OUT/counts.npz" --checkpoint-of="$RUN"
+  done
+  ;;
+overlap)
+  for split in valid test; do
+    sbatch --parsable --job-name="pr-$GRAPH-overlap-$split" --output="$ROOT/logs/%x-%A_%a.out" --array="0-$((SHARDS - 1))" --cpus-per-task=1 --mem=24G \
+      --export=ALL,MODULE=cleangat.path_rules_page "$HERE/path-rules.sbatch" overlap --inputs-dir="$INPUTS" --shards-dir="$OUT/overlap_$split" --split=$split --num-shards="$SHARDS"
   done
   ;;
 *)
