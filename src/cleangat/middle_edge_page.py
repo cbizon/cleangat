@@ -267,6 +267,41 @@ def figure_graphs(comparison: list[dict], out: Path) -> None:
     plt.close(fig)
 
 
+def pooled_joins(heldout: dict, k: str, version: str = "all", seed: int = 0) -> dict:
+    """Joined-by-one-edge shares over every prediction of a run, whatever its relation: top, controls, and top minus each control."""
+    rng = np.random.default_rng(seed)
+    rows = [p[version]["joins"][k] for p in heldout["predictions"] if k in p[version]["joins"]]
+    top = np.array([r["top"]["linked"] for r in rows])
+    out = {"n": len(rows), "predictions": len(heldout["predictions"]), "top": bootstrap_mean(top, rng)}
+    for kind in CONTROLS:
+        control = np.array([r[kind]["linked"] for r in rows])
+        out[kind] = bootstrap_mean(control, rng)
+        out[f"top_minus_{kind}"] = bootstrap_mean(top - control, rng)
+    return out
+
+
+def joining_relations_table(heldout: dict, k: str, treats: bool | None, version: str = "all", shown: int = 8) -> dict:
+    """Summed over predictions: how many joined pairs have an edge of each relation between them, for the top and each control.
+
+    A control's count is already its mean over draws. Relations are listed by their count among the top pairs, then the controls'.
+    """
+    names = heldout["relation_names"]
+    totals: dict[str, dict[int, float]] = {kind: {} for kind in ("top", *CONTROLS)}
+    for p in heldout["predictions"]:
+        if treats is not None and p["treats_like"] != treats:
+            continue
+        entry = p[version]["joins"].get(k)
+        if entry is None or "relations" not in entry:
+            continue
+        for kind, counts in entry["relations"].items():
+            for r, c in counts.items():
+                totals[kind][int(r)] = totals[kind].get(int(r), 0.0) + c
+    order = sorted(set().union(*totals.values()), key=lambda r: (-totals["top"].get(r, 0.0), -totals["degree"].get(r, 0.0)))
+    rows = [{"name": names[r], **{kind: totals[kind].get(r, 0.0) for kind in totals}} for r in order[:shown]]
+    rest = {kind: sum(v for r, v in totals[kind].items() if r not in order[:shown]) for kind in totals}
+    return {"rows": rows, "other": rest, "total": {kind: sum(totals[kind].values()) for kind in totals}}
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Summary and figures for the middle-edge page")
     parser.add_argument("--heldout", type=Path, required=True)
@@ -274,6 +309,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--summary", type=Path, required=True)
     parser.add_argument("--figures", type=Path, required=True)
     parser.add_argument("--run", action="append", default=[], metavar="LABEL=PATH", help="a held-out result to compare across graphs and models")
+    parser.add_argument("--unfiltered", action="append", default=[], metavar="LABEL=PATH",
+                        help="a held-out result drawn without the rank filter or relation strata, read pooled at k = 5")
     args = parser.parse_args(argv)
     heldout, saved = json.loads(args.heldout.read_text()), json.loads(args.saved.read_text())
     summary = summarise(heldout, saved)
@@ -290,6 +327,13 @@ def main(argv: list[str] | None = None) -> None:
         summary["saved_likeness_test"] = [{"name": p["name"], "likeness_test": p["all"].get("likeness_test")} for p in saved["predictions"]]
         args.summary.write_text(json.dumps(summary, indent=1) + "\n")
         figure_graphs(summary["comparison"]["10" if "10" in ks else ks[0]], args.figures / "middle-edge-graphs.png")
+        summary["joining_relations"] = {label: {k: {group: joining_relations_table(heldout_run, k, treats) for group, treats in run_groups(heldout_run).items()}
+                                                for k in ks} for label, heldout_run in runs.items()}
+    if args.unfiltered:
+        summary["unfiltered"] = {label: {k: pooled_joins(json.loads(Path(path).read_text()), k) for k in ks}
+                                 for label, path in (item.split("=", 1) for item in args.unfiltered)}
+    if args.run or args.unfiltered:
+        args.summary.write_text(json.dumps(summary, indent=1) + "\n")
 
 
 if __name__ == "__main__":

@@ -161,6 +161,8 @@ def test_heldout_runs_end_to_end(inputs_dir, tmp_path):
     full = result["full"][0]
     assert full["true_edges_only"]["unrelated"]["nonzero"] == 0
     assert full["false_edges_in_both_losses"]["unrelated"]["nonzero"] >= full["false_edges_in_training_loss"]["unrelated"]["nonzero"]
+    unstratified = me.heldout(inputs_dir, checkpoint, ranks, tmp_path / "any.json", 0, 0, 0, 0, min_degree=1, max_rank=1000, count_any=2)
+    assert len(unstratified["predictions"]) == 2 and unstratified["max_rank"] == 1000
     with pytest.raises(ValueError, match="qualify"):
         me.heldout(inputs_dir, checkpoint, ranks, tmp_path / "x.json", 1000, 0, 0, 0, min_degree=1, max_rank=1000)
 
@@ -169,7 +171,7 @@ def test_main_parses_arguments(inputs_dir, tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(me, "heldout", lambda *a, **k: seen.update(args=a, kwargs=k))
     me.main(["--inputs-dir", str(inputs_dir), "--checkpoint", "c.pt", "--ranks", "r.npz", "--output", "o.json", "--treats", "3", "--min-degree", "5"])
-    assert seen["args"][4] == 3 and seen["kwargs"] == {"min_degree": 5, "max_rank": 10}
+    assert seen["args"][4] == 3 and seen["kwargs"] == {"min_degree": 5, "max_rank": 10, "count_any": 0}
 
 
 def test_distmult_gradients_and_tracin_match_pytorch_geometric():
@@ -227,3 +229,26 @@ def test_likeness_test_finds_stand_ins_and_compares_controls():
     assert out["top"] == {"neighbours": 1.0, "typed": 1.0, "same_relation": 1.0, "stand_in": 1.0}
     assert out["random"]["stand_in"] < 1.0 and out["relation"]["same_relation"] == 1.0
     assert me.likeness_test(adj, typed, 0, s, 5, 0, np.ones(50, dtype=int), rng) is None
+
+
+def test_joining_relations_counts_each_relation_of_each_joined_pair():
+    train = Triples(np.array([2, 5, 2, 3]), np.array([0, 1, 1, 0]), np.array([5, 2, 9, 6]))
+    index = me.pair_relations(train, 10)
+    linked, none = me.CATEGORIES.index("linked"), me.CATEGORIES.index("none")
+    cats = np.array([[linked, none], [none, linked]], dtype=np.int8)
+    # 2-5 is joined by relations 0 and 1 (one edge each way); 3-6 by relation 0
+    assert me.joining_relations(index, cats, np.array([2, 3]), np.array([5, 6])) == {0: 2, 1: 1}
+    assert me.joining_relations(index, np.full((1, 1), none, dtype=np.int8), np.array([2]), np.array([5])) == {}
+
+
+def test_compare_joins_reports_joining_relations_for_top_and_controls():
+    rng = np.random.default_rng(0)
+    src = np.r_[np.zeros(20, int), np.ones(20, int), np.arange(2, 7)]
+    dst = np.r_[np.arange(2, 22), np.arange(22, 42), np.arange(22, 27)]
+    rel = np.r_[np.zeros(40, int), np.full(5, 3)]
+    adj = me.adjacency(src, dst, 60)
+    head = me.Side(np.arange(2, 22), -np.arange(20.0), np.zeros(20, dtype=np.int64))
+    tail = me.Side(np.arange(22, 42), -np.arange(20.0), np.zeros(20, dtype=np.int64))
+    out = me.compare_joins(adj, head, tail, (0, 1), me.degrees(adj), rng, ks=(5,), draws=4, pair_rel=me.pair_relations(Triples(src, rel, dst), 60))
+    assert out["5"]["relations"]["top"] == {3: 5}
+    assert set(out["5"]["relations"]["random"]) <= {3} and set(out["5"]["relations"]) == {"top", "random", "relation", "degree"}

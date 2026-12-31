@@ -86,7 +86,7 @@ def test_compute_and_page_end_to_end(inputs_dir, tmp_path):
     assert "5" in p["all"]["joins"]
 
     # the page reads held-out results of the same shape
-    heldout = {"ks": [5, 50], "hubs": 0, "hub_degree": 1000, "predictions": [], "full": []}
+    heldout = {"ks": [5, 50], "hubs": 0, "hub_degree": 1000, "predictions": [], "full": [], "relation_names": ["r0", "r1", "r2"]}
     for treats in (True, False):
         entry = json.loads(json.dumps(p))
         entry["treats_like"] = treats
@@ -114,9 +114,18 @@ def test_compute_and_page_end_to_end(inputs_dir, tmp_path):
     page.main(["--heldout", str(hj), "--saved", str(sj), "--summary", str(tmp_path / "sum.json"), "--figures", str(tmp_path / "fig"),
                "--run", f"one={hj}", "--run", f"two={oj}"])
     compared = json.loads((tmp_path / "sum.json").read_text())["comparison"]["5"]
+    table = page.joining_relations_table({"relation_names": ["r0", "r1"], "predictions": [
+        {"treats_like": True, "all": {"joins": {"5": {"relations": {"top": {"1": 3}, "random": {"0": 0.5}, "relation": {}, "degree": {"1": 1.5}}}}}},
+        {"treats_like": False, "all": {"joins": {"5": {"relations": {"top": {"0": 9}, "random": {}, "relation": {}, "degree": {}}}}}}]}, "5", True)
+    assert table["rows"][0] == {"name": "r1", "top": 3, "random": 0.0, "relation": 0.0, "degree": 1.5}
+    assert table["total"] == {"top": 3, "random": 0.5, "relation": 0, "degree": 1.5}
     assert [(c["run"], c["group"]) for c in compared] == [("one", "treats-like"), ("one", "other relations"), ("two", "all edges")]
     assert compared[2]["head_to_o"]["n"] == 2 and "stand_in" in compared[2]["tail_to_s"]
     assert (tmp_path / "fig" / "middle-edge-graphs.png").exists()
+    page.main(["--heldout", str(hj), "--saved", str(sj), "--summary", str(tmp_path / "sum.json"), "--figures", str(tmp_path / "fig"),
+               "--unfiltered", f"two={oj}"])
+    pooled = json.loads((tmp_path / "sum.json").read_text())["unfiltered"]["two"]["5"]
+    assert pooled["n"] == 2 and pooled["top_minus_degree"]["mean"] == pytest.approx(pooled["top"]["mean"] - pooled["degree"]["mean"])
     ms.main([str(files[0]), "--inputs-dir", str(inputs_dir), "--output", str(tmp_path / "o.json")])
     assert json.loads((tmp_path / "o.json").read_text())["predictions"][0]["name"] == "a"
 

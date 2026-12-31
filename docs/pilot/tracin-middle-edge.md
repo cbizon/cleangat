@@ -29,15 +29,22 @@ ways this could show:
   - For treats-like edges, the top far nodes have about twice the overlap of
     random far nodes. But that overlap is only 3 to 7%, and none is a
     near-copy.
-- **Hidden middle edges add little.** Top far nodes at S and at O are joined
-  by one training edge more often than degree-matched far nodes:
-  - for ROBOKOP treats-like edges, by 3 points with RotatE and 9 points with
-    DistMult;
-  - by 2 points on FB15k-237;
-  - by nothing for other ROBOKOP relations.
-
-  Two-step paths, where the same node is a far node at both ends, are 0.2%
-  of pairs or fewer.
+- **Hidden middle edges add almost nothing.** The fair control is far nodes
+  of the same degree, since well-connected nodes are joined to everything.
+  - On 300 held-out ROBOKOP edges drawn at random, the top 5 far nodes at S
+    and at O are joined by one training edge 1.8 points more often than
+    same-degree far nodes with DistMult (+0.2 to +3.4), and 0.2 points more
+    with RotatE (−1.9 to +2.2).
+  - That matches the [DistMult TracIn page](distmult-tracin.md), which finds +3 points on 1,312
+    validation edges with TracIn summed over training.
+  - It is larger only for treats-like edges that the model ranks in its top
+    10: +3 points with RotatE and +9 with DistMult. Those extra joins are
+    mostly drug–disease edges (adverse events, causes, treats). They are the
+    same kinds of edge the top edges themselves use, and far nodes matched on
+    relation get most of them too.
+  - On FB15k-237 the excess is 2 points.
+  - Two-step paths, where the same node is a far node at both ends, are 0.2%
+    of pairs or fewer.
 - **FB15k-237 gives no better trails.** It has far fewer near-copies than
   ROBOKOP. There, DistMult's top far nodes are joined less often than on
   ROBOKOP, and both effects are smaller.
@@ -66,7 +73,7 @@ with false edges checked against training edges only.
   that of a training edge, with the learning rate left out.
 - The gradients are computed in closed form and checked against PyTorch
   Geometric's autograd in `tests/test_middle_edge.py`.
-- Unless section 4 says otherwise, a training edge's loss counts the true
+- Unless section 5 says otherwise, a training edge's loss counts the true
   edge alone.
 
 **Predictions.** 120 held-out (test) edges per model, drawn at random from
@@ -171,7 +178,64 @@ The table gives the levels behind the figure, for k = 10.
   ones.
 - Two-step paths (x = S') are 0.2% of top pairs or fewer, in every run.
 
-## 2. FB15k-237: a graph with fewer look-alikes
+## 2. A random sample of held-out edges, and which relations join
+
+The predictions in section 1 are chosen in two ways that may matter: half are
+treats-like, and all are ranked in the model's top 10 from both ends. To see
+whether that drives the joins, the same test was run on 300 held-out ROBOKOP
+edges drawn at random. The only conditions were 10 or more training
+neighbours at each end, and no rank filter. The test used k = 5, clean RotatE
+and DistMult, and TracIn on true edges only.
+
+| model | joined: top | random | same degree | top minus same degree |
+|---|---|---|---|---|
+| RotatE | 0.350 | 0.251 | 0.348 | +0.002 (−0.019 to +0.022) |
+| DistMult | 0.275 | 0.252 | 0.257 | +0.018 (+0.002 to +0.034) |
+
+*Shares of the 25 (x, S') pairs per prediction joined by one training edge,
+averaged over the 300 predictions; 95% bootstrap intervals.*
+
+- Against same-degree far nodes the excess is under 2 points.
+- This agrees with the [DistMult TracIn page](distmult-tracin.md) (section 5 there). That page used
+  TracIn summed over every training step, k = 5, on 1,312 validation edges
+  with no rank filter. Its top far nodes are joined 22% of the time, against
+  19% for same-degree and 23% for random far nodes.
+- The larger excess in section 1 comes from the treats-like, well-ranked
+  predictions, not from TracIn in general.
+
+**Which relations join the treats-like pairs.** For the 60 treats-like
+predictions of section 1, at k = 10, each pair joined by one edge was counted
+under the relation of that edge. A pair joined by two relations counts under
+both. The controls' counts are their means over 10 draws.
+
+| joining relation | DistMult: top / random / same relation / same degree | RotatE: top / random / same relation / same degree |
+|---|---|---|
+| has_adverse_event | 616 / 341 / 562 / 375 | 685 / 307 / 439 / 557 |
+| causes | 461 / 261 / 420 / 312 | 473 / 267 / 388 / 463 |
+| treats_or_applied_or_studied_to_treat | 334 / 48 / 239 / 66 | 165 / 32 / 132 / 62 |
+| treats | 263 / 38 / 250 / 70 | 114 / 38 / 111 / 45 |
+| contributes_to | 170 / 107 / 178 / 120 | 203 / 94 / 142 / 172 |
+| contraindicated_in | 104 / 47 / 85 / 51 | 90 / 58 / 75 / 82 |
+| all relations | 2,209 / 1,014 / 1,884 / 1,280 | 1,932 / 965 / 1,470 / 1,697 |
+
+*Counts summed over the 60 predictions.*
+
+- Almost all joining edges are drug–disease edges: adverse events, causes,
+  treats-like and contributes_to. That is what the chain S - x - S' - O would
+  look like for a drug S and a disease O: x a disease, S' a drug, and the
+  middle edge "S' treats x" or "x is an adverse event of S'".
+- With DistMult, the top far nodes' excess over same-degree far nodes is
+  about 930 joined pairs. Half of it is treats-like edges, a quarter adverse
+  events, and a sixth `causes`.
+- Far nodes reached by the same relations as the top edges get 85% of the
+  top's joins (1,884 of 2,209). With RotatE it is 76%.
+- So most of the excess comes from which relations the top edges use.
+  Treats-like and adverse-event edges at S lead to diseases, those at O lead
+  to drugs, and drugs and diseases are densely linked. Whether the model
+  uses those middle edges as paths cannot be told from this. It is at least
+  as well explained by how the drug–disease part of the graph is laid out.
+
+## 3. FB15k-237: a graph with fewer look-alikes
 
 FB15k-237 is general knowledge. Only 7% of its held-out edges have a
 near-copy to copy from, against 41 to 78% in the biomedical graphs
@@ -186,7 +250,7 @@ the similarity lookup.
   as disconnected, and point to look-alikes a little less.
 - RotatE on FB15k-237 will be added when its training finishes.
 
-## 3. Joins by k, ROBOKOP RotatE
+## 4. Joins by k, ROBOKOP RotatE
 
 ![Joined by one edge: top far nodes against three controls, by k](figures/middle-edge-joins.png)
 
@@ -199,7 +263,7 @@ The excess over the same-degree control for treats-like edges is about 3
 points at every k: +0.031 at k = 10 and +0.032 at k = 50. For other
 relations it is about zero at every k.
 
-## 4. Edges that share nothing with the prediction
+## 5. Edges that share nothing with the prediction
 
 ![Scores of edges that share nothing with the prediction](figures/middle-edge-unrelated.png)
 
@@ -249,13 +313,13 @@ edges.
 
 False edges at the training rate reproduce neither the number of these edges
 nor their preference for middle edges. What produced them is unknown (see
-section 5).
+section 6).
 
-## 5. The four saved results
+## 6. The four saved results
 
 ![Joins in the four saved results, in the stand-in graph](figures/middle-edge-saved.png)
 
-*As figure 3, one panel per saved result, without intervals: one prediction
+*As figure 4, one panel per saved result, without intervals: one prediction
 each. Ublituximab has only 12 scored far nodes at S, so only k = 5 can be
 tested.*
 
@@ -347,10 +411,12 @@ from the stand-in graph.
 ## Is a TracIn that credits the middle edge worth building?
 
 No:
-- Top far nodes are joined by a middle edge only 2 to 9 points more often
-  than far nodes of the same degree, and only for treats-like and FB15k-237
-  edges. Most middle edges such a method found would be there for random far
-  nodes of the same degree too.
+- On a random sample of held-out edges, top far nodes are joined by a middle
+  edge under 2 points more often than far nodes of the same degree.
+- Even where it is larger, for well-ranked treats-like edges, most of those
+  joins also appear for far nodes reached by the same relations. Most middle
+  edges such a method found would come from how the graph is laid out, not
+  from the prediction.
 - What the top far nodes do show, consistently, is likeness to the other end
   of the prediction.
 - Listing, for each top far node, the neighbours it shares with the other end

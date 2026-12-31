@@ -191,24 +191,66 @@ def control_far(kind: str, s: Side, k: int, degree: np.ndarray, rng: np.random.G
 
 
 def compare_joins(adj: sparse.csr_matrix, head: Side, tail: Side, ends: tuple[int, int], degree: np.ndarray, rng: np.random.Generator,
-                  ks: tuple[int, ...] = KS, draws: int = CONTROL_DRAWS) -> dict:
-    """For each k with at least 2k far nodes on both sides: category shares of the top k pairs and of each control, averaged over draws."""
+                  ks: tuple[int, ...] = KS, draws: int = CONTROL_DRAWS, pair_rel: "PairRelations | None" = None) -> dict:
+    """For each k with at least 2k far nodes on both sides: category shares of the top k pairs and of each control, averaged over draws.
+
+    With ``pair_rel``, also how many joined pairs have an edge of each relation between them (``relations``), for the top and,
+    averaged over draws, for each control.
+    """
     out = {}
     for k in ks:
         if len(head.far) < 2 * k or len(tail.far) < 2 * k or not (np.isfinite(head.score[:k]).all() and np.isfinite(tail.score[:k]).all()):
             continue  # too few candidates for a control to differ from the top, or too few scored far nodes to make a top k
         top = join_categories(adj, head.far[:k], tail.far[:k], ends)
         entry = {"top": category_shares(top), "top_pairs": top_pairs(top, head.far[:k], tail.far[:k])}
+        if pair_rel is not None:
+            entry["relations"] = {"top": joining_relations(pair_rel, top, head.far[:k], tail.far[:k])}
         for kind in CONTROLS:
-            shares, mismatches = [], 0
+            shares, mismatches, relations = [], 0, {}
             for _ in range(draws):
                 a, bad_a = control_far(kind, head, k, degree, rng)
                 b, bad_b = control_far(kind, tail, k, degree, rng)
-                shares.append(category_shares(join_categories(adj, a, b, ends)))
+                cats = join_categories(adj, a, b, ends)
+                shares.append(category_shares(cats))
                 mismatches += bad_a + bad_b
+                if pair_rel is not None:
+                    for r, c in joining_relations(pair_rel, cats, a, b).items():
+                        relations[r] = relations.get(r, 0.0) + c / draws
             entry[kind] = {name: float(np.mean([s[name] for s in shares])) for name in CATEGORIES}
             entry[kind]["mismatch_share"] = mismatches / (draws * 2 * k)
+            if pair_rel is not None:
+                entry["relations"][kind] = relations
         out[str(k)] = entry
+    return out
+
+
+@dataclass(frozen=True)
+class PairRelations:
+    """The relations of the training edges between each unordered node pair: ``keys`` sorted, ``rels`` alongside."""
+
+    keys: np.ndarray
+    rels: np.ndarray
+    num_nodes: int
+
+
+def pair_relations(train: Triples, num_nodes: int) -> PairRelations:
+    lo, hi = np.minimum(train.src, train.dst).astype(np.int64), np.maximum(train.src, train.dst).astype(np.int64)
+    both = np.unique(np.stack([lo * num_nodes + hi, train.rel.astype(np.int64)], axis=1), axis=0)
+    return PairRelations(both[:, 0], both[:, 1], num_nodes)
+
+
+def joining_relations(index: PairRelations, categories: np.ndarray, a: np.ndarray, b: np.ndarray) -> dict[int, int]:
+    """For the pairs joined by one edge: how many have an edge of each relation between them (a pair joined by two relations counts for both)."""
+    i, j = np.nonzero(categories == CATEGORIES.index("linked"))
+    out: dict[int, int] = {}
+    if not len(i):
+        return out
+    x, y = a[i].astype(np.int64), b[j].astype(np.int64)
+    keys = np.minimum(x, y) * index.num_nodes + np.maximum(x, y)
+    start, stop = np.searchsorted(index.keys, keys, "left"), np.searchsorted(index.keys, keys, "right")
+    for lo, hi in zip(start, stop):
+        for r in index.rels[lo:hi].tolist():
+            out[r] = out.get(r, 0) + 1
     return out
 
 
@@ -442,7 +484,8 @@ def auc(positive: np.ndarray, negative: np.ndarray) -> float | None:
 
 
 def read_prediction(adj: sparse.csr_matrix, typed: sparse.csr_matrix, degree: np.ndarray, s: int, r: int, o: int, src: np.ndarray, rel: np.ndarray,
-                    dst: np.ndarray, score: np.ndarray, rng: np.random.Generator, ks: tuple[int, ...] = KS, draws: int = CONTROL_DRAWS) -> dict:
+                    dst: np.ndarray, score: np.ndarray, rng: np.random.Generator, ks: tuple[int, ...] = KS, draws: int = CONTROL_DRAWS,
+                    pair_rel: PairRelations | None = None) -> dict:
     """Joins and likeness for one prediction whose scored edges at S and O are given; with and without hubs.
 
     ``typed`` is the (relation, direction, neighbour) matrix of ``lipids.neighbourhood_matrix`` over the same graph.
@@ -451,7 +494,7 @@ def read_prediction(adj: sparse.csr_matrix, typed: sparse.csr_matrix, degree: np
     out = {"s": int(s), "o": int(o), "head_far": len(head.far), "tail_far": len(tail.far)}
     for name, (h, t) in {"all": (head, tail), "no_hubs": (without_hubs(head, degree), without_hubs(tail, degree))}.items():
         out[name] = {
-            "joins": compare_joins(adj, h, t, (s, o), degree, rng, ks, draws),
+            "joins": compare_joins(adj, h, t, (s, o), degree, rng, ks, draws, pair_rel),
             "likeness": {str(k): {"tail_to_s": likeness_percentile(adj, s, t, k), "head_to_o": likeness_percentile(adj, o, h, k),
                                   "tail_to_s_means": likeness_means(adj, s, t, k), "head_to_o_means": likeness_means(adj, o, h, k)} for k in ks},
             # a stand-in for O is reached from S by (S, r, O'): key 2r; one for S reaches O by (S', r, O): key 2r + 1
@@ -466,14 +509,17 @@ def read_prediction(adj: sparse.csr_matrix, typed: sparse.csr_matrix, degree: np
 
 
 def choose_predictions(ranks_file: Path, relation_names: list[str], degree: np.ndarray, count_treats: int, count_other: int, rng: np.random.Generator,
-                       max_rank: int = 10, min_degree: int = 20) -> Triples:
-    """Held-out edges the model ranks in the top ``max_rank`` from both ends, whose nodes have ``min_degree`` neighbours: treats-like ones, then others."""
+                       max_rank: int = 10, min_degree: int = 20, count_any: int = 0) -> Triples:
+    """Held-out edges the model ranks in the top ``max_rank`` from both ends, whose nodes have ``min_degree`` neighbours.
+
+    Treats-like ones, then others, then ``count_any`` drawn from all that qualify whatever their relation (they may repeat an edge drawn before).
+    """
     with np.load(ranks_file) as z:
         src, rel, dst, ranks = z["src"], z["rel"], z["dst"], z["ranks"]
     good = (ranks.max(axis=1) <= max_rank) & (degree[src] >= min_degree) & (degree[dst] >= min_degree)
     treats = np.isin(rel, [relation_names.index(n) for n in TREATS_LIKE if n in relation_names])
     picks = []
-    for pool, count in ((np.flatnonzero(good & treats), count_treats), (np.flatnonzero(good & ~treats), count_other)):
+    for pool, count in ((np.flatnonzero(good & treats), count_treats), (np.flatnonzero(good & ~treats), count_other), (np.flatnonzero(good), count_any)):
         if len(pool) < count:
             raise ValueError(f"Only {len(pool)} held-out edges qualify where {count} were asked for")
         picks.append(rng.choice(pool, size=count, replace=False))
@@ -516,7 +562,7 @@ def full_tracin(model: KGE, prediction: tuple[int, int, int], train: Triples, ex
 
 
 def heldout(inputs_dir: Path, checkpoint: Path, ranks_file: Path, output: Path, count_treats: int, count_other: int, full_count: int, seed: int,
-            num_negatives: int = 4, min_degree: int = 20, max_rank: int = 10) -> dict:
+            num_negatives: int = 4, min_degree: int = 20, max_rank: int = 10, count_any: int = 0) -> dict:
     from cleangat.features import load_relation_names
     from cleangat.graph_data import load_inputs
     from cleangat.train import sample_negatives
@@ -529,7 +575,8 @@ def heldout(inputs_dir: Path, checkpoint: Path, ranks_file: Path, output: Path, 
     adj = adjacency(train.src, train.dst, n)
     typed = neighbourhood_matrix(train, n, inputs.num_relations)[0]
     degree = degrees(adj)
-    predictions = choose_predictions(ranks_file, relation_names, degree, count_treats, count_other, rng, max_rank, min_degree)
+    predictions = choose_predictions(ranks_file, relation_names, degree, count_treats, count_other, rng, max_rank, min_degree, count_any)
+    pair_rel = pair_relations(train, n)
     model = load_kge_vectors(checkpoint)
     print(f"loaded ({time.time() - started:.0f}s)", flush=True)
 
@@ -541,14 +588,14 @@ def heldout(inputs_dir: Path, checkpoint: Path, ranks_file: Path, output: Path, 
         examples = examples_with_negatives(train, negatives, ~unusable, num_negatives)
         print(f"negatives sampled ({time.time() - started:.0f}s)", flush=True)
 
-    result = {"checkpoint": str(checkpoint), "model": model.kind, "seed": seed, "hub_degree": HUB_DEGREE, "hubs": int((degree >= HUB_DEGREE).sum()), "ks": list(KS),
+    result = {"checkpoint": str(checkpoint), "model": model.kind, "seed": seed, "max_rank": max_rank, "min_degree": min_degree, "hub_degree": HUB_DEGREE, "hubs": int((degree >= HUB_DEGREE).sum()), "ks": list(KS),
               "control_draws": CONTROL_DRAWS, "relation_names": relation_names, "predictions": [], "full": []}
     for i in range(len(predictions)):
         s, r, o = int(predictions.src[i]), int(predictions.rel[i]), int(predictions.dst[i])
         at = np.flatnonzero((train.src == s) | (train.dst == s) | (train.src == o) | (train.dst == o))
         grad = loss_gradient(model, np.array([s]), np.array([r]), np.array([o]), np.array([True]))
         scores = tracin_scores(model, grad, train.src[at], train.rel[at], train.dst[at], np.ones(len(at), dtype=bool), np.arange(len(at)), len(at))
-        entry = read_prediction(adj, typed, degree, s, r, o, train.src[at], train.rel[at], train.dst[at], scores, rng)
+        entry = read_prediction(adj, typed, degree, s, r, o, train.src[at], train.rel[at], train.dst[at], scores, rng, pair_rel=pair_rel)
         entry["rel"] = r
         entry["treats_like"] = relation_names[r] in TREATS_LIKE
         result["predictions"].append(entry)
@@ -571,13 +618,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--treats", type=int, default=60, help="held-out treats-like edges")
     parser.add_argument("--other", type=int, default=60, help="held-out edges of other relations")
+    parser.add_argument("--any", type=int, default=0, help="held-out edges of any relation, drawn without regard to relation")
     parser.add_argument("--full", type=int, default=10, help="how many of them get TracIn over every training edge, with and without false edges")
     parser.add_argument("--min-degree", type=int, default=20, help="neighbours each end of a chosen edge must have in training")
     parser.add_argument("--max-rank", type=int, default=10, help="a chosen edge is ranked this high or better from both ends")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
     heldout(args.inputs_dir, args.checkpoint, args.ranks, args.output, args.treats, args.other, args.full, args.seed,
-            min_degree=args.min_degree, max_rank=args.max_rank)
+            min_degree=args.min_degree, max_rank=args.max_rank, count_any=args.any)
 
 
 if __name__ == "__main__":
