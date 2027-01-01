@@ -165,8 +165,9 @@ well ahead of copying's 0.15. They evidently pick up different things. Over all
 edges, copying is still ahead of them.
 
 There are two reasons for caution. Nearly all of the gain comes from rules that pass
-an edge along to a neighbouring node, such as a parent disease, and not from rules
-that combine different kinds of fact. And nearly half of it is on one relation,
+an edge along to a neighbouring node: a gene involved in a process is also involved
+in the broader process that contains it. Little comes from rules that combine
+different kinds of fact. And nearly half of it is on one relation,
 `has_phenotype`, where the gene edges look as if they were generated from the
 disease edges in the first place. A rule that rediscovers how the data was built is
 not new biology.
