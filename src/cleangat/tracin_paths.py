@@ -248,6 +248,106 @@ def measure(inputs_dir: Path, checkpoint: Path, chosen: Path, output: Path, shar
     output.write_text(json.dumps(rows) + "\n")
 
 
+# --------------------------------------------------------------------------- taking paths out and training again
+
+ARMS = ("path1", "other1", "path10", "other10", "random10")
+
+
+def removal_nodes(head: me.Side, tail: me.Side, near_s: np.ndarray, near_o: np.ndarray, limit: int, rng: np.random.Generator) -> dict[str, tuple[np.ndarray, np.ndarray]] | None:
+    """Per arm, the neighbours to cut from S and those to cut from O; None when there is no two-step path or too few other neighbours.
+
+    ``path``: the two-step paths S - x - O whose two edges have the highest summed TracIn score, cut at both ends. ``other``: as
+    many of the highest-scoring neighbours at each end that are not on such a path. ``random``: as many of those at random. The
+    number is the same in every arm: ``limit``, or as many as both ends allow.
+    """
+    off_s, off_o = head.far[~near_o[head.far]], tail.far[~near_s[tail.far]]  # best first
+    shared, in_head, in_tail = np.intersect1d(head.far, tail.far, return_indices=True)
+    n = min(limit, len(shared), len(off_s), len(off_o))
+    if n == 0:
+        return None
+    best = shared[np.argsort(-(head.score[in_head] + tail.score[in_tail]), kind="stable")[:n]]
+    return {"path": (best, best), "other": (off_s[:n], off_o[:n]), "random": (rng.choice(off_s, n, replace=False), rng.choice(off_o, n, replace=False))}
+
+
+def plan_removals(inputs_dir: Path, checkpoint: Path, chosen: Path, samples: Path, output: Path, per_group: int, seed: int = 0) -> None:
+    """Choose predictions from each group's plain sample and write, per arm, the training edges to take out (row numbers in edges.npz)."""
+    train = load_triples(inputs_dir)["train"]
+    with np.load(inputs_dir / "edges.npz") as z:
+        rows = np.flatnonzero(z["split"] == 0)
+    model = me.load_kge_vectors(checkpoint)
+    num_nodes = len(model.re)
+    with np.load(chosen) as z:
+        edges = {name: z[name] for name in z.files}
+    removed: dict[str, list[np.ndarray]] = {arm: [] for arm in ARMS}
+    plan = []
+    for name, members in json.loads(samples.read_text())["group"].items():
+        kept = 0
+        for i in members:
+            if kept == per_group:
+                break
+            s, r, o = (int(edges[k][i]) for k in ("src", "rel", "dst"))
+            at = np.flatnonzero((train.src == s) | (train.dst == s) | (train.src == o) | (train.dst == o))
+            src, rel, dst = train.src[at], train.rel[at], train.dst[at]
+            grad = me.loss_gradient(model, np.array([s]), np.array([r]), np.array([o]), np.array([True]))
+            score = me.tracin_scores(model, grad, src, rel, dst, np.ones(len(at), dtype=bool), np.arange(len(at)), len(at))
+            head, tail = me.side(s, src, rel, dst, score, {o}), me.side(o, src, rel, dst, score, {s})
+            near_s, near_o = (np.isin(np.arange(num_nodes), side.far) for side in (head, tail))
+            arms = {}
+            for limit in (1, 10):
+                nodes = removal_nodes(head, tail, near_s, near_o, limit, np.random.default_rng([seed, s, r, o]))
+                if nodes is None:
+                    break
+                arms |= {f"{kind}{limit}": pair for kind, pair in nodes.items() if f"{kind}{limit}" in ARMS}
+            if not arms:
+                continue
+            kept += 1
+            counts = {}
+            for arm, (cut_s, cut_o) in arms.items():
+                cut = (((src == s) & np.isin(dst, cut_s)) | ((dst == s) & np.isin(src, cut_s)) | ((src == o) & np.isin(dst, cut_o)) | ((dst == o) & np.isin(src, cut_o)))
+                removed[arm].append(rows[at[cut]])
+                counts[arm] = int(cut.sum())
+            plan.append({"index": int(i), "group": name, "neighbours_cut": len(arms["path10"][0]), "edges_cut": counts, "edges_s": int(((src == s) | (dst == s)).sum()),
+                         "edges_o": int(((src == o) | (dst == o)).sum()), "best_path": int(arms["path1"][0][0])})
+        print(name, kept, flush=True)
+    output.mkdir(parents=True, exist_ok=True)
+    np.savez(output / "removed.npz", **{arm: np.unique(np.concatenate(parts)) for arm, parts in removed.items()})
+    (output / "plan.json").write_text(json.dumps(plan) + "\n")
+
+
+def write_reduced_inputs(inputs_dir: Path, removed: np.ndarray, output: Path) -> None:
+    """A copy of the inputs without the given training edges; everything else is linked."""
+    output.mkdir(parents=True)
+    with np.load(inputs_dir / "edges.npz") as z:
+        if (z["split"][removed] != 0).any():
+            raise ValueError("Only training edges may be taken out")
+        keep = np.ones(len(z["split"]), dtype=bool)
+        keep[removed] = False
+        np.savez(output / "edges.npz", **{name: z[name][keep] for name in z.files})
+    for name in ("text_embeddings.npy", "node_categories.npy", "edge_types.json"):
+        (output / name).symlink_to((inputs_dir / name).resolve())
+
+
+def rank_chosen(inputs_dir: Path, checkpoint: Path, chosen: Path, plan: Path, output: Path, seed: int = 0) -> None:
+    """Rank the planned predictions with a retrained model, against the same candidates whichever model it is (those of the whole graph)."""
+    import torch
+
+    from cleangat.evaluate import ranking_metrics
+    from cleangat.graph_data import RelationPools, load_inputs
+    from cleangat.kge import load_kge
+
+    inputs = load_inputs(inputs_dir)
+    with np.load(chosen) as z:
+        index = np.array([p["index"] for p in json.loads(plan.read_text())])
+        edges = Triples(z["src"][index], z["rel"][index], z["dst"][index])
+    model = load_kge(torch.load(checkpoint, map_location="cpu", weights_only=False), torch.device("cpu"))
+    known = KnownTriples.from_triples(list(inputs.triples.values()), inputs.num_nodes, inputs.num_relations)
+    metrics = ranking_metrics(model, edges, RelationPools.from_train(inputs.triples["train"], inputs.num_relations), known, np.random.default_rng(seed))
+    with torch.no_grad():
+        score = model(*(torch.as_tensor(a) for a in (edges.src, edges.rel, edges.dst))).numpy()
+    np.savez(output, index=index, ranks=metrics.ranks, score=score)
+
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Does TracIn return paths where RotatE has nothing to copy?")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -270,6 +370,24 @@ def main(argv: list[str] | None = None) -> None:
     scores.add_argument("--output-dir", type=Path, required=True)
     scores.add_argument("--shard", type=int, required=True)
     scores.add_argument("--shards", type=int, required=True)
+    cut = commands.add_parser("plan", help="choose predictions and the training edges each arm takes out")
+    cut.add_argument("--inputs-dir", type=Path, required=True)
+    cut.add_argument("--checkpoint", type=Path, required=True)
+    cut.add_argument("--chosen", type=Path, required=True)
+    cut.add_argument("--samples", type=Path, required=True)
+    cut.add_argument("--output-dir", type=Path, required=True)
+    cut.add_argument("--per-group", type=int, default=250)
+    reduce = commands.add_parser("reduce", help="write one arm's inputs")
+    reduce.add_argument("--inputs-dir", type=Path, required=True)
+    reduce.add_argument("--removed", type=Path, required=True)
+    reduce.add_argument("--arm", choices=ARMS, required=True)
+    reduce.add_argument("--output-dir", type=Path, required=True)
+    rank = commands.add_parser("rank", help="rank the planned predictions with a retrained model")
+    rank.add_argument("--inputs-dir", type=Path, required=True, help="the whole graph, whatever the model was trained on")
+    rank.add_argument("--run-dir", type=Path, required=True)
+    rank.add_argument("--chosen", type=Path, required=True)
+    rank.add_argument("--plan", type=Path, required=True)
+    rank.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "describe":
         describe_edges(args.inputs_dir, args.ranks, args.output_dir / f"edges-{args.shard}.npz", args.shard, args.shards)
@@ -280,6 +398,15 @@ def main(argv: list[str] | None = None) -> None:
         print(len(chosen["src"]), {name: len(pair[0]) for name, pair in samples["matched"].items()})
     elif args.command == "measure":
         measure(args.inputs_dir, args.checkpoint, args.chosen, args.output_dir / f"measure-{args.shard}.json", args.shard, args.shards)
+    elif args.command == "plan":
+        plan_removals(args.inputs_dir, args.checkpoint, args.chosen, args.samples, args.output_dir, args.per_group)
+    elif args.command == "reduce":
+        with np.load(args.removed) as z:
+            write_reduced_inputs(args.inputs_dir, z[args.arm], args.output_dir)
+    elif args.command == "rank":
+        from cleangat.evaluate import best_checkpoint
+
+        rank_chosen(args.inputs_dir, best_checkpoint(args.run_dir), args.chosen, args.plan, args.output)
 
 
 if __name__ == "__main__":

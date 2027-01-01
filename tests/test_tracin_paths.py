@@ -82,3 +82,47 @@ def test_matched_samples_agree_on_relation_and_connectedness():
     for name, (under, other) in samples["matched"].items():
         assert len(under) == len(other) == 50 == len(set(under)) and (cell[under] == cell[other]).all()
         assert (group[under] <= 1).all() and (group[other] == list(tp.GROUPS).index(name)).all()
+
+
+def test_each_arm_cuts_equally_many_neighbours_and_only_path_arms_cut_paths():
+    far = lambda nodes, scores: me.Side(np.array(nodes), np.array(scores, dtype=float), np.zeros(len(nodes), dtype=int))
+    head, tail = far([2, 3, 4, 5, 6], [5, 4, 3, 2, 1]), far([7, 3, 2, 8], [9, 8, 1, 0])
+    near_s, near_o = np.isin(np.arange(10), head.far), np.isin(np.arange(10), tail.far)
+    found = tp.removal_nodes(head, tail, near_s, near_o, 1, np.random.default_rng(0))
+    assert found["path"][0].tolist() == [3] and found["other"][0].tolist() == [4] and found["other"][1].tolist() == [7]
+    found = tp.removal_nodes(head, tail, near_s, near_o, 10, np.random.default_rng(0))
+    assert all(len(a) == len(b) == 2 for a, b in found.values())
+    assert not set(np.concatenate([*found["other"], *found["random"]]).tolist()) & {2, 3}
+    assert tp.removal_nodes(far([4], [1]), far([7], [1]), np.isin(np.arange(10), [4]), np.isin(np.arange(10), [7]), 1, np.random.default_rng(0)) is None
+
+
+def test_plan_reduce_retrain_and_rank_run_end_to_end(inputs_dir, tmp_path):
+    import json
+
+    from cleangat import kge
+    from cleangat.graph_lookalikes import load_triples
+
+    valid = load_triples(inputs_dir)["valid"]
+    n = len(valid)
+    np.savez(tmp_path / "chosen.npz", src=valid.src, rel=valid.rel, dst=valid.dst)
+    (tmp_path / "samples.json").write_text(json.dumps({"group": {"low": list(range(n))}}))
+    train = lambda inputs, out: kge.train_kge(kge.KGEConfig(inputs, out, dim=4, epochs=1, batch_size=64, device="cpu", eval_candidates=10))
+    train(inputs_dir, tmp_path / "whole")
+    checkpoint = next((tmp_path / "whole").glob("*.pt"))
+    tp.main(["plan", "--inputs-dir", str(inputs_dir), "--checkpoint", str(checkpoint), "--chosen", str(tmp_path / "chosen.npz"), "--samples", str(tmp_path / "samples.json"),
+             "--output-dir", str(tmp_path / "plan"), "--per-group", "5"])
+    plan = json.loads((tmp_path / "plan/plan.json").read_text())
+    assert len(plan) == 5 and all(set(p["edges_cut"]) == set(tp.ARMS) for p in plan)
+    tp.main(["reduce", "--inputs-dir", str(inputs_dir), "--removed", str(tmp_path / "plan/removed.npz"), "--arm", "path1", "--output-dir", str(tmp_path / "reduced")])
+    before, after = load_triples(inputs_dir), load_triples(tmp_path / "reduced")
+    assert len(before["train"]) - len(after["train"]) == len(np.load(tmp_path / "plan/removed.npz")["path1"]) > 0 and len(after["valid"]) == n
+    # the best path of the first prediction is gone
+    p = plan[0]
+    s, o, x = int(valid.src[p["index"]]), int(valid.dst[p["index"]]), p["best_path"]
+    pairs = {tuple(sorted(e)) for e in zip(after["train"].src.tolist(), after["train"].dst.tolist())}
+    assert tuple(sorted((s, x))) not in pairs and tuple(sorted((o, x))) not in pairs
+    train(tmp_path / "reduced", tmp_path / "retrained")
+    tp.main(["rank", "--inputs-dir", str(inputs_dir), "--run-dir", str(tmp_path / "retrained"), "--chosen", str(tmp_path / "chosen.npz"), "--plan", str(tmp_path / "plan/plan.json"),
+             "--output", str(tmp_path / "ranks.npz")])
+    with np.load(tmp_path / "ranks.npz") as z:
+        assert z["ranks"].shape == (5, 2) and np.isfinite(z["score"]).all()
