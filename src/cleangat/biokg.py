@@ -80,6 +80,16 @@ def describe(asked: dict, values: dict[str, np.ndarray], edges: np.ndarray) -> d
     return out
 
 
+def by_closeness(asked: dict) -> list[dict]:
+    """How often near-copies at the kept end single out the right answer, by the similarity of the closest one that has it."""
+    closest, wrong, uniform = asked["closest"], backed_as_strongly(asked), asked["uniform"][:, None]
+    rows = []
+    for low in (0.5, 0.6, 0.7, 0.8, 0.9):
+        where = uniform & (closest >= low) & (closest < (low + 0.1 if low < 0.9 else np.inf))
+        rows.append({"low": low, "questions": int(where.sum()), "singled_out": float((wrong[where] == 0).mean()) if where.any() else None})
+    return rows
+
+
 def degree_pattern(asked: dict, values: dict[str, np.ndarray], edges: np.ndarray) -> dict:
     """RotatE and copying by the degree of the less connected node, and how well that and similarity order the edges."""
     degree, closest = asked["degree"].min(axis=1)[edges], asked["closest"].max(axis=1)[edges]
@@ -94,7 +104,7 @@ def summarise_graph(asked: dict, names: list[str]) -> dict:
     values, uniform = reciprocals(asked), asked["uniform"]
     sampled = np.bincount(asked["rel"], minlength=len(names))
     share = np.bincount(asked["rel"][uniform], minlength=len(names)) / uniform.sum()
-    return {"all": describe(asked, values, uniform), "degree": degree_pattern(asked, values, uniform),
+    return {"all": describe(asked, values, uniform), "degree": degree_pattern(asked, values, uniform), "by_closeness": by_closeness(asked),
             "relations": [{"name": names[r], "share": float(share[r])} | describe(asked, values, asked["rel"] == r) for r in np.flatnonzero(sampled >= MIN_SAMPLED)]}
 
 

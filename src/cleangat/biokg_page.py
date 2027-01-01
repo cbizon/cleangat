@@ -8,7 +8,7 @@ import numpy as np
 
 from cleangat.findings import GRAPHS
 from cleangat.relation_scores import rank_correlation
-from cleangat.synthesis import BLUE, GREY, INK, MUTED, ORANGE, _save, _style, _title
+from cleangat.synthesis import BLUE, GREY, INK, MUTED, ORANGE, PURPLE, _save, _style, _title
 
 LIGHT = "#a9c8f0"
 # wrong answers backed at least as strongly as the right one: none is what one hopes for, and the rest get darker with their number
@@ -92,7 +92,7 @@ def figure_functions(summary: dict, cuts: dict, out: Path) -> None:
     ways = (("copying", "Copying", INK), ("near", "Near-copies only", GREY), ("answer", "Copying at the answer's end", LIGHT), ("both_near", "Near-copies only, both ends", BLUE), ("rotate", "RotatE", ORANGE))
     _bars(axes[0], [("Specific term kept,\ngeneral term asked for", by_end["less connected"]), ("General term kept,\nspecific term asked for", by_end["more connected"])], ways, 0.75)
     _title(axes[0], "All sampled function-function edges")
-    graphs = (("functions", "Nothing cut", GREY), ("functions_others_cut", "Other edges cut", LIGHT), ("functions_paths_cut", "Two-step paths cut", ORANGE))
+    graphs = (("functions", "Nothing cut", "#d9d9d9"), ("functions_others_cut", "Other edges cut", "#b39ddb"), ("functions_paths_cut", "Two-step paths cut", PURPLE))
     rotate = lambda graph: float(np.mean([v for key, v in cuts["graphs"][graph]["mrr"].items() if key.startswith("rotate_seed")]))
     groups = [("RotatE", {g: rotate(g) for g, *_ in graphs}), ("Near-copies only,\nboth ends", {g: cuts["graphs"][g]["mrr"]["both_near"] for g, *_ in graphs})]
     _bars(axes[1], groups, graphs, 0.75)
@@ -142,11 +142,11 @@ def figure_linked(linked: dict, out: Path) -> None:
 
 
 def figure_side_effects(variants: dict, out: Path) -> None:
-    """The side-effect graphs with one thing changed in each, as how many times better than guessing each method does."""
+    """The side-effect graphs with one thing changed in each, and every method's MRR on it beside guessing."""
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(figsize=(13, 4))
-    names = {"drugs": "As in the benchmark:\n37 relations, every relation\nof a pair hidden together", "drugs_by_edge": "37 relations, each\nhidden by itself", "drugs_merged": "One relation\nin place of 37",
+    names = {"drugs": "As tested:\n37 relations, every relation\nof a pair hidden together", "drugs_by_edge": "37 relations, each\nhidden by itself", "drugs_merged": "One relation\nin place of 37",
              "drugs_merged_shuffled": "One relation, partners\nexchanged at random"}
     series = (("guessing", "Guessing", "#d9d9d9"), ("popular", "Number of edges only", GREY), ("copying", "Copying", INK), ("distmult", "DistMult", "#00b894"), ("rotate", "RotatE", ORANGE))
     _bars(ax, [(label, variants[key]["mrr"]) for key, label in names.items()], series, max(max(variants[key]["mrr"].values()) for key in names) * 1.15)

@@ -50,6 +50,9 @@ def test_summary_parts_add_up_to_the_whole(graph, monkeypatch):
     out = summarise_graph(asked, NAMES)
     whole, n = out["all"], asked["uniform"].sum()
     assert whole["edges"] == n and sum(r["edges"] for r in out["relations"]) == n
+    questions_near = sum(row["questions"] for row in out["by_closeness"])
+    singled = sum(row["questions"] * row["singled_out"] for row in out["by_closeness"] if row["questions"])
+    assert questions_near == whole["questions_near"] and singled / questions_near == pytest.approx(whole["wrong_backed_as_strongly"]["bands"][0])
     share = whole["near_copy_share"]
     for method in ("rotate", "copying", "both_near"):
         parts = share * whole["mrr_near"][method] + (1 - share) * (whole["mrr_far"][method] if share < 1 else 0)
