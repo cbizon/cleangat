@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from cleangat.features import load_relation_names
 from cleangat.middle_edge import CONTROLS
 from cleangat.middle_edge_page import bootstrap_mean
 from cleangat.synthesis import BLUE, GREY, GRID, INK, MUTED, ORANGE, _save, _style, _title
@@ -99,6 +100,21 @@ def summarise(rows: list[dict], samples: dict, seed: int = 0) -> dict:
     for name, (a, b) in samples["matched"].items():
         a, b = np.array(a), np.array(b)
         out["matched"][name] = {"under": describe(table, a, rng), "other": describe(table, b, rng), "difference": paired(table, a, b, rng)}
+    return out
+
+
+def by_relation(rows: list[dict], matched: dict, names: list[str], least: int = 20) -> dict:
+    """For each relation with ``least`` matched pairs or more: how often a path is returned on either side of the pairs, and how far above equally connected nodes."""
+    table, relation = columns(rows), np.array([r["r"] for r in rows])
+    out = {}
+    for name, (a, b) in matched.items():
+        a, b = np.array(a), np.array(b)
+        out[name] = []
+        for r in np.unique(relation[a]):
+            m = relation[a] == r
+            if m.sum() >= least:
+                out[name].append({"relation": names[r], "pairs": int(m.sum())} | {
+                    f"{side}_{measure}": float(np.nanmean(table[measure][index[m]])) for side, index in (("under", a), ("other", b)) for measure in ("returned", "paths_above_degree", "two_step_exists")})
     return out
 
 
@@ -225,7 +241,7 @@ def figure_exists(summary: dict, out: Path) -> None:
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(figsize=(6.6, 4.2))
-    for i, (measure, colour, label, marker) in enumerate((("two_step_exists", BLUE, "The prediction", "o"), ("others_two_step", GREY, "Same start, a wrong answer\nas well connected", "s"))):
+    for i, (measure, colour, label, marker) in enumerate((("two_step_exists", BLUE, "The prediction", "o"), ("others_two_step", GREY, "A wrong answer, as well connected", "s"))):
         _points(ax, np.arange(len(GROUPS)) + (i - 0.5) * 0.16, [summary["groups"][g][measure] for g in GROUPS], colour, label, marker)
     _groups_axis(ax)
     ax.set_ylim(0, 1)
@@ -245,7 +261,7 @@ def figure_diffuse(summary: dict, out: Path) -> None:
         ax.vlines(x, 1, values, color=BLUE, lw=2)
         ax.plot(x, values, "o", ms=9, color=BLUE)
         for a, v in zip(x, values):
-            ax.annotate(f"{v:,.0f}", (a, v), xytext=(0, 8), textcoords="offset points", ha="center", fontsize=10, color=INK)
+            ax.annotate(f"{v:,.0f}" if v >= 10 else f"{v:.2g}", (a, v), xytext=(0, 8), textcoords="offset points", ha="center", fontsize=10, color=INK)
         ax.set_yscale("log")
         ax.set_ylim(1, 10_000)
         _style(ax)
@@ -278,11 +294,14 @@ def figure_retraining(result: dict, out: Path) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Summary and figures for docs/pilot/tracin-paths.md")
     parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--inputs-dir", type=Path, required=True)
     parser.add_argument("--shards", type=int, default=64)
     parser.add_argument("--figures-dir", type=Path, required=True)
     args = parser.parse_args(argv)
     rows = load_measures(args.data_dir / "measure", args.shards)
-    summary = summarise(rows, json.loads((args.data_dir / "samples.json").read_text()))
+    samples = json.loads((args.data_dir / "samples.json").read_text())
+    summary = summarise(rows, samples)
+    summary["by_relation"] = by_relation(rows, samples["matched"], load_relation_names(args.inputs_dir))
     summary["shapes"] = shapes(json.loads((args.data_dir / "top_edges.json").read_text()), rows)
     summary["retraining"] = retraining(args.data_dir / "removal")
     (args.data_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")

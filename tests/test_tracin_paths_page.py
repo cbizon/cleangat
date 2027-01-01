@@ -70,13 +70,13 @@ def test_shapes_count_only_paths_within_the_prediction_s_own_top():
     assert found["n"] == 2 and found["returned"] == 1 and found["passed along"] == 1
 
 
-def test_page_writes_its_summary_and_every_figure(tmp_path):
+def test_page_writes_its_summary_and_every_figure(inputs_dir, tmp_path):
     from cleangat.tracin_paths import GROUPS
 
     data, figures = tmp_path / "data", tmp_path / "figures"
     for folder in (data / "measure", data / "removal", figures):
         folder.mkdir(parents=True)
-    rows = [_row(0.01 * i) | {"other_objects": {"two_step": 0.1}} for i in range(8)]
+    rows = [_row(0.01 * i) | {"other_objects": {"two_step": 0.1}, "r": 0} for i in range(8)]
     for shard in range(2):
         (data / f"measure/measure-{shard}.json").write_text(json.dumps(rows[shard::2]))
     (data / "samples.json").write_text(json.dumps({"group": {g: [i, i + 4] for i, g in enumerate(GROUPS)}, "matched": {"middle": [[0, 1], [2, 3]], "high": [[4, 5], [6, 7]]}}))
@@ -86,6 +86,12 @@ def test_page_writes_its_summary_and_every_figure(tmp_path):
     for arm in ("full", *ARMS):
         for s in (1, 2, 3):
             np.savez(data / f"removal/ranks-{arm}-{s}.npz", index=np.arange(4), ranks=np.ones((4, 2)), score=np.zeros(4))
-    page.main(["--data-dir", str(data), "--shards", "2", "--figures-dir", str(figures)])
-    assert set(json.loads((data / "summary.json").read_text())) == {"groups", "groups_with_path", "groups_connected", "matched", "shapes", "retraining"}
+    page.main(["--data-dir", str(data), "--inputs-dir", str(inputs_dir), "--shards", "2", "--figures-dir", str(figures)])
+    assert set(json.loads((data / "summary.json").read_text())) == {"groups", "groups_with_path", "groups_connected", "matched", "by_relation", "shapes", "retraining"}
     assert len(list(figures.glob("*.png"))) == 4
+
+
+def test_by_relation_keeps_only_relations_with_enough_pairs():
+    rows = [_row(0.05) | {"r": 0}, _row(0.0) | {"r": 0}, _row(0.05) | {"r": 1}, _row(0.05) | {"r": 1}]
+    found = page.by_relation(rows, {"high": [[0, 0, 2], [1, 1, 3]]}, ["a", "b"], least=2)["high"]
+    assert len(found) == 1 and found[0]["relation"] == "a" and found[0]["under_returned"] == 1 and found[0]["other_returned"] == 0
