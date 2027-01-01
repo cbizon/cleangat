@@ -40,15 +40,15 @@ def results(tmp_path):
             files[f"sae_agreement-{nodes}-{size}"] = {"pairs": [{"matched": rng.random(UNITS).tolist()} for _ in range(4)]}
     folder = tmp_path / "results"
     for name, content in files.items():
-        path = folder / ("gat" if "checkpoint" in name or "random_init" in name else "clean") / f"{name}.json"
+        path = folder / "clean" / f"{name}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(content))
     return folder
 
 
 def labelled():
-    return {"units": [{"model": model, "kind": kind, "channel": i, "added_r2": 0.1 * i, "precision": {"positive": {"precision_at_top": 0.2 * i}, "negative": {"precision_at_top": 0.3}} if i else {}}
-                      for model, kind, _, _ in page.LABELLED for i in range(3)]}
+    return {"units": [{"model": model, "kind": kind, "channel": 10 * n + i, "source_channel": i, "added_r2": 0.1 * i, "precision": {"positive": {"precision_at_top": 0.2 * i}, "negative": {"precision_at_top": 0.3}} if i else {}}
+                      for n, (model, kind, _, _) in enumerate(page.LABELLED) for i in range(3)]}
 
 
 def test_a_label_is_scored_at_its_better_end_and_one_without_a_rule_at_zero():
@@ -59,11 +59,18 @@ def test_a_label_is_scored_at_its_better_end_and_one_without_a_rule_at_zero():
 
 
 def test_every_figure_is_drawn(results, tmp_path):
-    (tmp_path / "key").mkdir()
-    (tmp_path / "key" / "scores_fit.json").write_text(json.dumps(labelled()))
-    (tmp_path / "key" / "lipids.json").write_text(json.dumps({"0": 0.1, "1": 0.9, "2": 0.4}))
-    page.main(["--results-dir", str(results), "--figures-dir", str(tmp_path / "figures"), "--positions-page", str(tmp_path / "positions.md"), "--label-keys", str(tmp_path / "key"), str(tmp_path / "key")])
+    (tmp_path / "pass-key").mkdir()
+    (tmp_path / "pass-key" / "key.json").write_text(json.dumps({"features": {"trained": [7, 8, 9], "untrained": [4, 5, 6]}}))
+    (tmp_path / "pass" / "labels" / "batch1").mkdir(parents=True)
+    for unit in labelled()["units"]:
+        text = {"positive": {"text": "high | nodes"}, "negative": None}
+        (tmp_path / "pass" / "labels" / "batch1" / f"L1_C{unit['channel']:03d}.json").write_text(json.dumps(text))
+    (tmp_path / "pass-key" / "scores_fit.json").write_text(json.dumps(labelled()))
+    (tmp_path / "pass-key" / "lipids.json").write_text(json.dumps({str(u["channel"]): 0.9 if u["channel"] % 10 == 1 else 0.1 for u in labelled()["units"]}))
+    page.main(["--results-dir", str(results), "--figures-dir", str(tmp_path / "figures"), "--positions-page", str(tmp_path / "positions.md"), "--label-keys", str(tmp_path / "pass-key"), "--labels-page", str(tmp_path / "labels.md")])
     assert {path.stem for path in (tmp_path / "figures").iterdir()} == {*page.FIGURES, "distmult-vectors-labels"}
+    written = (tmp_path / "labels.md").read_text()
+    assert "# The 12 blind labels" in written and written.count("high / nodes") == 12 and written.count("| yes |") == 4 and "direction 9" in written and "no explanation found" in written
     rows = [line for line in (tmp_path / "positions.md").read_text().splitlines() if line.startswith("| ") and line[2].isdigit()]
     assert len(rows) == UNITS and all(row.count("|") == 7 for row in rows)
     lost = [float(row.split("|")[2]) for row in rows]

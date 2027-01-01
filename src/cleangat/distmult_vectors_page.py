@@ -1,7 +1,7 @@
 """The figures of docs/pilot/distmult-vectors.md, drawn from what ``cleangat.distmult_vectors_run`` wrote to ``data/distmult_vectors/``.
 
 ``clean/`` holds the model trained without the leak and is what the page reports. ``leaky/`` and ``leaky_short/`` hold the
-same measurements of models trained with it, and ``gat/`` those of the two GATs trained with it, which the page does not draw.
+same measurements of models trained with it, and ``gat/`` those of two GATs trained with it, which the page does not draw.
 
 The page's text is written by hand from the same files.
 """
@@ -17,9 +17,10 @@ from cleangat.synthesis import BLUE, GREEN, GREY, GRID, INK, MUTED, ORANGE, PINK
 BASES = {"positions": ("DistMult positions", ORANGE, "-"), "random": ("Rotated DistMult", GREY, "--"), "principal": ("Principal directions", BLUE, "-")}
 CONCEPT_SETS = (  # file, set, label, colour
     ("distmult", "units", "DistMult\npositions", ORANGE), ("distmult", "random", "Rotated\nDistMult", GREY), ("distmult", "shuffled within type", "DistMult positions,\nnodes shuffled\nwithin type", GREY),
-    ("distmult_untrained", "units", "Untrained\nDistMult", GREY), ("plain-checkpoint_epoch_0005", "units", "Plain GAT\nchannels", BLUE), ("plain-checkpoint_epoch_0005", "random", "Rotated\nplain GAT", GREY),
-    ("plain-random_init_seed_0", "units", "Plain GAT\nuntrained", GREY), ("residual_layernorm-checkpoint_epoch_0012", "units", "Residual GAT\nchannels", BLUE),
-    ("residual_layernorm-checkpoint_epoch_0012", "random", "Rotated\nresidual GAT", GREY), ("residual_layernorm-random_init_seed_0", "units", "Residual GAT\nuntrained", GREY))
+    ("distmult_untrained", "units", "Untrained\nDistMult", GREY),
+    ("gat-trained", "units", "GAT on text,\nchannels", BLUE), ("gat-trained", "random", "Rotated\nGAT on text", GREY), ("gat-untrained", "units", "Untrained\nGAT on text", GREY),
+    ("text_free_L3-trained", "units", "GAT on text and\nfree vectors,\nchannels", BLUE), ("text_free_L3-trained", "random", "Rotated GAT\non text and\nfree vectors", GREY),
+    ("text_free_L3-untrained", "units", "Untrained GAT\non text and\nfree vectors", GREY))
 STRONGEST = 200
 SPARSITY = (8, 16, 32, 64)
 SIZES = (1024, 4096)
@@ -171,7 +172,7 @@ def figure_concepts(results: dict, out: Path) -> None:
     """The best node set for every unit, beside its controls, for DistMult and both GATs."""
     import matplotlib.pyplot as plt
 
-    sets = [entry for entry in CONCEPT_SETS if f"concepts_{entry[0]}" in results]  # the GATs are drawn once they have been measured
+    sets = [entry for entry in CONCEPT_SETS if f"concepts_{entry[0]}" in results]  # a model that has not been measured is left out
     fig, axes = plt.subplots(2, 1, figsize=(3 + 1.1 * len(sets), 8), sharex=True)
     for ax, (which, title) in zip(axes, (("all", "Every node"), ("one_per_family", "One node per near-duplicate family"))):
         strips(ax, [(label, np.array(results[f"concepts_{file}"]["sets"][name][which]["kappa"]), colour, lipid_end(results[f"concepts_{file}"]["sets"][name]) > 0.5) for file, name, label, colour in sets], np.random.default_rng(0))
@@ -326,6 +327,7 @@ def figure_sae_units(results: dict, out: Path, k: int = 32) -> None:
     ax.legend(frameon=False, fontsize=8, loc="upper center", bbox_to_anchor=(0.4, -0.17))
     _style(ax, "x")
     _title(ax, "Found again in another run")
+    lipid_key(fig)
     _save(fig, out)
 
 
@@ -411,14 +413,14 @@ def figure_labels(records: list[dict], out: Path) -> None:
     import matplotlib.pyplot as plt
 
     found = label_scores(records)
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5.4))
     for ax, measure, title in ((axes[0], "added", "Share of the unit's variation the label explains beyond node type"), (axes[1], "precision", "Share of the label's top picks that are in the unit's strongest 1%")):
         for x, (model, kind, _, colour) in enumerate(LABELLED):
             order = np.argsort(found[model, kind][measure])
             values, pink = found[model, kind][measure][order], found[model, kind]["lipid"][order]
-            across = x + np.linspace(-0.3, 0.3, len(values))
+            across = x + np.linspace(-0.4, 0.4, len(values))
             for chosen, shade in ((~pink, colour), (pink, PINK)):
-                ax.scatter(across[chosen], values[chosen], s=26, color=shade, edgecolor="white", linewidth=0.5, zorder=3)
+                ax.scatter(across[chosen], values[chosen], s=13, color=shade, linewidth=0, alpha=0.85, zorder=3)
             middle = float(np.median(values))
             ax.plot([x - 0.36, x + 0.36], [middle, middle], color=INK, linewidth=2, zorder=4)
             ax.annotate(f"{middle:.2f}", (x + 0.36, middle), xytext=(3, -3), textcoords="offset points", fontsize=9, color=INK)
@@ -439,6 +441,44 @@ def load_labels(folders: list[Path]) -> list[dict]:
         lipid = json.loads((folder / "lipids.json").read_text())
         records += [r | {"lipid": lipid[str(r["channel"])]} for r in json.loads((folder / "scores_fit.json").read_text())["units"]]
     return records
+
+
+LABEL_PAGE = (("distmult", "channel", "DistMult positions"), ("distmult", "rotated", "Rotated DistMult"), ("autoencoder", "channel", "Autoencoder directions"),
+              ("autoencoder", "random_init", "Directions of the untrained autoencoder"))
+
+
+def labels_page(folders: list[Path]) -> str:
+    """Every label in the labeller's words with its scores, best explained first within each kind. ``folders`` are the passes' key folders; labels are beside them."""
+    rows = []
+    for folder in folders:
+        written = {int(path.stem[-3:]): json.loads(path.read_text()) for path in folder.with_name(folder.name.removesuffix("-key")).rglob("labels/batch*/L1_C*.json")}
+        features = json.loads((folder / "key.json").read_text())["features"]
+        rows += [(r, written[r["channel"]], features) for r in load_labels([folder])]
+    lines = [f"# The {len(rows)} blind labels", "",
+             "*Generated by `python -m cleangat.distmult_vectors_page`. Supplement to [reading DistMult's vectors](distmult-vectors.md), which says how the units were drawn, labelled and",
+             "scored. The text is the labellers' own.*", "",
+             "A unit has a high end and a low end, and a label can describe either or both. Autoencoder directions are zero at most nodes, so they have a high end only.", "",
+             "- **Explained**: the share of the unit's variation the label's rule explains beyond node type, on nodes the labeller did not see.",
+             "- The percentage after a description is the share of the rule's top picks that are really in the unit's strongest 1% at that end. Guessing gives 1%.",
+             "- **Lipid**: yes when more than half of the 200 strongest nodes at an end are lipid pathways or lipid chemicals.", ""]
+    for model, kind, title in LABEL_PAGE:
+        mine = sorted((row for row in rows if (row[0]["model"], row[0]["kind"]) == (model, kind)), key=lambda row: -row[0]["added_r2"])
+        lines += [f"## {title}", "", "| Unit | Explained | Lipid | High end | Low end |", "|---|---|---|---|---|"]
+        for record, label, features in mine:
+            source = record["source_channel"]
+            name = "mixture" if kind == "rotated" else f"position {source}" if model == "distmult" else f"direction {features['trained' if kind == 'channel' else 'untrained'][source]}"
+
+            def end(which: str) -> str:
+                if model == "autoencoder" and which == "negative":
+                    return "none (zero there)"
+                if not label.get(which):
+                    return "no explanation found"
+                precision = (record["precision"].get(which) or {}).get("precision_at_top")
+                return " ".join(label[which]["text"].replace("|", "/").split()) + (f" ({precision:.0%})" if precision is not None else "")
+
+            lines.append(f"| {name} | {record['added_r2']:.1%} | {'yes' if record['lipid'] > 0.5 else ''} | {end('positive')} | {end('negative')} |")
+        lines.append("")
+    return "\n".join(lines)
 
 
 FIGURES = {
@@ -463,6 +503,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--label-keys", type=Path, nargs="+", default=[Path("data/labels/distmult_clean-key"), Path("data/labels/distmult_clean2-key")],
                         help="each labelling pass's key folder, with scores_fit.json and lipids.json")
     parser.add_argument("--positions-page", type=Path, default=Path("docs/pilot/distmult-vectors-positions.md"))
+    parser.add_argument("--labels-page", type=Path, default=Path("docs/pilot/distmult-vectors-labels.md"))
     args = parser.parse_args(argv)
     import matplotlib
 
@@ -474,6 +515,7 @@ def main(argv: list[str] | None = None) -> None:
         FIGURES[name](results, args.figures_dir / f"{name}.png")
         print(f"wrote {args.figures_dir / name}.png", flush=True)
     figure_labels(load_labels(args.label_keys), args.figures_dir / "distmult-vectors-labels.png")
+    args.labels_page.write_text(labels_page(args.label_keys))
     args.positions_page.write_text(position_page(results["scores_seed0"], results["concepts_distmult"]))
     print(f"wrote {args.positions_page}", flush=True)
 

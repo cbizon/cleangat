@@ -279,7 +279,7 @@ def test_labelled_directions_are_swapped_for_what_their_labels_predict(checkpoin
         (labels / f"L1_C{unit.index:03d}.json").write_text(json.dumps(label))
     run.main(argv)
     found = json.loads((tmp_path / "rewrite.json").read_text())
-    assert len(found["directions"]) == 3 and found["of"] == 12 and set(found["swapped"]) == {"as rebuilt", "label", "type", "shuffled", "mean"}
+    assert len(found["directions"]) == 3 and found["of"] == 12 and set(found["swapped"]) == {"as rebuilt", "mean", "none", "label", "type", "shuffled", "label, nodes only", "type, nodes only", "shuffled, nodes only"}
     nodes, weights = dv.normalise(*dv.load_vectors(checkpoints[0]))
     x, length = sae.unit_length(nodes)
     rebuilt = sae.encode(sae.load_sae(tmp_path / "s20.pt")[0], x)[1] * length

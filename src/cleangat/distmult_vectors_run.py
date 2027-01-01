@@ -410,6 +410,11 @@ def label_rewrite(args: argparse.Namespace) -> None:
     prediction dealt out again among nodes of the same type; or the
     direction's mean at every node, which takes away what it says about nodes.
     Only labels of trained directions are used.
+
+    A direction is at 0 for most nodes, while a fitted rule gives every node a
+    little. So each of the first three is also tried as a choice of nodes: as
+    many as the direction is really on at, the ones predicted highest, all at
+    its average amount where it is on (``nodes only``). Ties are broken at random.
     """
     from cleangat.features import build_graph_facts
     from cleangat.replace import fit_mask
@@ -425,7 +430,7 @@ def label_rewrite(args: argparse.Namespace) -> None:
     x, length = unit_length(nodes)
     code, rebuilt = encode(sae, x)
     code = code.tocsc()
-    amounts = {name: [] for name in ("as rebuilt", "label", "type", "shuffled", "mean")}
+    amounts = {name: [] for name in ("as rebuilt", "mean", "none", *(f"{name}{how}" for how in ("", ", nodes only") for name in ("label", "type", "shuffled")))}
     chosen = []
     for key_path, labels in zip(args.keys, args.labels, strict=True):
         key = json.loads(key_path.read_text())
@@ -441,6 +446,11 @@ def label_rewrite(args: argparse.Namespace) -> None:
             prediction, by_type = predict(json.loads(found[0].read_text()), facts, z, fit).values, type_values(facts, z, fit)
             swaps = {"label": prediction, "type": by_type, "shuffled": shuffled_within_type(prediction, by_type, types, np.random.default_rng([0, feature])), "mean": np.zeros(len(z))}
             amounts["as rebuilt"].append(true)
+            amounts["none"].append(np.zeros(len(true)))
+            on, rng = int((true > 0).sum()), np.random.default_rng([1, feature])
+            for name in ("label", "type", "shuffled"):
+                picked = np.lexsort((rng.random(len(true)), -swaps[name]))[:on]
+                amounts[f"{name}, nodes only"].append(np.where(np.isin(np.arange(len(true)), picked), true[true > 0].mean(), 0.0))
             for name, values in swaps.items():
                 amounts[name].append(np.clip(values * unit["std"] + unit["mean"], 0, None))  # an amount is never negative
             chosen.append(feature)

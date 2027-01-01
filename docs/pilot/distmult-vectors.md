@@ -1,20 +1,25 @@
 # Reading DistMult's vectors
 
-*31 December 2026. MRR, near-duplicate and the training setup are defined in
+*1 January 2027. MRR, near-duplicate and the training setup are defined in
 [what we learned](../what-we-learned.md).*
 
-We gave blind labellers 40 units taken from a trained DistMult and asked them to say
-what each one responds to. Ten were single positions of its vectors, ten were
-random mixtures of positions, ten were directions found by a sparse autoencoder,
-and ten were directions of the same autoencoder before training. We then scored
-every description on nodes the labellers had not seen.
+We gave blind labellers 400 units taken from a trained DistMult and asked them to
+say what each one responds to: 100 single positions of its vectors, 100 random
+mixtures of positions, 100 directions found by a sparse autoencoder, and 100
+directions of the same autoencoder before training. We scored every description
+on nodes the labellers had not seen.
 
-Descriptions of the autoencoder's directions explained more than those of the
-untrained autoencoder: 8% of a typical unit's variation beyond what node type
-explains, against 1%. Descriptions of single positions did no better than those
-of random mixtures: 2% against 3%. So a person can say something true about
-many of the autoencoder's directions, and DistMult's own positions are not
-special in that way, even though the model depends on them completely.
+Descriptions of the autoencoder's directions explained 7% of a typical unit's
+variation beyond what node type explains, against 2% before training. The
+typical figure hides a wide spread: 27 of the 100 passed 15%, and the best
+reached 77%. Descriptions of DistMult's own positions did no better than those
+of random mixtures, 3% against 4%, and the ones that did best were all about
+lipids.
+
+So a person can say what about a quarter of the autoencoder's directions are, and
+cannot say what DistMult's positions are. The descriptions are still loose. When
+we put them into the model in place of the directions they describe, it did worse
+than with those directions removed.
 
 ## The model and the units
 
@@ -74,15 +79,20 @@ Everything below uses 1,024 directions, 32 per node, trained on every node.
 
 ## Labelling the units
 
-We drew ten units of each of the four kinds at random. Autoencoder directions were
-drawn from those used by at least 500 nodes. The 40 were shuffled, numbered and
-split among five separate agent sessions (Opus 5.0), eight each. A labeller got
-a dossier for each unit listing its 200 strongest nodes at each end with their
-names, types and connections, and could test ideas against half of the nodes. It
-wrote what the unit responds to in words, and the same claim as a rule that can
-be computed for every node, or said that nothing explained it. Labellers knew
-that some units were controls, but not which. This is the procedure we used for
-GAT channels, in the [labelling guide](../labelling-guide.md).
+We drew 100 units of each of the four kinds at random, taking autoencoder
+directions from those used by at least 500 nodes. They were shuffled, numbered
+and split among 50 separate agent sessions (Opus 5.0), eight each. A labeller
+got a dossier for each unit listing its 200 strongest nodes at each end with
+their names, types and connections, and could test ideas against half of the
+nodes. It wrote what the unit responds to in words, and the same claim as a rule
+that can be computed for every node, or said that nothing explained it.
+Labellers knew that some units were controls, but not which. This is the
+procedure we used for GAT channels, in the
+[labelling guide](../labelling-guide.md).
+
+We labelled 40 units first, then 360 more, and looked at the scores after 40 and
+after 120. We checked the transcripts of all 50 sessions: none had been sent any
+of our conversation, and none of the last 45 opened another labeller's files.
 
 We scored each rule on the other half of the nodes, in two ways. The first is how
 much of the unit's variation the rule explains on top of node type, which every
@@ -90,49 +100,76 @@ label gets for free. The second takes the nodes the rule ranks highest and asks
 what share are really among the unit's strongest 1%, at whichever end the rule
 describes better; guessing would give 1%.
 
-![Scores of the 40 blind labels](figures/distmult-vectors-labels.png)
+![Scores of the 400 blind labels](figures/distmult-vectors-labels.png)
 
-Each dot is one unit and the line is the median. On the first measure the
-autoencoder's directions scored 0.083 and the untrained autoencoder's 0.009. If
-one unit of each kind is picked at random, the trained one scores higher 93% of
-the time, and the difference in medians has a 95% interval of 0.05 to 0.18. On
-the second measure they scored 27% and 14%, with an interval on the difference
-of 1 to 28 points.
+Each dot is one unit and the line is the median. Pink marks a lipid unit, one where
+most of the 200 strongest nodes at an end are lipid pathways or lipid chemicals.
 
-DistMult positions scored 0.020 and rotated DistMult 0.031 on the first measure, and 11%
-and 13% on the second. Neither difference can be told from zero.
-The one position near 100% on the second measure has a rule that names only the
-proteasome genes, about 2% of that position's strongest nodes; a rule is judged
-only on the nodes it names.
+**Autoencoder directions against the untrained autoencoder.** On the first measure
+they scored 0.074 and 0.019. The 95% interval on the difference is 0.03 to 0.07,
+and if one unit of each kind is picked at random the trained one scores higher
+81% of the time. On the second they scored 24% and 12%, with an interval of 7 to
+14 points. 27 trained directions passed 0.15 on the first measure and 4
+untrained ones did. Leaving out the lipid units changes none of this.
 
-The labellers could not tell controls from the rest. Asked to guess, they called 18
-of the 20 controls real.
+**DistMult positions against rotated DistMult.** On the first measure they scored
+0.030 and 0.041, and on the second 13% and 15%. Neither difference can be told
+from zero. Seven of each passed 0.15. About half the positions are lipid units,
+and so are all of the ten best described. Without the lipid units no position
+passes 0.15.
 
-[All 40 labels](distmult-vectors-labels.md) are listed in the labellers' own words,
-including those of the ten positions. These are the ten autoencoder directions,
-shortened.
+Asked to guess, labellers called 99 of the 100 rotated directions real, and 97 of
+the 100 positions. They were a little better at spotting the untrained
+autoencoder, and called 23 of its 100 directions controls.
 
-| What the labeller wrote | Explained beyond node type | Top picks in the strongest 1% |
+These are the ten best-described autoencoder directions.
+[All 400 labels](distmult-vectors-labels.md) are listed in the labellers' own
+words.
+
+| What the labeller wrote, shortened | Explained beyond node type | Top picks in the strongest 1% |
 |---|---|---|
-| Screening compounds that act on serotonin, dopamine, adrenergic, muscarinic or histamine receptors | 0.33 | 35% |
-| Oxidoreductase activities, and the drug-metabolism pathways that run on them | 0.26 | 67% |
-| Phenotypes and diseases that name the body part they affect | 0.15 | 32% |
-| Reactome reactions assigned to a cell compartment | 0.12 | 42% |
-| Compounds that act on dopamine receptors, less so on opioid and sigma receptors | 0.08 | 18% |
-| A series of near-identical sulfonamide screening compounds | 0.08 | 21% |
-| Multi-subunit protein complexes and chromosome structures | 0.08 | 41% |
-| Fatty-acid metabolites and their derivatives | 0.08 | 18% |
-| Patent and screening compounds known only for decreasing a gene's activity | 0.06 | 12% |
-| Genes and diseases with many phenotype annotations | 0.01 | 10% |
+| Well-connected sphingolipids, gangliosides above all | 0.77 | 100% |
+| Compounds that act on the inhibitor-of-apoptosis proteins BIRC2, BIRC3 or XIAP | 0.74 | 79% |
+| Triacylglycerol biosynthesis pathways, highest where the first chain is 22:0 | 0.63 | 41% |
+| Human pathways in Reactome | 0.57 | 71% |
+| Named glycerophospholipids, phosphatidylserines strongest | 0.52 | 39% |
+| Processes, reactions and pathways with a recorded location | 0.50 | 28% |
+| Biological processes that larger processes are built from | 0.49 | 70% |
+| Molecular functions, transporters and channels strongest | 0.48 | 64% |
+| Cardiolipin biosynthesis pathways, graded by their chains | 0.47 | 30% |
+| Triacylglycerol species | 0.46 | 24% |
 
-The labels are true but partial. Even the best explains a third of its unit, and the
-typical one 8%. The comparison rests on ten units of each kind from one
-autoencoder, so it says that the difference is there and not how large it is
-across all 1,024 directions.
+## Putting the labels into the model
+
+If a description captured a direction, the model should run about as well with the
+description in its place. We rewrote every node's vector with the autoencoder,
+then swapped the amounts of the 100 labelled directions, all at once, for what
+their labels' rules predict, and ranked the validation edges. The other 924
+directions were left alone.
+
+A rule gives every node a little of a direction that is really zero at most nodes.
+So we also used each rule only to choose nodes: the direction was given, at its
+average strength, to as many nodes as it is really on at, taking those the rule
+ranks highest. For comparison we did the same with node type alone, and with
+each label's predictions shuffled among nodes of the same type.
+
+| What the 100 directions were replaced with | MRR, predicted amounts | MRR, choice of nodes only |
+|---|---|---|
+| The label | 0.183 | 0.186 |
+| Node type alone | 0.188 | 0.180 |
+| The label, shuffled within node type | 0.185 | 0.180 |
+
+With the real directions the model scores 0.215. With the 100 set to one constant
+it scores 0.196, and with them removed 0.193.
+
+Every replacement is worse than having nothing there. Used as a choice of nodes,
+the labels do a little better than node type or shuffled labels, so they carry
+some of what the model uses. But what they get wrong costs more than what they
+get right.
 
 ## Screening the units against groups of nodes from the graph
 
-*Labelling covers 40 units. To say something about all of them we also ran a rough
+*Labelling covers 400 units. To say something about all of them we also ran a rough
 screen. We made its list of groups ourselves, and it can only find what we put on
 it, so it does not test meaning.*
 
@@ -154,6 +191,22 @@ nodes shuffled among others of the same type.
 
 7 of 256 DistMult positions matched a group, 13 directions of rotated DistMult did,
 and 7 positions did after shuffling. In an untrained DistMult none did.
+
+We ran the same screen on the 256 channels of the final layer of two GATs trained
+on the same edges, each at its best epoch by validation. One reads each node's
+text. The other also learns a vector for each node. Their controls are random
+mixtures of the same channels, and the same GAT before training.
+
+| Units matching a group, of 256 | The model's own units | Rotated | Before training |
+|---|---|---|---|
+| DistMult | 7 | 13 | 0 |
+| GAT on text | 89 | 78 | 62 |
+| GAT on text and learned vectors | 133 | 110 | 61 |
+
+GAT channels match groups far more often than DistMult positions do, but random
+mixtures of the channels do nearly as well, and about 60 match before any
+training. In the second GAT 208 of the 256 channels are lipid units. So in all
+three models a single channel or position is about as good as a random mixture.
 
 ![Autoencoder directions: best group, groups found, and agreement between runs](figures/distmult-vectors-sae-units.png)
 
@@ -182,15 +235,14 @@ whether another training run finds the same ones.
 ## What we do not know
 
 - What the autoencoder directions that match no group are.
-- How the units of a GAT compare. The same screen will be run on the final layer of
-  the GATs when they finish training.
+- Whether an autoencoder on a GAT's layer would find as much as it does here.
 - Whether any of this holds for RotatE, for vectors of other sizes, or for the
   DistMult that also reads each node's text.
 
 ## Files
 
 Results are in `data/distmult_vectors/clean/`, computed by the jobs in
-`slurm/hatteras/distmult-vectors.sh`. Labels are in `data/labels/distmult_clean/`,
-with their key and scores beside it in `distmult_clean-key/`. The code is
+`slurm/hatteras/distmult-vectors.sh`. Labels are in `data/labels/distmult_clean/` and
+`distmult_clean2/`, with their keys and scores beside them in the `-key` folders. The code is
 `cleangat.distmult_vectors`, `cleangat.sae` and `cleangat.node_concepts`, and
 `python -m cleangat.distmult_vectors_page` draws the figures.
