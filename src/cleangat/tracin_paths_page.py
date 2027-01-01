@@ -12,7 +12,8 @@ import numpy as np
 
 from cleangat.middle_edge import CONTROLS
 from cleangat.middle_edge_page import bootstrap_mean
-from cleangat.tracin_paths import ARMS, GROUPS
+from cleangat.synthesis import BLUE, GREY, GRID, INK, MUTED, ORANGE, _save, _style, _title
+from cleangat.tracin_paths import ARMS, GROUPS, TOP
 
 PREFERENCES = ("auc", "auc_relation", "auc_degree", "auc_both")
 
@@ -87,11 +88,14 @@ def summarise(rows: list[dict], samples: dict, seed: int = 0) -> dict:
     rng = np.random.default_rng(seed)
     table = columns(rows)
     exists = np.flatnonzero(table["two_step_exists"] > 0)
-    out = {"groups": {}, "groups_with_path": {}, "matched": {}}
+    # with 20 neighbours or more at each end every top list has its full 10, so none is short enough to hold a path by luck of its size
+    connected = np.flatnonzero(table["least_connected"] >= 2 * TOP + 1)
+    out = {"groups": {}, "groups_with_path": {}, "groups_connected": {}, "matched": {}}
     for name, index in samples["group"].items():
         index = np.array(index)
         out["groups"][name] = describe(table, index, rng)
         out["groups_with_path"][name] = describe(table, np.intersect1d(index, exists), rng)
+        out["groups_connected"][name] = describe(table, np.intersect1d(index, connected), rng)
     for name, (a, b) in samples["matched"].items():
         a, b = np.array(a), np.array(b)
         out["matched"][name] = {"under": describe(table, a, rng), "other": describe(table, b, rng), "difference": paired(table, a, b, rng)}
@@ -128,3 +132,165 @@ def retraining(folder: Path, seeds: tuple[int, ...] = (1, 2, 3), seed: int = 0) 
         entry["seed_noise_mrr"] = float(np.abs(runs["full"]["mrr"][0] - runs["full"]["mrr"][1])[m].mean())
         out[name] = entry
     return out
+
+
+# --------------------------------------------------------------------------- what the returned paths are (decided on after seeing them)
+
+SHAPES = ("passed along", "same kind of edge", "other")
+
+
+def path_shape(r: int, key_s: int, key_o: int) -> str:
+    """What kind of two-step path S - x - O is, for a prediction S -r-> O.
+
+    Keys are relation * 2 + direction, direction 0 when the prediction's own node is the subject. ``passed along``: x already has
+    the predicted edge, to O or from S, so the path copies it from a neighbour (S - x, x -r-> O). ``same kind of edge``: S and O
+    each have the same relation to x, in the same direction, so the path says what they have in common. Otherwise ``other``.
+    """
+    if key_o == 2 * r + 1 or key_s == 2 * r:
+        return "passed along"
+    return "same kind of edge" if key_s == key_o else "other"
+
+
+def shapes(listed: list[dict], rows: list[dict]) -> dict:
+    """Per group, the predictions with a two-step path among the top nodes, and the shape of the best one: that whose worse rank is best."""
+    out = {name: dict.fromkeys(SHAPES, 0) | {"returned": 0, "n": 0} for name in GROUPS}
+    for entry in listed:
+        k = rows[entry["index"]]["k"]
+        group = out[entry["group"]]
+        group["n"] += 1
+        best = [p for p in entry["paths"] if max(p[1], p[2]) < k][:1]
+        for _, _, _, key_s, key_o in best:
+            group["returned"] += 1
+            group[path_shape(entry["r"], key_s, key_o)] += 1
+    return out
+
+
+# --------------------------------------------------------------------------- figures
+
+GROUP_LABELS = {"none": "Nothing\nto copy", "low": "Under 0.1", "middle": "0.3 to 0.7", "high": "Over 0.9"}
+ARM_LABELS = {"path1": "Best path", "other1": "Best neighbours\nnot on a path", "path10": "Up to 10\nbest paths", "other10": "As many best\nneighbours\nnot on a path",
+              "random10": "As many random\nneighbours\nnot on a path"}
+
+
+def _points(ax, x: np.ndarray, entries: list[dict], colour: str, label: str, marker: str = "o", hollow: bool = False) -> None:
+    mean = np.array([e["mean"] for e in entries])
+    error = np.array([[e["mean"] - e["low"] for e in entries], [e["high"] - e["mean"] for e in entries]])
+    ax.errorbar(x, mean, yerr=error, fmt=marker, ms=8, color=colour, mfc="white" if hollow else colour, mew=1.8, elinewidth=1.8, label=label)
+
+
+def _groups_axis(ax) -> None:
+    ax.set_xticks(range(len(GROUPS)), GROUP_LABELS.values())
+    ax.set_xlim(-0.5, len(GROUPS) - 0.5)
+    ax.set_xlabel("Similarity of the closest node to copy from", fontsize=9, color=MUTED)
+
+
+def _matched_axis(ax) -> None:
+    ax.set_xticks([0, 1, 2.6, 3.6], ["Under 0.1", "0.3 to 0.7", "Under 0.1", "Over 0.9"])
+    ax.set_xlim(-0.6, 4.2)
+    ax.axvline(1.8, color=GRID, lw=1)
+    ax.set_xlabel("Two sets of pairs, each alike in relation and connectedness", fontsize=9, color=MUTED)
+
+
+def _matched(summary: dict, measure: str) -> list[dict]:
+    return [summary["matched"][name][side][measure] for name in ("middle", "high") for side in ("under", "other")]
+
+
+MATCHED_X = np.array([0, 1, 2.6, 3.6])
+
+
+def figure_returned(summary: dict, out: Path) -> None:
+    """Two-step paths made wholly of TracIn's top nodes, against the same number of equally connected and of same-relation neighbours."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), sharey=True)
+    series = (("top_paths", ORANGE, "TracIn's top neighbours", "o", False), ("degree_paths", GREY, "Equally connected neighbours", "s", False),
+              ("relation_paths", GREY, "Neighbours by the same relation", "D", True))
+    for i, (measure, colour, label, marker, hollow) in enumerate(series):
+        shift = (i - 1) * 0.16
+        _points(axes[0], np.arange(len(GROUPS)) + shift, [summary["groups"][g][measure] for g in GROUPS], colour, label, marker, hollow)
+        _points(axes[1], MATCHED_X + shift, _matched(summary, measure), colour, label, marker, hollow)
+    _groups_axis(axes[0])
+    _matched_axis(axes[1])
+    _title(axes[0], "All accurate predictions, as they come")
+    _title(axes[1], "Matched pairs")
+    axes[0].set_ylabel("Two-step paths per prediction", fontsize=9, color=MUTED)
+    axes[0].set_ylim(bottom=0)
+    for ax in axes:
+        _style(ax)
+    _save(fig, out, legend_from=axes[0])
+
+
+def figure_exists(summary: dict, out: Path) -> None:
+    """Whether a two-step path joins the ends at all in the training graph, against wrong answers of the same relation and connectedness."""
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(6.6, 4.2))
+    for i, (measure, colour, label, marker) in enumerate((("two_step_exists", BLUE, "The prediction", "o"), ("others_two_step", GREY, "Same start, a wrong answer\nas well connected", "s"))):
+        _points(ax, np.arange(len(GROUPS)) + (i - 0.5) * 0.16, [summary["groups"][g][measure] for g in GROUPS], colour, label, marker)
+    _groups_axis(ax)
+    ax.set_ylim(0, 1)
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}"))
+    ax.set_ylabel("Joined by a two-step path in training", fontsize=9, color=MUTED)
+    _style(ax)
+    _save(fig, out, legend_from=ax)
+
+
+def figure_diffuse(summary: dict, out: Path) -> None:
+    """How many edges at an end hold half of its credit, as the predictions come and between matched pairs (medians)."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4), sharey=True)
+    for ax, x, entries in ((axes[0], np.arange(len(GROUPS)), [summary["groups"][g]["half"] for g in GROUPS]), (axes[1], MATCHED_X, _matched(summary, "half"))):
+        values = [e["median"] for e in entries]
+        ax.vlines(x, 1, values, color=BLUE, lw=2)
+        ax.plot(x, values, "o", ms=9, color=BLUE)
+        for a, v in zip(x, values):
+            ax.annotate(f"{v:,.0f}", (a, v), xytext=(0, 8), textcoords="offset points", ha="center", fontsize=10, color=INK)
+        ax.set_yscale("log")
+        ax.set_ylim(1, 10_000)
+        _style(ax)
+    _groups_axis(axes[0])
+    _matched_axis(axes[1])
+    _title(axes[0], "All accurate predictions, as they come")
+    _title(axes[1], "Matched pairs")
+    axes[0].set_ylabel("Edges that hold half the credit at an end\n(median, log scale)", fontsize=9, color=MUTED)
+    _save(fig, out)
+
+
+def figure_retraining(result: dict, out: Path) -> None:
+    """The change in MRR of the predictions when RotatE is trained without the edges of each arm, per group."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(GROUPS), figsize=(13, 4.2), sharex=True, sharey=True)
+    y = np.arange(len(ARMS))[::-1]
+    for ax, name in zip(axes, GROUPS):
+        for i, arm in zip(y, ARMS):
+            e = result[name]["arms"][arm]["mrr"]
+            ax.errorbar(e["mean"], i, xerr=[[e["mean"] - e["low"]], [e["high"] - e["mean"]]], fmt="o", ms=8, elinewidth=1.8, color=ORANGE if arm.startswith("path") else GREY)
+        ax.axvline(0, color=MUTED, lw=0.9)
+        ax.set_yticks(y, [ARM_LABELS[a] for a in ARMS])
+        _title(ax, GROUP_LABELS[name].replace("\n", " "))
+        _style(ax, grid="x")
+    fig.supxlabel("Change in MRR when these edges are left out of training", fontsize=9, color=MUTED)
+    _save(fig, out)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Summary and figures for docs/pilot/tracin-paths.md")
+    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--shards", type=int, default=64)
+    parser.add_argument("--figures-dir", type=Path, required=True)
+    args = parser.parse_args(argv)
+    rows = load_measures(args.data_dir / "measure", args.shards)
+    summary = summarise(rows, json.loads((args.data_dir / "samples.json").read_text()))
+    summary["shapes"] = shapes(json.loads((args.data_dir / "top_edges.json").read_text()), rows)
+    summary["retraining"] = retraining(args.data_dir / "removal")
+    (args.data_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    figure_returned(summary, args.figures_dir / "tracin-paths-returned.png")
+    figure_exists(summary, args.figures_dir / "tracin-paths-exist.png")
+    figure_diffuse(summary, args.figures_dir / "tracin-paths-diffuse.png")
+    figure_retraining(summary["retraining"], args.figures_dir / "tracin-paths-retraining.png")
+
+
+if __name__ == "__main__":
+    main()

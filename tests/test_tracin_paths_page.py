@@ -53,3 +53,39 @@ def test_retraining_compares_each_arm_with_the_same_seeds_trained_on_everything(
     np.savez(tmp_path / "ranks-full-1.npz", index=np.arange(4)[::-1], ranks=np.ones((4, 2)), score=np.zeros(4))
     with pytest.raises(ValueError, match="order of the plan"):
         page.retraining(tmp_path)
+
+
+def test_path_shapes_tell_a_passed_on_edge_from_a_shared_one():
+    r = 3
+    assert page.path_shape(r, 2 * 5, 2 * r + 1) == "passed along"  # S -5-> x, x -r-> O
+    assert page.path_shape(r, 2 * r, 2 * 5) == "passed along"  # S -r-> x, O -5-> x
+    assert page.path_shape(r, 2 * r + 1, 2 * r + 1) == "passed along"
+    assert page.path_shape(r, 2 * 5, 2 * 5) == "same kind of edge"
+    assert page.path_shape(r, 2 * 5, 2 * 5 + 1) == "other"
+
+
+def test_shapes_count_only_paths_within_the_prediction_s_own_top():
+    listed = [{"index": 0, "group": "none", "r": 3, "paths": [[7, 0, 1, 10, 7], [8, 1, 1, 10, 10]]}, {"index": 1, "group": "none", "r": 3, "paths": [[7, 0, 4, 10, 7]]}]
+    found = page.shapes(listed, [{"k": 2}, {"k": 2}])["none"]
+    assert found["n"] == 2 and found["returned"] == 1 and found["passed along"] == 1
+
+
+def test_page_writes_its_summary_and_every_figure(tmp_path):
+    from cleangat.tracin_paths import GROUPS
+
+    data, figures = tmp_path / "data", tmp_path / "figures"
+    for folder in (data / "measure", data / "removal", figures):
+        folder.mkdir(parents=True)
+    rows = [_row(0.01 * i) | {"other_objects": {"two_step": 0.1}} for i in range(8)]
+    for shard in range(2):
+        (data / f"measure/measure-{shard}.json").write_text(json.dumps(rows[shard::2]))
+    (data / "samples.json").write_text(json.dumps({"group": {g: [i, i + 4] for i, g in enumerate(GROUPS)}, "matched": {"middle": [[0, 1], [2, 3]], "high": [[4, 5], [6, 7]]}}))
+    (data / "top_edges.json").write_text(json.dumps([{"index": i, "group": g, "r": 3, "paths": [[7, 0, 1, 10, 7]]} for i, g in enumerate(GROUPS)]))
+    plan = [{"index": i, "group": g, "neighbours_cut": 2, "edges_cut": {"path10": 4}, "edges_s": 10, "edges_o": 10} for i, g in enumerate(GROUPS)]
+    (data / "removal/plan.json").write_text(json.dumps(plan))
+    for arm in ("full", *ARMS):
+        for s in (1, 2, 3):
+            np.savez(data / f"removal/ranks-{arm}-{s}.npz", index=np.arange(4), ranks=np.ones((4, 2)), score=np.zeros(4))
+    page.main(["--data-dir", str(data), "--shards", "2", "--figures-dir", str(figures)])
+    assert set(json.loads((data / "summary.json").read_text())) == {"groups", "groups_with_path", "groups_connected", "matched", "shapes", "retraining"}
+    assert len(list(figures.glob("*.png"))) == 4
