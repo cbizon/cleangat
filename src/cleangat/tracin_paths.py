@@ -48,6 +48,7 @@ on relation and connectedness.
 """
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -110,6 +111,143 @@ def merge_shards(folder: Path, shards: int) -> dict[str, np.ndarray]:
     return {name: np.concatenate([p[name] for p in parts]) for name in parts[0]}
 
 
+def matching_cell(edges: dict[str, np.ndarray]) -> np.ndarray:
+    """One integer per edge for its relation and the connectedness of its two ends, each in bins of log2."""
+    return (edges["rel"] * 64 + me.degree_bin(edges["degree_s"])) * 64 + me.degree_bin(edges["degree_o"])
+
+
+def matched_pairs(a: np.ndarray, b: np.ndarray, cell: np.ndarray, rng: np.random.Generator, limit: int) -> tuple[np.ndarray, np.ndarray]:
+    """Equally long draws from two sets of edges, the i-th of each from the same cell; at most ``limit`` pairs."""
+    left, right = [], []
+    for value in np.intersect1d(cell[a], cell[b]):
+        x, y = a[cell[a] == value], b[cell[b] == value]
+        n = min(len(x), len(y))
+        left.append(rng.choice(x, size=n, replace=False))
+        right.append(rng.choice(y, size=n, replace=False))
+    left, right = np.concatenate(left), np.concatenate(right)
+    keep = rng.permutation(len(left))[:limit]
+    return left[keep], right[keep]
+
+
+def choose(edges: dict[str, np.ndarray], per_group: int, pairs: int, seed: int = 0) -> tuple[dict[str, np.ndarray], dict]:
+    """The predictions to measure, and the samples they belong to as positions among them.
+
+    ``samples`` holds ``group`` (a plain random draw of ``per_group`` edges from each group, as they come) and ``matched`` (edges with
+    a similarity under 0.1, ``none`` and ``low`` together, each paired with one of ``middle`` or of ``high`` in the same ``matching_cell``).
+    """
+    rng = np.random.default_rng(seed)
+    group = group_of(edges["similarity"])
+    group[edges["src"] == edges["dst"]] = -1
+    names = list(GROUPS)
+    plain = {name: rng.choice(np.flatnonzero(group == i), size=per_group, replace=False) for i, name in enumerate(names)}
+    under = np.flatnonzero((group == names.index("none")) | (group == names.index("low")))
+    matched = {name: matched_pairs(under, np.flatnonzero(group == names.index(name)), matching_cell(edges), rng, pairs) for name in ("middle", "high")}
+    used = np.unique(np.concatenate([*plain.values(), *(side for pair in matched.values() for side in pair)]))
+    place = lambda index: np.searchsorted(used, index).tolist()
+    samples = {"group": {name: place(index) for name, index in plain.items()}, "matched": {name: [place(a), place(b)] for name, (a, b) in matched.items()}}
+    return {name: values[used] for name, values in edges.items()}, samples
+
+
+# --------------------------------------------------------------------------- one prediction
+
+
+def half_of_credit(score: np.ndarray) -> dict[str, float]:
+    """How many edges hold half of the positive credit, out of how many, and the share of it the best edge holds."""
+    credit = np.sort(np.maximum(score, 0.0))[::-1]
+    total = credit.sum()
+    if total == 0:
+        return {"edges": len(score), "positive": 0, "half": None, "top_share": None, "credit": 0.0}
+    half = int(np.searchsorted(np.cumsum(credit), total / 2) + 1)
+    return {"edges": len(score), "positive": int((credit > 0).sum()), "half": half, "top_share": float(credit[0] / total), "credit": float(total)}
+
+
+def stratified_auc(score: np.ndarray, on: np.ndarray, stratum: np.ndarray) -> float | None:
+    """The chance that a node on a path outscores one that is not, comparing only nodes in the same stratum; every such pair counts once."""
+    total, pairs = 0.0, 0
+    for value in np.unique(stratum[on]):
+        inside = stratum == value
+        a, b = score[inside & on], score[inside & ~on]
+        if len(b):
+            total += me.auc(a, b) * len(a) * len(b)
+            pairs += len(a) * len(b)
+    return total / pairs if pairs else None
+
+
+def preference(side: me.Side, near_other: np.ndarray, degree: np.ndarray) -> dict:
+    """Whether TracIn scores the nodes at one end that are also joined to the other end (``near_other``) above the rest."""
+    on = near_other[side.far]
+    credit = np.maximum(side.score, 0.0)
+    out = {"nodes": len(side.far), "on_path": int(on.sum())}
+    if not on.any() or on.all():
+        return out | {"auc": None, "auc_relation": None, "auc_degree": None, "auc_both": None, "credit_share": None, "node_share": None}
+    bins = me.degree_bin(degree[side.far])
+    return out | {
+        "auc": me.auc(side.score[on], side.score[~on]), "auc_relation": stratified_auc(side.score, on, side.key),
+        "auc_degree": stratified_auc(side.score, on, bins), "auc_both": stratified_auc(side.score, on, side.key * 64 + bins),
+        "credit_share": float(credit[on].sum() / credit.sum()) if credit.sum() else None, "node_share": float(on.mean()),
+    }
+
+
+def other_ends(adj: sparse.csr_matrix, degree: np.ndarray, pool: np.ndarray, known: KnownTriples, s: int, r: int, o: int, rng: np.random.Generator, draws: int = 20) -> dict | None:
+    """How connected S is to other objects of the relation that have about O's degree and are not true answers; None when there are none."""
+    nodes = np.unique(pool)
+    nodes = nodes[(me.degree_bin(degree[nodes]) == me.degree_bin(degree[[o]])[0]) & (nodes != s) & (nodes != o)]
+    nodes = nodes[~known.contains(np.full(len(nodes), s), np.full(len(nodes), r), nodes)]
+    if not len(nodes):
+        return None
+    chosen = rng.choice(nodes, size=min(draws, len(nodes)), replace=False)
+    found = connections(adj, np.full(len(chosen), s), chosen)
+    return {"direct": float(found["direct"].mean()), "two_step": float((found["two_step"] > 0).mean()), "two_step_count": float(found["two_step"].mean())}
+
+
+def measure_prediction(model: me.KGE, train: Triples, adj: sparse.csr_matrix, degree: np.ndarray, known: KnownTriples, s: int, r: int, o: int, rng: np.random.Generator) -> dict:
+    """Every measure in the module's docstring for one prediction."""
+    touching = (train.src == s) | (train.dst == s) | (train.src == o) | (train.dst == o)
+    at = np.flatnonzero(touching | (train.rel == r))
+    grad = me.loss_gradient(model, np.array([s]), np.array([r]), np.array([o]), np.array([True]))
+    src, rel, dst = train.src[at], train.rel[at], train.dst[at]
+    score = me.tracin_scores(model, grad, src, rel, dst, np.ones(len(at), dtype=bool), np.arange(len(at)), len(at), chunk=20_000)
+    at_s, at_o = (src == s) | (dst == s), (src == o) | (dst == o)
+    both = at_s & at_o
+    head, tail = me.side(s, src, rel, dst, score, {o}), me.side(o, src, rel, dst, score, {s})
+    near_s, near_o = (np.zeros(adj.shape[0], dtype=bool) for _ in range(2))
+    near_s[adj[s].indices], near_o[adj[o].indices] = True, True
+    k = min(TOP, len(head.far) // 2, len(tail.far) // 2)
+    others_s, others_o = near_s.copy(), near_o.copy()
+    others_s[o], others_o[s] = False, False
+    joined = float(others_s.astype(np.float64) @ (adj @ others_o.astype(np.float64))) if k else 0.0
+    return {
+        "s": s, "r": r, "o": o, "k": k,
+        "diffuse": {"s": half_of_credit(score[at_s]), "o": half_of_credit(score[at_o]), "relation": half_of_credit(score[~at_s & ~at_o])},
+        "direct": {"edges": int(both.sum()), "relations": [int(v) for v in rel[both]], "forward": [bool(v) for v in src[both] == s],
+                   "rank_s": [int((score[at_s] > v).sum()) + 1 for v in score[both]], "rank_o": [int((score[at_o] > v).sum()) + 1 for v in score[both]],
+                   "credit_share": float(np.maximum(score[both], 0).sum() / max(np.maximum(score[at_s | at_o], 0).sum(), 1e-300))},
+        "two_step": int((near_s & near_o).sum()), "three_step_pairs": joined, "pairs": len(head.far) * len(tail.far),
+        "other_objects": other_ends(adj, degree, train.dst[train.rel == r], known, s, r, o, rng),
+        "prefer_s": preference(head, near_o, degree), "prefer_o": preference(tail, near_s, degree),
+        "joins": me.compare_joins(adj, head, tail, (s, o), degree, rng, ks=(k,))[str(k)] if k else None,
+    }
+
+
+def measure(inputs_dir: Path, checkpoint: Path, chosen: Path, output: Path, shard: int, shards: int, seed: int = 0) -> None:
+    triples = load_triples(inputs_dir)
+    train = triples["train"]
+    model = me.load_kge_vectors(checkpoint)
+    num_nodes, num_relations = len(model.re), len(model.theta)
+    adj = me.adjacency(train.src, train.dst, num_nodes)
+    degree = me.degrees(adj)
+    known = KnownTriples.from_triples(list(triples.values()), num_nodes, num_relations)
+    with np.load(chosen) as z:
+        edges = {name: z[name][shard::shards] for name in z.files}
+    rows = []
+    for i in range(len(edges["src"])):
+        s, r, o = (int(edges[name][i]) for name in ("src", "rel", "dst"))
+        row = measure_prediction(model, train, adj, degree, known, s, r, o, np.random.default_rng([seed, s, r, o]))
+        rows.append(row | {"similarity": float(edges["similarity"][i]), "degree_s": int(degree[s]), "degree_o": int(degree[o]), "ranks": edges["ranks"][i].tolist()})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(rows) + "\n")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Does TracIn return paths where RotatE has nothing to copy?")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -119,9 +257,29 @@ def main(argv: list[str] | None = None) -> None:
     describe.add_argument("--output-dir", type=Path, required=True)
     describe.add_argument("--shard", type=int, required=True)
     describe.add_argument("--shards", type=int, required=True)
+    pick = commands.add_parser("choose", help="draw the predictions to measure from the described edges")
+    pick.add_argument("--edges-dir", type=Path, required=True)
+    pick.add_argument("--shards", type=int, required=True)
+    pick.add_argument("--output-dir", type=Path, required=True)
+    pick.add_argument("--per-group", type=int, default=500)
+    pick.add_argument("--pairs", type=int, default=500)
+    scores = commands.add_parser("measure", help="every path measure for one shard of the chosen predictions")
+    scores.add_argument("--inputs-dir", type=Path, required=True)
+    scores.add_argument("--checkpoint", type=Path, required=True)
+    scores.add_argument("--chosen", type=Path, required=True)
+    scores.add_argument("--output-dir", type=Path, required=True)
+    scores.add_argument("--shard", type=int, required=True)
+    scores.add_argument("--shards", type=int, required=True)
     args = parser.parse_args(argv)
     if args.command == "describe":
         describe_edges(args.inputs_dir, args.ranks, args.output_dir / f"edges-{args.shard}.npz", args.shard, args.shards)
+    elif args.command == "choose":
+        chosen, samples = choose(merge_shards(args.edges_dir, args.shards), args.per_group, args.pairs)
+        np.savez(args.output_dir / "chosen.npz", **chosen)
+        (args.output_dir / "samples.json").write_text(json.dumps(samples) + "\n")
+        print(len(chosen["src"]), {name: len(pair[0]) for name, pair in samples["matched"].items()})
+    elif args.command == "measure":
+        measure(args.inputs_dir, args.checkpoint, args.chosen, args.output_dir / f"measure-{args.shard}.json", args.shard, args.shards)
 
 
 if __name__ == "__main__":

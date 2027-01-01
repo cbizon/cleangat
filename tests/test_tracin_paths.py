@@ -35,3 +35,50 @@ def test_describe_shards_cover_every_edge_once(inputs_dir, tmp_path):
     key = lambda s, r, o: sorted(zip(s.tolist(), r.tolist(), o.tolist()))
     assert key(merged["src"], merged["rel"], merged["dst"]) == key(valid.src, valid.rel, valid.dst)
     assert ((merged["similarity"] >= 0) & (merged["similarity"] <= 1)).all()
+
+
+def test_half_of_credit_ignores_negative_scores():
+    found = tp.half_of_credit(np.array([5.0, 3.0, 2.0, -9.0]))
+    assert found == {"edges": 4, "positive": 3, "half": 1, "top_share": 0.5, "credit": 10.0}
+    assert tp.half_of_credit(np.ones(10))["half"] == 5
+    assert tp.half_of_credit(np.array([-1.0]))["half"] is None
+
+
+def test_stratified_auc_compares_only_within_a_stratum():
+    score, on = np.array([9.0, 8.0, 2.0, 1.0]), np.array([True, True, False, False])
+    assert tp.stratified_auc(score, on, np.zeros(4)) == 1.0
+    # within each stratum the path node is the lower one, though path nodes are higher overall
+    score, on, stratum = np.array([9.0, 10.0, 1.0, 2.0, 8.0]), np.array([True, False, True, False, True]), np.array([0, 0, 1, 1, 2])
+    assert tp.stratified_auc(score, on, stratum) == 0.0
+    assert tp.stratified_auc(score, np.ones(5, dtype=bool), stratum) is None
+
+
+def test_measure_finds_planted_paths(inputs_dir, tmp_path):
+    from cleangat.graph_data import KnownTriples, Triples
+
+    # S=0 and O=1 share 2 and 3, and are joined directly; 4 and 5 are at S only, 6 and 7 at O only; 4 and 6 are joined
+    edges = np.array([(0, 0, 2), (0, 0, 3), (2, 1, 1), (3, 1, 1), (0, 0, 4), (0, 0, 5), (6, 1, 1), (7, 1, 1), (4, 1, 6), (0, 1, 1), (8, 2, 9)])
+    train = Triples(*edges.T)
+    rng = np.random.default_rng(0)
+    model = me.KGE("rotate", rng.normal(size=(10, 4)), rng.normal(size=(10, 4)), rng.normal(size=(3, 4)), 2.0)
+    adj = me.adjacency(train.src, train.dst, 10)
+    row = tp.measure_prediction(model, train, adj, me.degrees(adj), KnownTriples.from_triples([train], 10, 3), 0, 2, 1, rng)
+    assert row["two_step"] == 2 and row["direct"]["edges"] == 1 and row["direct"]["relations"] == [1] and row["direct"]["forward"] == [True]
+    assert row["pairs"] == 16 and row["three_step_pairs"] == 1  # only 4 - 6
+    assert row["k"] == 2 and set(row["joins"]) >= {"top", "random", "degree", "relation"}
+    assert row["prefer_s"]["on_path"] == 2 and row["prefer_s"]["nodes"] == 4 and 0 <= row["prefer_s"]["auc"] <= 1
+    assert row["diffuse"]["s"]["edges"] == 5 and row["diffuse"]["o"]["edges"] == 5 and row["diffuse"]["relation"]["edges"] == 1
+
+
+def test_matched_samples_agree_on_relation_and_connectedness():
+    rng = np.random.default_rng(0)
+    n = 4000
+    edges = {"src": np.arange(n), "dst": np.arange(n) + n, "rel": rng.integers(0, 3, n), "degree_s": rng.integers(1, 40, n), "degree_o": rng.integers(1, 40, n),
+             "similarity": rng.choice([0.0, 0.05, 0.5, 0.95], n)}
+    chosen, samples = tp.choose(edges, 20, 50)
+    cell, group = tp.matching_cell(chosen), tp.group_of(chosen["similarity"])
+    for i, name in enumerate(tp.GROUPS):
+        assert len(set(samples["group"][name])) == 20 and (group[samples["group"][name]] == i).all()
+    for name, (under, other) in samples["matched"].items():
+        assert len(under) == len(other) == 50 == len(set(under)) and (cell[under] == cell[other]).all()
+        assert (group[under] <= 1).all() and (group[other] == list(tp.GROUPS).index(name)).all()
