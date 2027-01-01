@@ -104,7 +104,7 @@ def test_plan_reduce_retrain_and_rank_run_end_to_end(inputs_dir, tmp_path):
 
     valid = load_triples(inputs_dir)["valid"]
     n = len(valid)
-    np.savez(tmp_path / "chosen.npz", src=valid.src, rel=valid.rel, dst=valid.dst)
+    np.savez(tmp_path / "chosen.npz", src=valid.src, rel=valid.rel, dst=valid.dst, similarity=np.zeros(n))
     (tmp_path / "samples.json").write_text(json.dumps({"group": {"low": list(range(n))}}))
     train = lambda inputs, out: kge.train_kge(kge.KGEConfig(inputs, out, dim=4, epochs=1, batch_size=64, device="cpu", eval_candidates=10))
     train(inputs_dir, tmp_path / "whole")
