@@ -1,6 +1,6 @@
 # How DistMult uses its positions
 
-*31 December 2026. A companion to [reading DistMult's vectors](distmult-vectors.md),
+*A companion to [reading DistMult's vectors](distmult-vectors.md),
 which describes the model and asks whether its positions can be described. This
 page is about the model's arithmetic: whether it needs its particular positions,
 how many it uses for a prediction, and whether another training run finds the
@@ -107,12 +107,3 @@ on lipid edges. We have not looked into why.
 
 Training on one node per family gave about the same scores, and cut the
 directions that are mostly about lipids from 127 to 55 of 1,024.
-
-## An aside on a model with a higher score
-
-An earlier DistMult was trained with a mistake that let it learn which edges were
-held out, which nearly doubled its score after the same number of epochs (0.467
-against 0.245). Its predictions were spread over as many positions, and about as
-many of its autoencoder directions matched a group (428 against 410). So how
-well a model scores says little about how much of it these measures pick up.
-

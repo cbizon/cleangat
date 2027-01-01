@@ -1,20 +1,20 @@
 # Labelling guide
 
 Instructions for whoever labels units, person or agent. A label is a claim
-about what one unit of the GAT computes, written so it can be tested.
+about what one unit of a model computes, written so it can be tested.
 Background: [findings.md](findings.md).
 
 ## What you are labelling
 
-A **unit** is one channel at one layer: a number `z` at each of the 316,952
+A **unit** is usually one channel at one layer of a GAT: a number `z` at each of the 316,952
 nodes of the graph. Each layer combines a node's neighbours' values from the
 layer before, so layer 1 sees a node's direct neighbours, layer 2 their
 neighbours, and layer 3 three steps out. A unit has a **positive pole**
 (nodes where `z` is high) and a **negative pole** (where it is low), and they
 can mean different things.
 
-Two models are labelled: `residual_layernorm` and `plain`. You are not told
-which one a unit comes from. Units are handed out from a **blind store**, in
+You are not told which model a unit comes from. In a model without layers, such as
+DistMult, a unit is a position in its vectors or a mixture of positions. Units are handed out from a **blind store**, in
 which each is known only by its layer and a row number (`2:17`), written
 where a channel number would be. The row number means nothing: rows are
 shuffled.
@@ -153,7 +153,7 @@ positive coefficient. Labellers have repeatedly written a term for one pole
 and had it fit pulling the other way, most often when a correlation computed
 over all nodes was read as if it held inside one type; the two routinely
 disagree. The "within the commonest types" tables are computed inside one
-type each, and say nothing about nodes of other types. `check` now prints a WARNING when that happens:
+type each, and say nothing about nodes of other types. `check` prints a WARNING when that happens:
 move the term to the other pole, reword the text, or drop it. Never leave a
 label whose text states a direction the fit contradicts.
 

@@ -1,7 +1,7 @@
 # Reading DistMult's vectors
 
-*1 January 2027. MRR, near-duplicate and the training setup are defined in
-[the findings](../findings.md).*
+*MRR, hidden edges and near-copies are defined in [the findings](../findings.md). This page
+calls near-copies near-duplicates.*
 
 We gave blind labellers 400 units taken from a trained DistMult and asked them to
 say what each one responds to: 100 single positions of its vectors, 100 random

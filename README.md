@@ -1,9 +1,7 @@
 # cleangat
 
-Mechanistic interpretability of a GAT link predictor on ROBOKOP: label and test
-the model's own channels rather than decompose an embedding. The design is in
-the vault note "GNN mechanistic interpretability"; ASHE notes are in the vault
-under `docs/`.
+Link prediction on biomedical knowledge graphs, mainly ROBOKOP: what the models learn, whether
+they beat copying from similar nodes, and whether a person can read them.
 
 **Start with [docs/findings.md](docs/findings.md)**: what link prediction on these
 graphs is really doing, what helps, and whether the models can be read.
@@ -110,9 +108,10 @@ Files, all in node order:
   lands in the same split. Otherwise a held-out `treats` edge could be read off
   a training `applied_to_treat` edge between the same pair.
 
-## The model
+## The models
 
-`train-gat` trains a GAT link predictor; `extract-activations` writes the unit
+`python -m cleangat.kge` trains DistMult and RotatE. `slurm/hatteras/clean-models.sh` lists every run
+behind the findings. `train-gat` trains a GAT link predictor; `extract-activations` writes the unit
 activations that the channel-labeling work reads.
 
 ```bash
@@ -190,7 +189,9 @@ are shared.
   role. That keeps node types plausible and makes a hub as common a negative
   as it is a positive, so popularity alone can't carry the score — the
   shortcut this experiment wants to be able to see.
-- A corruption that lands on a real edge is redrawn, up to 16 times. Some
+- A corruption that lands on a *training* edge is redrawn, up to 16 times. It is never checked
+  against validation or test edges: that would tell the model which edges are held out
+  ([how false edges shape a model](docs/pilot/false-edges.md)). Some
   relations are nearly complete between the nodes they connect (83% of draws
   for `affects:transport:increased` hit a real edge), so about 1.6% of
   negatives are still true after that. Those are **left out of the loss**

@@ -272,6 +272,6 @@ behind it.
 - [Rules, and reading them off DistMult](pilot/distmult-rules.md)
 - [How false edges shape a model](pilot/false-edges.md)
 - [Reading DistMult's vectors](pilot/distmult-vectors.md)
-- [What TracIn's top edges point to](pilot/tracin-middle-edge.md)
+- [What TracIn's top edges point to](pilot/tracin.md)
 
 Figures are drawn by `python -m cleangat.findings`.

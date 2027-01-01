@@ -1,6 +1,7 @@
 # Can we read rules off DistMult, and do rules help predict hidden links?
 
-*Code names and settings are at the end.*
+*This page says "link" for an edge, and "close look-alike" for what [the findings](../findings.md)
+call a near-copy. Code names and settings are at the end.*
 
 ## The question
 
@@ -54,8 +55,7 @@ is always ranked first, 1/2 if always second, and so on.
   wrong answers. Then the same is done for the other end. Every model in this
   project gets the same wrong answers.
 - A link has a **close look-alike** if another node, sharing at least half its
-  connections with one end of the link, already has the same link. (Other pages
-  call this having a twin.) About 55% of ROBOKOP's hidden links have none.
+  connections with one end of the link, already has the same link. About 55% of ROBOKOP's hidden links have none.
 - **Shuffled DistMult** is our check against luck. DistMult learns 256 numbers
   for each relation. We hand each relation another relation's numbers and repeat
   the test. If the real numbers do no better, they were not telling us anything.
@@ -284,11 +284,11 @@ removed or scored separately, before judging a model on this graph.
   obvious next test.
 - We do not know how many other relations are generated from others. We checked
   one.
-- We have not tried adding anything else to the clean DistMult, such as the text
+- We have not tried adding anything else to DistMult, such as the text
   about each node. It might help as much as rules do.
 - We have not tried richer rules, such as three-step paths, or rules about one
   particular node ("anything linked to the liver").
-- We used one trained model for each graph. The clean DistMult is best after only
+- We used one trained model for each graph. DistMult is best after only
   6 of its 50 rounds of training on ROBOKOP and then gets worse, so different
   training settings might change these scores.
 
