@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from cleangat import distmult_vectors_run, kge, sae
+from cleangat import distmult_vectors_run, extract, kge, sae
 
 SCRIPT = Path(__file__).resolve().parent.parent / "slurm" / "hatteras" / "distmult-vectors.sh"
 
@@ -20,7 +20,7 @@ def submitted(tmp_path, *arguments, which="clean"):
     fake.write_text('#!/bin/bash\nprintf "%s\\n" "$(printf "%q " "$@")" >> "$RECORD"\nfor a in "$@"; do case $a in --job-name=*) echo "${a#--job-name=dv-$SET-}";; esac; done\n')
     fake.chmod(0o755)
     record = tmp_path / "record"
-    environment = os.environ | {"PATH": f"{fake.parent}:{os.environ['PATH']}", "RECORD": str(record), "ROOT": str(tmp_path / "root"), "FIRST": str(tmp_path / "first"), "SET": which}
+    environment = os.environ | {"PATH": f"{fake.parent}:{os.environ['PATH']}", "RECORD": str(record), "ROOT": str(tmp_path / "root"), "FIRST": str(tmp_path / "first"), "SET": which, "GATS": str(tmp_path / "first")}
     subprocess.run(["bash", str(SCRIPT), *arguments], check=True, env=environment, capture_output=True)
     jobs = {}
     for line in record.read_text().splitlines():
@@ -46,7 +46,7 @@ def parsed(module, argv, monkeypatch):
         parser = argparse.ArgumentParser()
         kge.add_arguments(parser)
         return parser.parse_args(argv)
-    target = sae if module == "cleangat.sae" else distmult_vectors_run
+    target = {"cleangat.sae": sae, "cleangat.extract": extract}.get(module, distmult_vectors_run)
     monkeypatch.setattr(argparse.ArgumentParser, "parse_args", lambda self, args=None, original=argparse.ArgumentParser.parse_args: seen.append(original(self, args)) or (_ for _ in ()).throw(KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
         target.main(argv)
@@ -58,11 +58,12 @@ def test_every_line_parses_and_reads_only_what_an_earlier_job_writes(jobs, monke
     written = {}
     for name, (after, module, argv) in jobs.items():
         args = vars(parsed(module, argv, monkeypatch))
-        read = [args[key] for key in ("checkpoint", "sae", "train_nodes", "families_dir") if args.get(key) is not None] + list(args.get("checkpoints") or []) + list(args.get("saes") or [])
+        read = [args[key] for key in ("checkpoint", "sae", "train_nodes", "families_dir", "gat") if args.get(key) is not None] + list(args.get("checkpoints") or []) + list(args.get("saes") or [])
+        read = [path for item in read for path in (item if isinstance(item, list) else [item])]
         for path in map(str, read):
             source = next((job for out, job in written.items() if path == out or path.startswith(out + "/")), None)
             if source is None:
-                assert path.endswith("/first"), f"{name} reads {path}, which no earlier job writes"
+                assert path.endswith("/first") or "/first/" in path, f"{name} reads {path}, which no earlier job writes"
             else:
                 assert source in after, f"{name} reads {path} but does not wait for {source}"
         out = str(args.get("output") or args.get("output_dir"))
@@ -92,7 +93,7 @@ def test_the_leaky_set_is_trained_the_old_way_and_kept_apart(tmp_path, monkeypat
     assert set(leaky) == set(jobs)
     assert parsed(*leaky["seed1"][1:], monkeypatch).negative_filter == "all"
     for name, (_, module, argv) in leaky.items():
-        if name != "families" and "--gat" not in " ".join(argv):
+        if name != "families" and "extract" not in name:
             args = parsed(module, argv, monkeypatch)
             assert "/leaky" in str(getattr(args, "output", None) or args.output_dir), name
 
