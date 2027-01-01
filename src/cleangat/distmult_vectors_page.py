@@ -393,13 +393,13 @@ LABELLED = (("autoencoder", "channel", "Autoencoder\ndirections", ORANGE), ("aut
             ("distmult", "channel", "DistMult\npositions", GREEN), ("distmult", "rotated", "Rotated\nDistMult", GREY))  # the key's names (``cleangat.units``) for each kind of unit
 
 
-def label_scores(records: list[dict]) -> dict[tuple[str, str], dict[str, np.ndarray]]:
+def label_scores(records: list[dict], kinds: tuple = LABELLED) -> dict[tuple[str, str], dict[str, np.ndarray]]:
     """Per kind of labelled unit: what each label explains beyond node type, its precision at the end it describes best, and whether it is a lipid unit.
 
     A label with no rule has precision 0. ``records`` are ``cleangat.score``'s, each with the ``lipid`` share ``distmult_vectors_run label-lipids`` adds.
     """
     out = {}
-    for model, kind, _, _ in LABELLED:
+    for model, kind, _, _ in kinds:
         mine = [r for r in records if (r["model"], r["kind"]) == (model, kind)]
         if not mine:
             raise ValueError(f"No labelled unit of kind {model} {kind}")
@@ -408,14 +408,14 @@ def label_scores(records: list[dict]) -> dict[tuple[str, str], dict[str, np.ndar
     return out
 
 
-def figure_labels(records: list[dict], out: Path) -> None:
-    """Every labelled unit's score on the nodes its labeller did not see, by kind."""
+def figure_labels(records: list[dict], out: Path, kinds: tuple = LABELLED, tops: tuple[float | None, float | None] = (None, None)) -> None:
+    """Every labelled unit's score on the nodes its labeller did not see, by kind. ``kinds`` are another study's in the form of ``LABELLED``; ``tops`` fixes the top of each panel, so two studies can be drawn to one scale."""
     import matplotlib.pyplot as plt
 
-    found = label_scores(records)
+    found = label_scores(records, kinds)
     fig, axes = plt.subplots(1, 2, figsize=(15, 5.4))
-    for ax, measure, title in ((axes[0], "added", "Share of the unit's variation the label explains beyond node type"), (axes[1], "precision", "Share of the label's top picks that are in the unit's strongest 1%")):
-        for x, (model, kind, _, colour) in enumerate(LABELLED):
+    for ax, top, measure, title in ((axes[0], tops[0], "added", "Share of the unit's variation the label explains beyond node type"), (axes[1], tops[1], "precision", "Share of the label's top picks that are in the unit's strongest 1%")):
+        for x, (model, kind, _, colour) in enumerate(kinds):
             order = np.argsort(found[model, kind][measure])
             values, pink = found[model, kind][measure][order], found[model, kind]["lipid"][order]
             across = x + np.linspace(-0.4, 0.4, len(values))
@@ -424,9 +424,9 @@ def figure_labels(records: list[dict], out: Path) -> None:
             middle = float(np.median(values))
             ax.plot([x - 0.36, x + 0.36], [middle, middle], color=INK, linewidth=2, zorder=4)
             ax.annotate(f"{middle:.2f}", (x + 0.36, middle), xytext=(3, -3), textcoords="offset points", fontsize=9, color=INK)
-        ax.set_xticks(range(len(LABELLED)), [f"{label}\n({len(found[model, kind]['added'])})" for model, kind, label, _ in LABELLED], fontsize=9)
-        ax.set_xlim(-0.5, len(LABELLED) - 0.3)
-        ax.set_ylim(-0.02 if measure == "precision" else None, None)
+        ax.set_xticks(range(len(kinds)), [f"{label}\n({len(found[model, kind]['added'])})" for model, kind, label, _ in kinds], fontsize=9)
+        ax.set_xlim(-0.5, len(kinds) - 0.3)
+        ax.set_ylim(-0.02 if measure == "precision" else None, top)
         _style(ax)
         _title(ax, title)
     axes[0].set_xlabel(" \n", fontsize=8)  # room for the key

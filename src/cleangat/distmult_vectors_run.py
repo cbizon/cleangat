@@ -401,59 +401,75 @@ def label_lipids(args: argparse.Namespace) -> None:
     write(shares, args.output)
 
 
+SWAPS = ("as rebuilt", "mean", "none", "label", "type", "shuffled", "label, nodes only", "type, nodes only", "shuffled, nodes only")
+
+
+def swapped_amounts(code, key: dict, model: str, labels: Path, facts, fit: np.ndarray, amounts: dict[str, list[np.ndarray]]) -> list[int]:
+    """What to put in place of each labelled autoencoder direction of one labelling pass; returns the directions, in order.
+
+    ``code`` is every node's amounts, (nodes, directions) by column. ``key`` is the
+    pass's key and ``model`` the name its trained directions go by there. One
+    column per direction is added to each list of ``amounts``, named as in
+    ``SWAPS``: the direction as the autoencoder has it; its mean at every node,
+    which takes away what it says about nodes; nothing; the label's prediction;
+    node type's alone, the part every label gets for free; and the label's
+    prediction dealt out again among nodes of the same type.
+
+    A direction is at 0 for most nodes, while a fitted rule gives every node a
+    little. So each of the last three is also made as a choice of nodes: as
+    many as the direction is really on at, the ones predicted highest, all at
+    its average amount where it is on (``nodes only``). Ties are broken at random.
+    """
+    from cleangat.rules import predict
+    from cleangat.score import shuffled_within_type, type_values
+
+    types, chosen = facts.nodes.primary_type, []
+    for unit in key["units"]:
+        if (unit["model"], unit["kind"]) != (model, "channel"):
+            continue
+        found = sorted(labels.rglob(f"L1_C{unit['index']:03d}.json"))
+        if len(found) != 1:
+            raise ValueError(f"{len(found)} labels for unit {unit['index']} in {labels}")
+        feature = key["features"]["trained"][unit["channel"]]
+        true = code[:, feature].toarray().ravel().astype(np.float64)
+        z = (true - unit["mean"]) / unit["std"]
+        prediction, by_type = predict(json.loads(found[0].read_text()), facts, z, fit).values, type_values(facts, z, fit)
+        swaps = {"label": prediction, "type": by_type, "shuffled": shuffled_within_type(prediction, by_type, types, np.random.default_rng([0, feature])), "mean": np.zeros(len(z))}
+        amounts["as rebuilt"].append(true)
+        amounts["none"].append(np.zeros(len(true)))
+        on, rng = int((true > 0).sum()), np.random.default_rng([1, feature])
+        for name in ("label", "type", "shuffled"):
+            picked = np.lexsort((rng.random(len(true)), -swaps[name]))[:on]
+            amounts[f"{name}, nodes only"].append(np.where(np.isin(np.arange(len(true)), picked), true[true > 0].mean(), 0.0))
+        for name, values in swaps.items():
+            amounts[name].append(np.clip(values * unit["std"] + unit["mean"], 0, None))  # an amount is never negative
+        chosen.append(feature)
+    return chosen
+
+
 def label_rewrite(args: argparse.Namespace) -> None:
     """Score the model with labelled autoencoder directions replaced by what their labels predict.
 
     Every node's vector is the autoencoder's rebuild. In it, the amounts of the
-    labelled directions are swapped, all at once, for: the label's prediction;
-    node type's alone, the part every label gets for free; the label's
-    prediction dealt out again among nodes of the same type; or the
-    direction's mean at every node, which takes away what it says about nodes.
-    Only labels of trained directions are used.
-
-    A direction is at 0 for most nodes, while a fitted rule gives every node a
-    little. So each of the first three is also tried as a choice of nodes: as
-    many as the direction is really on at, the ones predicted highest, all at
-    its average amount where it is on (``nodes only``). Ties are broken at random.
+    labelled directions are swapped, all at once, for each of ``swapped_amounts``'
+    replacements. Only labels of trained directions are used.
     """
     from cleangat.features import build_graph_facts
     from cleangat.replace import fit_mask
-    from cleangat.rules import predict
     from cleangat.sae import encode, load_sae, unit_length
-    from cleangat.score import shuffled_within_type, type_values
 
     held_out, _, _ = eval_sets(load_inputs(args.inputs_dir), args.rank_triples)
     facts = build_graph_facts(args.inputs_dir)
-    fit, types = fit_mask(facts.nodes.num_nodes, 0), facts.nodes.primary_type
+    fit = fit_mask(facts.nodes.num_nodes, 0)
     sae, saved = load_sae(args.sae)
     nodes, weights = dv.normalise(*dv.load_vectors(args.checkpoint))
     x, length = unit_length(nodes)
     code, rebuilt = encode(sae, x)
     code = code.tocsc()
-    amounts = {name: [] for name in ("as rebuilt", "mean", "none", *(f"{name}{how}" for how in ("", ", nodes only") for name in ("label", "type", "shuffled")))}
+    amounts = {name: [] for name in SWAPS}
     chosen = []
     for key_path, labels in zip(args.keys, args.labels, strict=True):
-        key = json.loads(key_path.read_text())
-        for unit in key["units"]:
-            if (unit["model"], unit["kind"]) != ("autoencoder", "channel"):
-                continue
-            found = sorted(labels.rglob(f"L1_C{unit['index']:03d}.json"))
-            if len(found) != 1:
-                raise ValueError(f"{len(found)} labels for unit {unit['index']} in {labels}")
-            feature = key["features"]["trained"][unit["channel"]]
-            true = code[:, feature].toarray().ravel().astype(np.float64)
-            z = (true - unit["mean"]) / unit["std"]
-            prediction, by_type = predict(json.loads(found[0].read_text()), facts, z, fit).values, type_values(facts, z, fit)
-            swaps = {"label": prediction, "type": by_type, "shuffled": shuffled_within_type(prediction, by_type, types, np.random.default_rng([0, feature])), "mean": np.zeros(len(z))}
-            amounts["as rebuilt"].append(true)
-            amounts["none"].append(np.zeros(len(true)))
-            on, rng = int((true > 0).sum()), np.random.default_rng([1, feature])
-            for name in ("label", "type", "shuffled"):
-                picked = np.lexsort((rng.random(len(true)), -swaps[name]))[:on]
-                amounts[f"{name}, nodes only"].append(np.where(np.isin(np.arange(len(true)), picked), true[true > 0].mean(), 0.0))
-            for name, values in swaps.items():
-                amounts[name].append(np.clip(values * unit["std"] + unit["mean"], 0, None))  # an amount is never negative
-            chosen.append(feature)
+        chosen += swapped_amounts(code, json.loads(key_path.read_text()), "autoencoder", labels, facts, fit, amounts)
     directions = sae.decoder.detach()[torch.as_tensor(chosen)]
     rest = rebuilt - torch.as_tensor(np.stack(amounts["as rebuilt"], axis=1), dtype=torch.float32) @ directions
     result = {"directions": chosen, "of": int(sae.decoder.shape[0]), "original": dv.score_vectors(nodes, weights, held_out).summary(), "swapped": {}}
