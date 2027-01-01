@@ -9,8 +9,8 @@ than a simple lookup could, and whether a person can read them.
 **In short**
 
 Most of what these models get right, they get right because a very similar node
-already has the same edge. A lookup that does nothing except copy from similar
-nodes, with no training at all, comes close to the best model we trained on
+already has the same edge. Simply copying from similar nodes, with no model and no
+training, comes close to the best model we trained on
 ROBOKOP, and beats it on one of the four other graphs we tried.
 
 The best model is RotatE. It is usually no better than copying where there is a
@@ -42,16 +42,21 @@ otherwise. On the final edges the same models score within 0.006 of them.
 the number of edges they share, divided by the number either has. It runs from 0
 to 1.
 
-**Copying.** Suppose the hidden edge is "gene G is expressed in the spleen". If a
-similar gene is known to be expressed in the spleen, we can copy the edge from
-that gene to G. We can also copy from the other end, if G is known to be
-expressed in a tissue similar to the spleen. For every hidden edge we found the
-most similar node that could be copied from, at either end. If its similarity
-is at least 0.5, we say the edge has a **near-copy**.
+**Copying** is our yardstick: a predictor with no model and no training. Suppose the
+hidden edge is "gene G is expressed in the spleen". Copying looks at every gene that
+shares at least one edge with G. Each one that is expressed in some tissue adds
+support for that tissue, and a more similar gene adds more: its similarity to G,
+squared. The tissue with the most support is ranked first. It works the same way from
+the other end, using tissues similar to the spleen.
 
-The **copying lookup** turns this into a predictor. It scores each candidate by
-adding up the squared similarity of every node that supports it. Nothing is
-trained or tuned.
+There is no cutoff. A gene that is only slightly similar to G still counts, just not by
+much, so copying can make a prediction for almost any edge.
+[More on how it works](pilot/similarity-baseline.md).
+
+**Near-copies.** To describe a hidden edge, we find the most similar node that it could be
+copied from, at either end. If that node's similarity is at least 0.5, we say the edge
+has a near-copy. The 0.5 is only a label for sorting edges into two groups. Copying does
+not use it.
 
 ## 1. What makes an edge easy to predict?
 
@@ -66,7 +71,7 @@ Biomedical graphs are full of near-copies. In the four we tried, between 41% and
 ROBOKOP's largest groups of near-copies are lipids. One of its sources lists a
 separate pathway for every combination of fatty acids, and gives every lipid of a
 class the same list of genes. The result is thousands of nodes that each have
-thousands of near-copies.
+thousands of near-copies ([why the lipids stand out](pilot/lipids.md)).
 
 ![Score against the similarity of the closest node to copy from](figures/findings-curves.png)
 
@@ -79,7 +84,38 @@ nearly identical node. The same holds for whole relations. How well RotatE
 predicts a ROBOKOP relation follows the share of its edges that have a near-copy
 (rank correlation 0.83) much more than the amount of training data it has (0.42).
 
-So one average score mostly tells you how repetitive a graph is.
+**An overall score mixes two things**: how well a method does at each level of similarity
+(the curves above), and how many of the graph's edges sit at each level (the bars).
+Multiplying the two and adding up gives the overall score exactly. Here it is for every
+method:
+
+| MRR, all hidden edges | Edges with a near-copy | Copying | RotatE | DistMult | GAT |
+|---|---|---|---|---|---|
+| ROBOKOP | 45% | 0.37 | 0.40 | 0.24 | 0.27 |
+| Hetionet | 41% | 0.28 | 0.27 | 0.19 | 0.20 |
+| ogbl-biokg | 59% | 0.20 | 0.30 | 0.26 | 0.26 |
+| PrimeKG | 78% | 0.43 | 0.44 | 0.23 | 0.29 |
+| FB15k-237 | 7% | 0.26 | 0.33 | 0.26 | 0.28 |
+
+(The models are described in the next section.) So a difference between two graphs may say
+nothing about the model. If RotatE kept its ROBOKOP curve but met FB15k-237's mix of edges,
+its score would drop from 0.40 to 0.24. With PrimeKG's mix it would rise to 0.47.
+
+**Is it really similarity, and not how well connected a node is?** Nodes with many edges
+might be easier or harder to predict for their own reasons.
+
+![Score against how well connected the less connected node is](figures/findings-degree.png)
+
+*MRR by the number of training edges of the hidden edge's less connected node. Groups of
+fewer than 50 edges are left out.*
+
+Connectedness matters too, but not in one consistent way. Scores fall as nodes get more
+connected on ROBOKOP and ogbl-biokg, rise on PrimeKG, and show no clear trend on Hetionet
+and FB15k-237. Similarity points the same way on every graph. Ranking edges by similarity
+tracks RotatE's score better than ranking them by this count on ROBOKOP (rank correlation
+0.60 against −0.41), Hetionet (0.52 against −0.15) and PrimeKG (0.55 against 0.39). On
+ogbl-biokg the two are equally strong (0.56 against −0.57), and on FB15k-237 both are
+weak (0.25 against −0.04).
 
 ## 2. Do trained models do more than copy?
 
@@ -103,18 +139,20 @@ black square is copying. A model level with it shows as a ring around it.*
 
 RotatE is the best trained model on all five graphs. It beats copying clearly on
 ogbl-biokg and FB15k-237, slightly on ROBOKOP (0.40 against 0.37) and PrimeKG
-(0.44 against 0.43), and loses to it on Hetionet (0.27 against 0.28). Copying is
-untuned here. Tuning its one setting on ROBOKOP brings it to 0.39.
+(0.44 against 0.43), and loses to it on Hetionet (0.27 against 0.28). None of this
+involves tuning copying. If it is made to ignore nodes below a similarity of 0.1, a value
+chosen on ROBOKOP, it reaches 0.39 there
+([how much its settings matter](pilot/similarity-baseline.md#how-much-the-settings-matter)).
 
 Where there is a near-copy, RotatE does no better than copying on any graph except
-ogbl-biokg. The model has seen everything the lookup uses, and makes no
+ogbl-biokg. The model has seen everything that copying uses, and makes no
 better use of it. Where there is no near-copy, RotatE is ahead on every graph: 0.21
 against 0.14 on ROBOKOP. So it does learn something beyond copying. The gain is
 real, and the scores are still low.
 
 DistMult falls well below copying on ROBOKOP, Hetionet and PrimeKG. This does not
 look like a matter of settings. On FB15k-237, the best of 18 combinations raised
-it only from 0.263 to 0.267.
+it only from 0.263 to 0.267 ([details](pilot/false-edges.md)).
 
 ## 3. What helps a model?
 
@@ -133,7 +171,8 @@ false edges as well as true ones, and false edges are made by swapping one end o
 a true edge for another node. When the new node is a near-copy of the old one, the
 model is taught that a near-copy's edge is wrong, which is the opposite of what
 predicts hidden edges. Forbidding those swaps raises DistMult on ROBOKOP from
-0.245 to 0.296. The whole gain is on edges with a near-copy. We have not tried
+0.245 to 0.296. The whole gain is on edges with a near-copy
+([details](pilot/false-edges.md)). We have not tried
 this with RotatE.
 
 **Text helps, but may not count.** ROBOKOP's nodes have names and descriptions, and
@@ -171,7 +210,7 @@ in the broader process that contains it. Little comes from rules that combine
 different kinds of fact. And nearly half of it is on one relation,
 `has_phenotype`, where the gene edges look as if they were generated from the
 disease edges in the first place. A rule that rediscovers how the data was built is
-not new biology.
+not new biology ([more on the rules](pilot/distmult-rules.md)).
 
 We have not yet combined rules with copying or with RotatE, which is the obvious
 next step.
@@ -207,29 +246,35 @@ compounds that act on the cell-death inhibitors BIRC2, BIRC3 and XIAP. The rest 
 Even good descriptions are loose. When we put 100 of them into the model in place of the
 directions they describe, it did worse than with those directions taken out. And nearly
 every direction that matches a known group gathers nodes that share an edge. They show how
-the model has organised what it was given, not anything new about biology.
+the model has organised what it was given, not anything new about biology
+([all the details](pilot/distmult-vectors.md)).
 
-A GAT's channels are not special either. In a check without descriptions, we counted how
-many of 256 channels match a group of nodes defined by the graph, such as everything
-linked to one gene. In the GAT that reads text, 89 do, but so do 78 random mixtures of its
-channels, and 62 channels match before any training.
+All of this is for DistMult. We have not yet put a GAT's channels through the same test.
 
-**Why did the model predict this edge?** TracIn answers that by scoring how much each
-training edge pushed a prediction up. Its top edges all touch one end of the
-predicted edge or the other, and seldom meet to form a path between them. We
-checked whether they join through a single further edge. They hardly do so more
-than chance: 35.0% of the time for RotatE on ROBOKOP, against 34.8% for nodes that
-are simply as well connected.
+## 6. Why don't explanations form paths?
 
-What the top edges show is similarity. Those at the first node lead to nodes that
-resemble the second, and the other way round. There is no path because the model
-never looked for one. It asks whether each end resembles what it has already seen
-at the other. An honest explanation of a prediction is a list of the similar nodes
-behind it.
+TracIn is a way to ask why a model made a prediction. It scores each training edge by how
+much it pushed the prediction up. People hope for a story: a path of edges leading from one
+node to the other. What comes back is a set of edges touching the first node and a set
+touching the second, which do not meet.
 
-## 6. How should you judge a link predictor on a graph like this?
+That is what to expect from a model that works by similarity. If RotatE predicts that drug S
+treats disease O because S resembles another drug that treats O, there is no path to find.
+The evidence is the resemblance, and half of that comes from the other drug's edges, which
+usually touch neither S nor O. TracIn cannot credit those: for these models, an edge that shares no node and no relation
+with the prediction always scores zero.
 
-- **Report the copying lookup beside it.** It needs no training, and a model is only
+The results fit. TracIn's top edges at S lead to nodes that resemble O, and those at O to
+nodes that resemble S. We also checked whether the two sets are joined by a single edge that
+TracIn cannot see. For RotatE on ROBOKOP 35.0% of pairs are, against 34.8% for nodes that are
+just as well connected ([details](pilot/tracin.md)).
+
+So a more useful explanation of such a prediction is a list of the similar nodes behind it,
+and what they share.
+
+## 7. How should you judge a link predictor on a graph like this?
+
+- **Report copying beside it.** It needs no training, and a model is only
   interesting where it does better.
 - **Split the score by whether the edge has a near-copy.** One average hides which
   kind of edge a model is good at.
@@ -242,10 +287,12 @@ behind it.
 > edges the model is never told are false, and it learns which they are. Doing this
 > raised DistMult on ROBOKOP from 0.25 to 0.54, and nothing in the training curves
 > gives it away. When we protected only one of FB15k-237's two hidden sets, the
-> same model scored 0.57 on that set and 0.25 on the other.
+> same model scored 0.57 on that set and 0.25 on the other
+> ([how we know](pilot/false-edges.md#2-hidden-edges-must-not-be-protected)).
 
 ## What we do not know
 
+- **Whether a GAT's channels can be read.** Only DistMult has been through the labelling test.
 - **Whether edges without a near-copy can be predicted well at all**, or whether the
   graph does not hold the information.
 - **How any of this works for new nodes.** Every node we tested was seen in training.

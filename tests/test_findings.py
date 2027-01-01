@@ -5,7 +5,8 @@ from cleangat import findings
 
 def _score(level):
     return {"mrr": level, "mrr_with_twin": 1.5 * level, "mrr_without_twin": 0.5 * level,
-            "by_overlap": [{"low": i / 10, "high": (i + 1) / 10, "edges": 500, "mrr": level * (i + 1) / 10} for i in range(10)]}
+            "by_overlap": [{"low": i / 10, "high": (i + 1) / 10, "edges": 500, "mrr": level * (i + 1) / 10} for i in range(10)],
+            "by_degree": {"lower": [{"low": low, "high": 2 * low or 1, "edges": 400, "mrr": level} for low in (0, 1, 2, 4, 8)]}}
 
 
 def _result():
@@ -33,5 +34,5 @@ def test_every_figure_is_written_from_the_command_line(tmp_path, capsys):
         (data / name).write_text(json.dumps(content))
     findings.main(["--data-dir", str(data), "--figures-dir", str(tmp_path / "figures")])
     written = sorted(path.name for path in (tmp_path / "figures").iterdir())
-    assert written == [f"findings-{name}.png" for name in ("curves", "graphs", "layers", "models", "rules")]
-    assert all((tmp_path / "figures" / name).stat().st_size > 10_000 for name in written) and "wrote 5 figures" in capsys.readouterr().out
+    assert written == [f"findings-{name}.png" for name in ("curves", "degree", "graphs", "layers", "models", "rules")]
+    assert all((tmp_path / "figures" / name).stat().st_size > 10_000 for name in written) and "wrote 6 figures" in capsys.readouterr().out

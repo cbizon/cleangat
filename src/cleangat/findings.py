@@ -101,6 +101,29 @@ def figure_curves(results: dict[str, dict], out: Path, min_edges: int = 50) -> N
     _save(fig, out)
 
 
+def figure_degree(results: dict[str, dict], out: Path, min_edges: int = 50) -> None:
+    """One panel per graph: copying and RotatE against the number of edges of the hidden edge's less connected node."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(GRAPHS), figsize=(3.3 * len(GRAPHS), 3.9), sharey=True)
+    for ax, (graph, title) in zip(axes, GRAPHS.items()):
+        for key in ("copying", "rotate"):
+            name, colour, runs = MODELS[key]
+            # a log axis has no zero, and a thin bin says little
+            kept = [b for b in best(results, graph, runs)["by_degree"]["lower"] if b["edges"] >= min_edges and b["low"] > 0]
+            ax.plot([np.sqrt(b["low"] * max(b["high"] - 1, b["low"])) for b in kept], [b["mrr"] for b in kept], color=colour, linewidth=2, marker="o", markersize=3.5, label=name)
+        ax.set_xscale("log", base=2)
+        ax.set_xticks([1, 8, 64, 512, 4096], ["1", "8", "64", "512", "4k"])
+        ax.set_xlim(0.9, 12000)
+        ax.set_ylim(0, 1)
+        ax.set_xlabel("Edges of the less connected node", fontsize=9, color=MUTED)
+        _title(ax, title)
+        _style(ax)
+    axes[0].set_ylabel("MRR", fontsize=9, color=MUTED)
+    axes[2].legend(frameon=False, fontsize=9.5, loc="lower center", bbox_to_anchor=(0.5, 1.1), ncol=2, columnspacing=1.4)
+    _save(fig, out)
+
+
 def figure_layers(results: dict[str, dict], out: Path) -> None:
     """The same learned vectors with and without three layers of message passing, on every graph."""
     import matplotlib.pyplot as plt
@@ -169,9 +192,10 @@ def main(argv: list[str] | None = None) -> None:
     figure_graphs(results, out("graphs"))
     figure_models(results, out("models"))
     figure_curves(results, out("curves"))
+    figure_degree(results, out("degree"))
     figure_layers(results, out("layers"))
     figure_rules(valid, test, out("rules"))
-    print(f"wrote 5 figures to {args.figures_dir}", flush=True)
+    print(f"wrote 6 figures to {args.figures_dir}", flush=True)
 
 
 if __name__ == "__main__":
