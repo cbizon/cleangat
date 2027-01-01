@@ -42,12 +42,14 @@ ways this could show:
     mostly drug–disease edges (adverse events, causes, treats). They are the
     same kinds of edge the top edges themselves use, and far nodes matched on
     relation get most of them too.
-  - On FB15k-237 the excess is 2 points.
-  - Two-step paths, where the same node is a far node at both ends, are 0.2%
+  - On FB15k-237 the excess is 2 to 4 points.
+  - Two-step paths, where the same node is a far node at both ends, are 0.3%
     of pairs or fewer.
 - **FB15k-237 gives no better trails.** It has far fewer near-copies than
-  ROBOKOP. There, DistMult's top far nodes are joined less often than on
-  ROBOKOP, and both effects are smaller.
+  ROBOKOP, yet its top far nodes are as disconnected as ROBOKOP's: joined by
+  one edge 2 to 4 points more often than same-degree far nodes. They still
+  look like the other end. With RotatE, S' shares twice the overlap with S
+  that same-degree far nodes do.
 - **The look-alike reading is partly built into TracIn.** For DistMult, a
   head-side edge (S, q, Y) gets a TracIn score proportional to
   Σ w_r·w_q·O·Y on the prediction (S, r, O). That is a dot product of the
@@ -67,7 +69,7 @@ with false edges checked against training edges only.
   - ROBOKOP RotatE: rate 0.01, validation MRR 0.399, best epoch 49 of 50.
   - ROBOKOP DistMult: rate 0.001, MRR 0.245, best epoch 6.
   - FB15k-237 DistMult: rate 0.001, MRR 0.263, best epoch 22.
-- FB15k-237 RotatE is still training and is not included yet.
+  - FB15k-237 RotatE: rate 0.001, MRR 0.328, best epoch 579.
 - Each run kept only its best checkpoint. So TracIn here uses one
   checkpoint: the dot product of the loss gradient of the prediction with
   that of a training edge, with the learning rate left out.
@@ -135,6 +137,7 @@ The table gives the levels behind the figure, for k = 10.
 | ROBOKOP RotatE, other | 0.387 / 0.341 / 0.390 | 0.239 / 0.198 / 0.190 | 0.246 / 0.194 / 0.188 |
 | ROBOKOP DistMult, treats-like | 0.245 / 0.126 / 0.158 | 0.039 / 0.018 / 0.024 | 0.062 / 0.031 / 0.036 |
 | ROBOKOP DistMult, other | 0.268 / 0.314 / 0.255 | 0.127 / 0.144 / 0.095 | 0.194 / 0.169 / 0.171 |
+| FB15k-237 RotatE, all | 0.283 / 0.151 / 0.245 | 0.066 / 0.042 / 0.051 | 0.088 / 0.042 / 0.042 |
 | FB15k-237 DistMult, all | 0.167 / 0.112 / 0.149 | 0.033 / 0.023 / 0.028 | 0.048 / 0.029 / 0.033 |
 
 **Likeness.**
@@ -170,13 +173,14 @@ The table gives the levels behind the figure, for k = 10.
   - +0.031 (+0.010 to +0.054) for RotatE;
   - +0.086 (+0.065 to +0.110) for DistMult, whose top far nodes join about
     as often as same-relation ones (0.233);
-  - +0.018 (+0.003 to +0.033) for FB15k-237 DistMult;
+  - +0.038 (+0.023 to +0.054) for FB15k-237 RotatE and +0.018 (+0.003 to
+    +0.033) for FB15k-237 DistMult;
   - none for other ROBOKOP relations (−0.002 for RotatE, +0.012 for
     DistMult).
 - Pooling treats-like and other edges hides this. For ROBOKOP DistMult,
   pooled top far nodes are joined 26% of the time against 22% for random
   ones.
-- Two-step paths (x = S') are 0.2% of top pairs or fewer, in every run.
+- Two-step paths (x = S') are 0.3% of top pairs or fewer, in every run.
 
 ## 2. A random sample of held-out edges, and which relations join
 
@@ -240,15 +244,19 @@ both. The controls' counts are their means over 10 draws.
 FB15k-237 is general knowledge. Only 7% of its held-out edges have a
 near-copy to copy from, against 41 to 78% in the biomedical graphs
 ([summary](../summary.md)). Clean DistMult scores 0.263 there, the same as
-the similarity lookup.
+the similarity lookup. Clean RotatE scores 0.328.
 
-- The top far nodes are like the other end there too, but less: +0.006 at S
-  and +0.015 at O above same degree.
-- They are joined by one edge less often than on ROBOKOP (0.167), and only
-  +0.018 above same degree.
+- **Likeness.** The top far nodes are like the other end there too:
+  - RotatE: +0.014 at S and +0.046 at O above same degree. At O, the top far
+    nodes' overlap with S is 0.088, twice the controls' 0.042.
+  - DistMult: +0.006 and +0.015.
+- **Joins.** The top far nodes are joined by one edge more often than
+  same-degree far nodes by about as much as on ROBOKOP: +0.038 (+0.023 to
+  +0.054) with RotatE and +0.018 with DistMult. Two-step paths are 0.3% of
+  pairs or fewer.
 - So the trails are not better where look-alikes are rarer. They are about
-  as disconnected, and point to look-alikes a little less.
-- RotatE on FB15k-237 will be added when its training finishes.
+  as disconnected as on ROBOKOP, and they still point to look-alikes. With
+  RotatE, the look-alike effect is at least as strong as on ROBOKOP.
 
 ## 4. Joins by k, ROBOKOP RotatE
 
@@ -429,7 +437,6 @@ No:
 - **Whether earlier checkpoints change it.** Only the best checkpoint of each
   model exists. TracIn over several checkpoints would weight early training,
   when vectors are less settled.
-- **RotatE on FB15k-237**, still training.
 - **How it depends on how well an edge is predicted.** Every prediction here
   was ranked in the top 10 from both ends.
 - **More or redrawn false edges**, as a possible source of the saved results'
