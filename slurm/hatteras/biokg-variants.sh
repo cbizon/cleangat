@@ -7,7 +7,7 @@
 # Run on the login node from a checkout with `uv sync --python 3.12` done, after
 #   python -m cleangat.biokg_variants --inputs-dir <ogbl_biokg inputs> --output-dir $ROOT/variants
 # Settings are those of the full graph's best models (learning rate 0.001, 80 epochs). The merged graphs have a ninth of the
-# edges and so get 400 epochs. The three function graphs are trained from two seeds. Everything is written under $ROOT/variant-runs.
+# edges and so get 400 epochs. Each epoch is validated on 3,000 edges, which only chooses the epoch kept; all hidden edges are ranked at the end. The three function graphs are trained from two seeds. Everything is written under $ROOT/variant-runs.
 set -euo pipefail
 ROOT=${ROOT:-/home/bizon/cleangat/biokg}
 ONLY=${1:-.*}
@@ -17,7 +17,7 @@ job() {  # job NAME CPUS MEM COMMAND
 }
 train() {  # train VARIANT MODEL SEED EPOCHS [rank]
   local inputs=$ROOT/variants/$1 out=$ROOT/variant-runs/$1/$2-seed$3
-  local command="$PY cleangat.kge --inputs-dir=$inputs --output-dir=$out --model=$2 --seed=$3 --epochs=$4 --learning-rate=0.001 --device=cpu --negative-filter=train"
+  local command="$PY cleangat.kge --inputs-dir=$inputs --output-dir=$out --model=$2 --seed=$3 --epochs=$4 --learning-rate=0.001 --device=cpu --negative-filter=train --eval-triples=3000"
   command+="; $PY cleangat.evaluate --inputs-dir=$inputs --best-of=$out --split=valid --device=cpu --output=$out/valid_ranks.json --ranks-output=$out/valid_ranks.npz"
   [[ "$1-$2-$3" =~ ^$ONLY$ ]] || return 0
   job "bv-$1-$2-$3" 16 24G "$command"
