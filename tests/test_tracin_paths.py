@@ -111,6 +111,15 @@ def test_plan_reduce_retrain_and_rank_run_end_to_end(inputs_dir, tmp_path):
     checkpoint = next((tmp_path / "whole").glob("*.pt"))
     tp.main(["plan", "--inputs-dir", str(inputs_dir), "--checkpoint", str(checkpoint), "--chosen", str(tmp_path / "chosen.npz"), "--samples", str(tmp_path / "samples.json"),
              "--output-dir", str(tmp_path / "plan"), "--per-group", "5"])
+    tp.main(["top-edges", "--inputs-dir", str(inputs_dir), "--checkpoint", str(checkpoint), "--chosen", str(tmp_path / "chosen.npz"), "--samples", str(tmp_path / "samples.json"),
+             "--output", str(tmp_path / "top.json")])
+    listed = json.loads((tmp_path / "top.json").read_text())
+    assert len(listed) == n
+    for entry in listed:
+        assert [v for _, _, v in entry["head"]] == sorted((v for _, _, v in entry["head"]), reverse=True)
+        for x, rank_s, rank_o, _, _ in entry["paths"]:
+            assert rank_s >= 10 or entry["head"][rank_s][0] == x
+            assert rank_o >= 10 or entry["tail"][rank_o][0] == x
     plan = json.loads((tmp_path / "plan/plan.json").read_text())
     assert len(plan) == 5 and all(set(p["edges_cut"]) == set(tp.ARMS) for p in plan)
     tp.main(["reduce", "--inputs-dir", str(inputs_dir), "--removed", str(tmp_path / "plan/removed.npz"), "--arm", "path1", "--output-dir", str(tmp_path / "reduced")])

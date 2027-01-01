@@ -4,6 +4,7 @@
 #   slurm/hatteras/tracin-paths.sh describe   # similarity and connections of every accurate hidden edge
 #   slurm/hatteras/tracin-paths.sh choose     # draw the predictions (runs here, seconds)
 #   slurm/hatteras/tracin-paths.sh measure    # TracIn and every path measure
+#   slurm/hatteras/tracin-paths.sh top-edges  # the best neighbours at each end, for the examples
 #   slurm/hatteras/tracin-paths.sh retrain    # RotatE again without the best paths, and the controls: 18 runs of 16 cores, 3 hours
 set -euo pipefail
 
@@ -29,6 +30,8 @@ case $1 in
     $TP choose --edges-dir "$OUT/edges" --shards 64 --output-dir "$OUT" ;;
   measure)
     submit measure 2 --array=0-63 "$TP measure --inputs-dir $IN --checkpoint $MODEL/checkpoint_epoch_0049.pt --chosen $OUT/chosen.npz --output-dir $OUT/measure --shard \$SLURM_ARRAY_TASK_ID --shards 64" ;;
+  top-edges)
+    submit top-edges 4 "" "$TP top-edges --inputs-dir $IN --checkpoint $MODEL/checkpoint_epoch_0049.pt --chosen $OUT/chosen.npz --samples $OUT/samples.json --output $OUT/top_edges.json" ;;
   retrain)
     plan="$TP plan --inputs-dir $IN --checkpoint $MODEL/checkpoint_epoch_0049.pt --chosen $OUT/chosen.npz --samples $OUT/samples.json --output-dir $OUT/removal"
     for arm in $ARMS; do

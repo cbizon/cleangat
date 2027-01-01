@@ -269,6 +269,36 @@ def removal_nodes(head: me.Side, tail: me.Side, near_s: np.ndarray, near_o: np.n
     return {"path": (best, best), "other": (off_s[:n], off_o[:n]), "random": (rng.choice(off_s, n, replace=False), rng.choice(off_o, n, replace=False))}
 
 
+def scored_ends(model: me.KGE, train: Triples, s: int, r: int, o: int) -> tuple[np.ndarray, Triples, np.ndarray]:
+    """The training edges at either end of a prediction: their rows in ``train``, the edges, and their TracIn scores."""
+    at = np.flatnonzero((train.src == s) | (train.dst == s) | (train.src == o) | (train.dst == o))
+    edges = train.take(at)
+    grad = me.loss_gradient(model, np.array([s]), np.array([r]), np.array([o]), np.array([True]))
+    return at, edges, me.tracin_scores(model, grad, edges.src, edges.rel, edges.dst, np.ones(len(at), dtype=bool), np.arange(len(at)), len(at))
+
+
+def top_edges(inputs_dir: Path, checkpoint: Path, chosen: Path, samples: Path, output: Path, top: int = TOP) -> None:
+    """For reading: the best neighbours at each end of every prediction in the plain samples, with their relation, and the ranks of the two-step paths."""
+    train = load_triples(inputs_dir)["train"]
+    model = me.load_kge_vectors(checkpoint)
+    with np.load(chosen) as z:
+        edges = {name: z[name] for name in z.files}
+    out = []
+    for name, members in json.loads(samples.read_text())["group"].items():
+        for i in members:
+            s, r, o = (int(edges[k][i]) for k in ("src", "rel", "dst"))
+            _, at, score = scored_ends(model, train, s, r, o)
+            head, tail = me.side(s, at.src, at.rel, at.dst, score, {o}), me.side(o, at.src, at.rel, at.dst, score, {s})
+            shared, in_head, in_tail = np.intersect1d(head.far, tail.far, return_indices=True)
+            best = np.argsort(np.maximum(in_head, in_tail), kind="stable")[:top]
+            listed = lambda side: [[int(x), int(key), float(v)] for x, key, v in zip(side.far[:top], side.key[:top], side.score[:top])]
+            out.append({"index": int(i), "group": name, "s": s, "r": r, "o": o, "similarity": float(edges["similarity"][i]), "head": listed(head), "tail": listed(tail),
+                        "head_far": len(head.far), "tail_far": len(tail.far),
+                        # x, its rank at each end (from 0) and how each edge to it runs (relation * 2 + direction)
+                        "paths": [[int(shared[j]), int(in_head[j]), int(in_tail[j]), int(head.key[in_head[j]]), int(tail.key[in_tail[j]])] for j in best]})
+    output.write_text(json.dumps(out) + "\n")
+
+
 def plan_removals(inputs_dir: Path, checkpoint: Path, chosen: Path, samples: Path, output: Path, per_group: int, seed: int = 0) -> None:
     """Choose predictions from each group's plain sample and write, per arm, the training edges to take out (row numbers in edges.npz)."""
     train = load_triples(inputs_dir)["train"]
@@ -286,10 +316,8 @@ def plan_removals(inputs_dir: Path, checkpoint: Path, chosen: Path, samples: Pat
             if kept == per_group:
                 break
             s, r, o = (int(edges[k][i]) for k in ("src", "rel", "dst"))
-            at = np.flatnonzero((train.src == s) | (train.dst == s) | (train.src == o) | (train.dst == o))
-            src, rel, dst = train.src[at], train.rel[at], train.dst[at]
-            grad = me.loss_gradient(model, np.array([s]), np.array([r]), np.array([o]), np.array([True]))
-            score = me.tracin_scores(model, grad, src, rel, dst, np.ones(len(at), dtype=bool), np.arange(len(at)), len(at))
+            at, ends, score = scored_ends(model, train, s, r, o)
+            src, rel, dst = ends.src, ends.rel, ends.dst
             head, tail = me.side(s, src, rel, dst, score, {o}), me.side(o, src, rel, dst, score, {s})
             near_s, near_o = (np.isin(np.arange(num_nodes), side.far) for side in (head, tail))
             arms = {}
@@ -377,6 +405,9 @@ def main(argv: list[str] | None = None) -> None:
     cut.add_argument("--samples", type=Path, required=True)
     cut.add_argument("--output-dir", type=Path, required=True)
     cut.add_argument("--per-group", type=int, default=250)
+    read = commands.add_parser("top-edges", help="the best neighbours at each end of every prediction, for reading")
+    for name in ("--inputs-dir", "--checkpoint", "--chosen", "--samples", "--output"):
+        read.add_argument(name, type=Path, required=True)
     reduce = commands.add_parser("reduce", help="write one arm's inputs")
     reduce.add_argument("--inputs-dir", type=Path, required=True)
     reduce.add_argument("--removed", type=Path, required=True)
@@ -400,6 +431,8 @@ def main(argv: list[str] | None = None) -> None:
         measure(args.inputs_dir, args.checkpoint, args.chosen, args.output_dir / f"measure-{args.shard}.json", args.shard, args.shards)
     elif args.command == "plan":
         plan_removals(args.inputs_dir, args.checkpoint, args.chosen, args.samples, args.output_dir, args.per_group)
+    elif args.command == "top-edges":
+        top_edges(args.inputs_dir, args.checkpoint, args.chosen, args.samples, args.output)
     elif args.command == "reduce":
         with np.load(args.removed) as z:
             write_reduced_inputs(args.inputs_dir, z[args.arm], args.output_dir)
