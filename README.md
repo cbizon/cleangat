@@ -5,9 +5,8 @@ the model's own channels rather than decompose an embedding. The design is in
 the vault note "GNN mechanistic interpretability"; ASHE notes are in the vault
 under `docs/`.
 
-**Start with [docs/summary.md](docs/summary.md)**, and read the warning at the
-top of it: training leaked which edges were held out, so the trained models'
-scores in this repository are wrong and are being rerun.
+**Start with [docs/findings.md](docs/findings.md)**: what link prediction on these
+graphs is really doing, what helps, and whether the models can be read.
 
 ## Setup
 
@@ -310,96 +309,6 @@ rights to create a ServiceAccount and RoleBinding in the namespace, and it
 leaves a standing credential on a cluster built for sensitive data, so ask
 ACIS before setting one up.
 
-A longer write-up, for a reader who has not been following along, is in
-[docs/results.md](docs/results.md): the architecture with diagrams, the
-training and evaluation design and why they are shaped that way, the
-per-relation results, and the open confounds.
-
-## Results so far
-
-The residual + LayerNorm run, 20 epochs at batch 4096 on one H100, 5h35m.
-
-- Validation MRR peaked at **epoch 12** (0.3889) and drifted to 0.3796 by
-  epoch 20 while training loss kept falling, so the last checkpoint is not
-  the best one. Nearly all the gain is in the first three epochs.
-- Test, the whole split at epoch 12: MRR 0.385, Hits@1 0.326, Hits@10 0.498,
-  AUROC 0.902, with 788 of 999 candidates surviving the filter. Validation
-  and test agree to within 0.005 on every figure.
-- The aggregate is carried by a few relations where the filter clears the
-  field: `affects:transport:increased` scores 0.987 with 74 rivals left, and
-  `affects:abundance` 0.984 with 353. `related_to` (0.802 against 897) and
-  `subclass_of` (0.649 against 992) are the strongest honest results.
-- Against a nearly full candidate set the model is at or near chance
-  (0.0075) on the predicates worth predicting: `regulates` 0.015,
-  `correlated_with` 0.033, `contraindicated_in` 0.051,
-  `treats_or_applied_or_studied_to_treat` 0.061, `has_adverse_event` 0.063.
-  `directly_physically_interacts_with` manages 0.110 from 681k edges.
-
-So it learned ontology structure and participation, and little about
-regulation, treatment or adverse events. That is worth holding in mind before
-labeling channels: if the units turn out to encode category, degree and
-ontology position, this is the behavioural evidence that agrees with them.
-Attribution graphs for a `treats` prediction would be tracing a prediction
-the model cannot actually make.
-
-14 tiny relations, 44 edges between them, have every candidate filtered out
-and so score 1.0 by default; `triples_without_rivals` reports how many such
-triples a run contains.
-
-### The architecture comparison
-
-Same seed, schedule, batch and fanouts; only `--no-residual --no-layernorm`
-differ. Validation at each run's best epoch:
-
-| run | best epoch | MRR | Hits@1 | Hits@10 | AUROC | final train loss |
-|---|---|---|---|---|---|---|
-| residual + LayerNorm | 12 | 0.389 | 0.331 | 0.501 | 0.903 | 0.2228 |
-| plain | 5 | 0.331 | 0.277 | 0.435 | 0.881 | 0.2217 |
-
-The plain run reaches a **lower training loss** and a worse validation MRR,
-peaks seven epochs earlier and decays further by epoch 20 (0.297 against
-0.380). It overfits harder, and it is worse at the task, but not by so much
-that the two aren't comparable models.
-
-Unit statistics at each run's best checkpoint:
-
-Medians over each layer's 256 channels; purity is the share of a channel's
-top-100 nodes with one Biolink type.
-
-| | std | range | frac positive | purity | >=90% one type |
-|---|---|---|---|---|---|
-| residual, L3 | 1.17 | [-4.6, 5.0] | 0.48 | 0.61 | 54/256 |
-| plain, L3 | 2.64 | [-10.6, 10.8] | 0.49 | **0.90** | **130/256** |
-
-- **Neither run has a dead unit.** Not one channel of 768 in either, by std
-  or by a threshold relative to the layer median. Removing the residuals did
-  not strand layer 1, which is what we expected it might.
-- Without LayerNorm the activations run about twice as wide and the layer-3
-  range doubles. Anything that compares channels across layers or runs has
-  to normalize first.
-- **The worse model has the more type-pure channels**: the median layer-3
-  channel's top 100 nodes are 90% one type against 61%, and 130 of 256
-  channels clear 90% against 54. Layer 1 is identical in the two runs
-  (0.58), so the gap opens as information moves up the stack.
-
-That last result wants care, for two reasons.
-
-The first is a confound in what `z` means. With residuals, a layer's `z` is
-a *correction* to the residual stream, and node type is already carried in
-the stream, so a unit has no reason to re-encode it. Without residuals every
-layer must re-represent everything it wants to pass on, type included. So
-part of the purity gap is the two architectures making `z` mean different
-things, not one being more readable than the other.
-
-The second is that top-activation purity is exactly the weak measure the
-[[Paper 18]] critics attack: a pattern over the top 100 nodes is not
-understanding, and a channel that fires on SmallMolecule is readable but may
-be saying nothing a node-type lookup doesn't. Gao's replacement test and
-ablation of weak activations are what would settle whether the plain run's
-channels are cleaner or merely coarser. Given that it also ranks worse, the
-likelier reading is that it leans harder on node type as a shortcut, which
-is the "chunky concepts" problem seen from inside the model.
-
 ## Caveats to carry forward
 
 - 3,968 nodes share an identical text embedding (duplicate text), so they
@@ -412,5 +321,3 @@ is the "chunky concepts" problem seen from inside the model.
   self-loop every node gets.
 - 76 nodes have no training edge. They still get an embedding, from their own
   features through the self-loop.
-- Comparing attribution graphs with the existing TracIn explanations is step
-  3 of the design and isn't started; TracIn ran on a different slice.

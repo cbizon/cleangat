@@ -2,9 +2,7 @@
 
 Instructions for whoever labels units, person or agent. A label is a claim
 about what one unit of the GAT computes, written so it can be tested.
-Background: [results.md](results.md) for the model, and
-[replacement-first-look.md](replacement-first-look.md) for how labels will be
-scored.
+Background: [findings.md](findings.md).
 
 ## What you are labelling
 
