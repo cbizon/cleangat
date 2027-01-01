@@ -17,8 +17,8 @@ The best model is RotatE. It is usually no better than copying where there is a
 close match to copy from, and better where there is not. Those harder edges are
 also where a useful prediction would come from, and every method is weak on them.
 
-A model's individual numbers do not mean anything a person can name. Directions
-found in them by a second, simple model often do.
+A model's individual numbers do not mean anything a person can name. About a quarter
+of the directions that a second, simple model finds in them do.
 
 ## How we tested
 
@@ -103,7 +103,8 @@ black square is copying. A model level with it shows as a ring around it.*
 
 RotatE is the best trained model on all five graphs. It beats copying clearly on
 ogbl-biokg and FB15k-237, slightly on ROBOKOP (0.40 against 0.37) and PrimeKG
-(0.44 against 0.43), and loses to it on Hetionet (0.27 against 0.28).
+(0.44 against 0.43), and loses to it on Hetionet (0.27 against 0.28). Copying is
+untuned here. Tuning its one setting on ROBOKOP brings it to 0.39.
 
 Where there is a near-copy, RotatE does no better than copying on any graph except
 ogbl-biokg. The model has seen everything the lookup uses, and makes no
@@ -177,29 +178,41 @@ next step.
 
 ## 5. Can a person read the models?
 
-**Single numbers, no. Directions found by a second model, often.** We tested this on
+**Single numbers, no. Directions found by a second model, sometimes.** We tested this on
 DistMult, where it had the best chance: each position in its vectors is multiplied
 only by the same position in the others, so position 17 could mean something by
 itself.
 
 Agents were shown the nodes on which a unit is strongest and asked to describe it, in
-words and as a rule that can be checked. The rule was scored on nodes they had not
-seen. They were not told which units were real and which were controls.
+words and as a rule that can be checked. They knew some units were controls, but not
+which. Each rule was scored on nodes they had not seen, by how much of the unit it
+explains beyond what the node's type already does. They did this for 400 units of four
+kinds.
 
-<!-- labels: final numbers from docs/pilot/distmult-vectors.md -->
+![Scores of 400 blind descriptions](pilot/figures/distmult-vectors-labels.png)
 
-Single positions could be described no better than random mixtures of positions. We
-then trained a sparse autoencoder, a simple model that rewrites each vector as a
-few directions chosen from a large learned set. Its directions could be described
-much better than those of the same autoencoder before training. Examples are
-compounds that act on serotonin, dopamine and related receptors, and enzymes that
-carry out oxidation together with the drug-metabolism pathways that use them.
+*Each dot is one unit and the line is the median. Pink marks units that are mostly
+lipids.*
 
-The descriptions are true but partial, and nearly all of these directions gather
-nodes that share an edge. They show how the model has organised what it was given,
-not anything new about biology.
+Descriptions of DistMult's own positions explain no more than descriptions of random
+mixtures of them: 3% of a typical unit against 4%. The few that do well are all about
+lipids.
 
-<!-- gat: channel check on the clean GATs -->
+We then trained a sparse autoencoder, a simple model that rewrites each vector as a few
+directions chosen from a large learned set. Descriptions of its directions explain 7%
+of a typical one, against 2% for the same autoencoder before training. The spread is
+wide. About a quarter can be described reasonably well, and the best are precise, such as
+compounds that act on the cell-death inhibitors BIRC2, BIRC3 and XIAP. The rest cannot.
+
+Even good descriptions are loose. When we put 100 of them into the model in place of the
+directions they describe, it did worse than with those directions taken out. And nearly
+every direction that matches a known group gathers nodes that share an edge. They show how
+the model has organised what it was given, not anything new about biology.
+
+A GAT's channels are not special either. In a check without descriptions, we counted how
+many of 256 channels match a group of nodes defined by the graph, such as everything
+linked to one gene. In the GAT that reads text, 89 do, but so do 78 random mixtures of its
+channels, and 62 channels match before any training.
 
 **Why did the model predict this edge?** TracIn answers that by scoring how much each
 training edge pushed a prediction up. Its top edges all touch one end of the
@@ -257,7 +270,7 @@ behind it.
 - [Copying as a predictor](pilot/similarity-baseline.md)
 - [Why the lipids stand out](pilot/lipids.md)
 - [Rules, and reading them off DistMult](pilot/distmult-rules.md)
-- [How false edges affect training](pilot/distmult-tracin.md)
+- [How false edges shape a model](pilot/false-edges.md)
 - [Reading DistMult's vectors](pilot/distmult-vectors.md)
 - [What TracIn's top edges point to](pilot/tracin-middle-edge.md)
 

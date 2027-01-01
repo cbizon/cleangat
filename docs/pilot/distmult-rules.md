@@ -1,9 +1,6 @@
 # Can we read rules off DistMult, and do rules help predict hidden links?
 
-*Written 31 December 2026, and redone the same day with a DistMult trained
-without a leak. The first version's DistMult numbers were wrong; they are listed
-[near the end](#what-changed-from-the-first-version). Code names and settings
-are at the end.*
+*Code names and settings are at the end.*
 
 ## The question
 
@@ -62,9 +59,6 @@ is always ranked first, 1/2 if always second, and so on.
 - **Shuffled DistMult** is our check against luck. DistMult learns 256 numbers
   for each relation. We hand each relation another relation's numbers and repeat
   the test. If the real numbers do no better, they were not telling us anything.
-- DistMult is trained by showing it made-up false links beside the true ones. In
-  the clean version used here, a made-up link is skipped only if it is a training
-  link. Hidden links can be called false, as they should be.
 
 ## 1. Can you read rules off DistMult?
 
@@ -298,27 +292,6 @@ removed or scored separately, before judging a model on this graph.
   6 of its 50 rounds of training on ROBOKOP and then gets worse, so different
   training settings might change these scores.
 
-## What changed from the first version
-
-The first version used a DistMult whose training skipped a made-up false link if
-it was really a hidden one. Hidden links were therefore never called false, and
-the model could learn from that. **The numbers in the "leaky" columns are wrong
-and should not be quoted.**
-
-| ROBOKOP test links | All links, leaky | All links, clean | No close look-alike, leaky | No close look-alike, clean |
-|---|---|---|---|---|
-| DistMult alone | 0.54 | 0.24 | 0.27 | 0.14 |
-| DistMult with counting's rules | 0.58 | 0.35 | 0.33 | 0.24 |
-| Rules alone, picked by DistMult | 0.19 | 0.21 | 0.16 | 0.18 |
-
-On FB15k-237, DistMult alone went from 0.59 to 0.26, and DistMult with rules from
-0.59 to 0.31.
-
-Rules found by counting were not affected, nor was their score alone (0.21).
-Finding them uses no made-up links. The step that weighs them does, but it skips
-training links only, so it was already done correctly. A test now checks that.
-Copying from look-alikes involves no training and was not affected.
-
 ## Details
 
 - One-step rules ("A implies B") cannot predict any hidden link in ROBOKOP. When
@@ -337,5 +310,5 @@ Copying from look-alikes involves no training and was not affected.
   cleangat.path_rules_page figures` draws the figures.
   `slurm/hatteras/path-rules.sh` runs it on the cluster.
 - Results are in `data/distmult_rules_clean/<graph>/` in the main checkout, not in
-  git. The leaky ones are in `data/distmult_rules/`. The rank files are on
+  git. The rank files are on
   Hatteras in `~/cleangat/distmult-rules/<graph>-clean/`.

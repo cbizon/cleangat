@@ -1,7 +1,7 @@
 # Reading DistMult's vectors
 
 *1 January 2027. MRR, near-duplicate and the training setup are defined in
-[what we learned](../what-we-learned.md).*
+[the findings](../findings.md).*
 
 We gave blind labellers 400 units taken from a trained DistMult and asked them to
 say what each one responds to: 100 single positions of its vectors, 100 random

@@ -35,8 +35,8 @@ ways this could show:
     and at O are joined by one training edge 1.8 points more often than
     same-degree far nodes with DistMult (+0.2 to +3.4), and 0.2 points more
     with RotatE (−1.9 to +2.2).
-  - That matches the [DistMult TracIn page](distmult-tracin.md), which finds +3 points on 1,312
-    validation edges with TracIn summed over training.
+  - A separate count on 1,312 validation edges, with DistMult's TracIn summed over
+    every training step, finds +3 points.
   - It is larger only for treats-like edges that the model ranks in its top
     10: +3 points with RotatE and +9 with DistMult. Those extra joins are
     mostly drug–disease edges (adverse events, causes, treats). They are the
@@ -200,7 +200,7 @@ and DistMult, and TracIn on true edges only.
 averaged over the 300 predictions; 95% bootstrap intervals.*
 
 - Against same-degree far nodes the excess is under 2 points.
-- This agrees with the [DistMult TracIn page](distmult-tracin.md) (section 5 there). That page used
+- This agrees with a separate count for DistMult, made with
   TracIn summed over every training step, k = 5, on 1,312 validation edges
   with no rank filter. Its top far nodes are joined 22% of the time, against
   19% for same-degree and 23% for random far nodes.
@@ -243,7 +243,7 @@ both. The controls' counts are their means over 10 draws.
 
 FB15k-237 is general knowledge. Only 7% of its held-out edges have a
 near-copy to copy from, against 41 to 78% in the biomedical graphs
-([summary](../summary.md)). Clean DistMult scores 0.263 there, the same as
+([the findings](../findings.md)). Clean DistMult scores 0.263 there, the same as
 the similarity lookup. Clean RotatE scores 0.328.
 
 - **Likeness.** The top far nodes are like the other end there too:
