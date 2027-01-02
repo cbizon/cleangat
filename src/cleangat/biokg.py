@@ -6,6 +6,8 @@
   - ``cuts``     function to function: RotatE and copying on the hidden edges whose two-step paths were cut (``cleangat.biokg_variants``).
   - ``variants`` side effects: the scores of the altered graphs.
 
+  - ``composition``  how each graph is made up: edges listed both ways, edges that share their pair with another relation, and so on.
+
 Each writes one small JSON file.
 """
 
@@ -19,7 +21,7 @@ import numpy as np
 
 from cleangat.biokg_variants import FUNCTION, side_effect_relations
 from cleangat.candidate_support import ENDS, NEAR, SCORERS, assemble, better_and_equal, expected_reciprocal, first_drawn, run_shard
-from cleangat.features import load_relation_names
+from cleangat.features import load_node_table, load_relation_names
 from cleangat.graph_data import KnownTriples, RelationPools, Triples, pair_keys
 from cleangat.graph_lookalikes import by_degree
 from cleangat.relation_scores import rank_correlation
@@ -226,6 +228,22 @@ def variant_scores(variants_dir: Path, runs_dir: Path) -> dict:
     return out
 
 
+def composition(triples: dict[str, Triples], node_type: np.ndarray, num_nodes: int, num_relations: int) -> dict:
+    """The make-up of a whole graph, hidden edges included. Shares are of its edges as stored."""
+    src, rel, dst = (np.concatenate([getattr(t, f) for t in triples.values()]) for f in ("src", "rel", "dst"))
+    key = (src * num_relations + rel) * num_nodes + dst
+    pair = pair_keys(src, dst, num_nodes)
+    links = np.unique(np.stack([pair, rel]), axis=1)[0]  # each relation of each pair once, whichever way it is listed
+    relations = np.unique(links, return_counts=True)[1]
+    degree = np.bincount(np.concatenate([src, dst]), minlength=num_nodes)
+    counts = np.sort(np.bincount(rel))[::-1]
+    return {"nodes": int((degree > 0).sum()), "edges": len(src), "relations": len(np.unique(rel)), "pairs": len(relations),
+            "both_ways": float(np.isin((dst * num_relations + rel) * num_nodes + src, key).mean()),
+            "pair_has_other_relation": float(relations[relations > 1].sum() / relations.sum()),
+            "within_type": float((node_type[src] == node_type[dst]).mean()), "node_types": len(np.unique(node_type)),
+            "largest_two_relations": float(counts[:2].sum() / counts.sum()), "median_degree": float(np.median(degree[degree > 0]))}
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="What makes ogbl-biokg different")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -234,6 +252,8 @@ def main(argv: list[str] | None = None) -> None:
     linked = commands.add_parser("linked")
     linked.add_argument("--inputs-dir", type=Path, required=True)
     linked.add_argument("--runs", nargs="+", required=True, metavar="NAME=DIR", help="run directories of cleangat.kge")
+    made_of = commands.add_parser("composition")
+    made_of.add_argument("--graph", nargs="+", required=True, metavar="NAME=INPUTS_DIR", help="inputs directories that have a nodes.tsv")
     for name in ("cuts", "variants"):
         sub = commands.add_parser(name)
         sub.add_argument("--variants-dir", type=Path, required=True)
@@ -257,6 +277,11 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "linked":
         triples, num_nodes, _ = load_edges(args.inputs_dir)
         out = linked_by_another(triples, load_relation_names(args.inputs_dir), num_nodes, {name: Path(path) for name, _, path in (item.partition("=") for item in args.runs)})
+    elif args.command == "composition":
+        out = {}
+        for name, _, inputs_dir in (item.partition("=") for item in args.graph):
+            triples, num_nodes, num_relations = load_edges(Path(inputs_dir))
+            out[name] = composition(triples, load_node_table(Path(inputs_dir)).primary_type, num_nodes, num_relations)
     elif args.command == "cuts":
         out = cut_effect(args.variants_dir, args.runs_dir, tuple(args.seeds), args.workers)
     else:

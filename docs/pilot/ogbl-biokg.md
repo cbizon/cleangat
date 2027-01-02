@@ -1,219 +1,223 @@
-# Why ogbl-biokg looks different
-
-> **Do not rely on this page yet.** Our copy of the graph lacks about 10% of its true edges, and
-> they were scored as wrong answers. Everything here is being rerun on the complete graph.
+# What is different about ogbl-biokg
 
 *MRR, similarity, near-copy, copying and hidden edge are defined in
 [the findings](../findings.md).*
 
-ogbl-biokg has more near-copies than ROBOKOP (59% of hidden edges against 45%), yet copying
-scores 0.28 on those edges, against 0.66 on ROBOKOP. It is also the one graph where RotatE
-clearly beats copying on them (0.43 against 0.28), and one where how well connected a node is
-matters as much as similarity.
+ogbl-biokg is the one graph where RotatE clearly beats copying on edges that have a near-copy
+(0.65 against 0.56), and where scores fall steeply as nodes get better connected. We asked what in
+the graph causes that, and what it says about predicting how a new graph will go.
 
 **In short**
 
-- Its near-copies are poor guides. They single out the right answer for 25% of the questions
-  they could help with, against 50% to 78% on the other four graphs.
-- RotatE's lead comes from one relation, `function-function`. Most of it can be had without a
-  model, by copying only from near-copies and doing it at both ends of the edge.
-- The 37 side-effect relations are a quarter of the hidden edges and produce most of the
-  effect of connectedness. Nothing we tried got more out of them than counting how
-  many edges each drug has, or only slightly more. RotatE and DistMult do worse than guessing.
+- Two unusual blocks of relations explain both. Nearly a third of its edges are a hierarchy with
+  every indirect link written out. About a quarter are 37 drug-to-drug relations that largely repeat each
+  other.
+- RotatE's lead comes from the hierarchy alone. Copying can match it there without a model, if only
+  near-copies vote and both ends of the edge are used.
+- The fall with connectedness comes from the side-effect relations. Nothing we tried does
+  much better on them than counting how many edges each drug has.
+- The rest of the graph behaves like ROBOKOP.
 
 Each hidden edge asks two questions, one for each end that is removed. We call the end that is
-left the kept node. Unless a figure says otherwise, scores are for a random 30,000 of each
-graph's tuning edges, with the same candidates as every score in the findings.
+left the kept node. Unless a figure says otherwise, scores are for a random 30,000 of each graph's
+tuning edges, with the same candidates for every method.
 
-## 1. Near-copies that do not point to one answer
+## 1. What the graph is made of
 
-For every question where a node similar enough to be a near-copy of the kept node has the
-right edge, we let only the near-copies vote, each by its similarity squared. We then counted
-the wrong answers with at least as many votes as the right one.
+| | Nodes | Edges | Relations | Edges listed in both directions | Links whose pair has another relation too | Edges between nodes of one type |
+|---|---|---|---|---|---|---|
+| ROBOKOP | 316,952 | 7,392,256 | 207 | 5% | 9% | 24% |
+| Hetionet | 45,158 | 2,250,197 | 24 | 0% | 13% | 21% |
+| ogbl-biokg | 93,773 | 5,289,450 | 51 | 76% | 33% | 76% |
+| PrimeKG | 129,375 | 4,050,064 | 30 | 0% | 0% | 44% |
+| FB15k-237 | 14,541 | 310,116 | 237 | 12% | 27% | has only one type |
+
+*Hidden edges included. A link is one relation between one pair of nodes, counted once whichever way
+it is listed.*
+
+Among the biomedical graphs, ogbl-biokg has by far the most edges between nodes of one type, and it
+lists all of those in both directions. It also has the most links that share their pair with another
+relation. These differences alone do not decide the scores: its protein-to-protein relations have
+both, and copying scores 0.76 on them and RotatE 0.72.
+
+Two blocks stand out.
+
+**`function-function`, 30% of hidden edges.** Its nodes are Gene Ontology terms, such as "lipid
+metabolic process", and its edges join a term to every broader term above it, however far up. We
+looked up 50 randomly drawn edges in today's ontology, after setting aside some whose identifiers we
+knew to be retired. In 43 both terms still exist, and 28 of those are linked there as broader and
+narrower terms, or as part of or regulating one another. For the same terms paired at random it was
+4 of 44. Every edge is listed in both directions under one name, so nothing says which term is the
+broader.
+
+**Side effects, 24% of hidden edges.** 37 relations join two drugs that, taken together, cause a
+kind of side effect, such as "cardiovascular system disease". There are 62,899 pairs among about 640
+drugs, and a typical pair has 9 of the 37 relations.
+
+## 2. Do its near-copies point to one answer?
+
+For every question where a near-copy of the kept node has the right edge, we let only the
+near-copies vote, each by its similarity squared. We then counted the wrong answers with at least as
+many votes as the right one.
 
 ![How many wrong answers near-copies back as strongly as the right one](figures/biokg-singled-out.png)
 
 *Blue: no wrong answer has as many votes, so the near-copies single out the right one.*
 
-On ROBOKOP the near-copies single out the right answer 78% of the time, and on ogbl-biokg 25%.
-The same holds relation by relation. `function-function` and two protein relations have
-near-copies for at least 90% of their edges, as some ROBOKOP and PrimeKG relations do, and
-their near-copies single out the answer for 17% to 32% of questions, against 53% to 100%.
+They single out the right answer for 74% of questions, close to ROBOKOP's 78% and more than on the
+other three graphs. So near-copies are as good a guide here as elsewhere. What is different is what
+copying makes of them in one relation.
 
-Two simpler explanations do not fit:
+## 3. Why copying does badly on `function-function`
 
-- **It is not that near-copies back more candidates.** On ogbl-biokg they give some support to
-  18 wrong answers in a typical question. On ROBOKOP it is 20 and on PrimeKG 136. What differs
-  is that a few wrong answers get as much support as the right one. Exact ties are rare.
-- **It is not only that the near-copies are less close.** Where the closest has a similarity
-  between 0.6 and 0.7, they single out the answer for 21% of ogbl-biokg's questions, and for
-  51% to 69% on the other graphs.
-
-## 2. What `function-function` is
-
-Its nodes are Gene Ontology terms, such as "lipid metabolic process", and its edges join a term
-to every broader term above it, however far up. We looked up 50 randomly drawn edges in
-today's ontology, after setting aside some whose identifiers we knew to be retired. In 43 both terms
-still exist, and 28 of those are linked there as broader and narrower terms, or as part of or
-regulating one another. For the same terms paired at random it was 4 of 44.
-
-Every edge is listed in both directions under one name, so nothing in the graph says which term
-is the broader. The typical term has 15 edges. The term at the top, "biological process", has
-26,663, and appears under three identifiers.
-
-Copying does badly here for two reasons, which we measured by changing one thing at a time. Of
-the two terms, we call the one with fewer edges the specific one.
+96% of its hidden edges have a near-copy, yet copying scores 0.43 and RotatE 0.75. We changed one
+thing about copying at a time. Of the two terms, we call the one with fewer edges the specific one.
 
 ![Ways of copying on function-function, and what cutting paths does](figures/biokg-functions.png)
 
 **The crowd outvotes the near-copies.** Copying lets every node that shares an edge vote. Here
-thousands of terms share the few at the top, and their small votes add up. When the specific
-term is kept, letting only near-copies vote raises the score from 0.33 to 0.48.
+thousands of terms share the few at the top, and their small votes add up. When the specific term is
+kept, letting only near-copies vote raises the score from 0.53 to 0.85.
 
 **Copying looks from one end only.** When the general term is kept, few terms resemble it. The
-answer, a specific term, often does have a near-copy, and that near-copy has the edge. Copying never uses
-this. Asking instead which candidates resemble a node already linked to the general term raises
-the score from 0.13 to 0.40.
+answer, a specific term, often does have a near-copy with the same edge, but copying never uses it.
+Asking instead which candidates resemble a node already linked to the general term raises the score
+from 0.32 to 0.62.
 
-With both changes, copying scores 0.46 on `function-function`, where plain copying scores 0.23
-and RotatE 0.54.
+With both changes copying scores 0.77, level with RotatE's 0.75. The two are not doing the same thing,
+though: copying is ahead when the specific term is kept (0.87 against 0.70), and RotatE when the
+general one is (0.79 against 0.66).
 
-## 3. What RotatE has that copying does not
+**RotatE does not need the paths through the hierarchy.** If A is under B and B is under C, then A is
+under C, so a model could be following such steps. We took 2,000 hidden edges, cut every two-step
+path between their ends, and trained RotatE again on the hierarchy alone, from two random starts. We
+cut the steps at the better connected end, so that the other end kept all its edges. For
+comparison we cut as many edges of the same nodes that were on no such path. RotatE scored 0.79 on
+those edges with nothing cut, 0.77 with other edges cut and 0.78 with the paths cut, each good to
+about 0.01. We did not test longer paths.
 
-The same two changes can be made on every graph.
+## 4. The same two changes on every graph
 
 ![Copying from near-copies at both ends, on five graphs](figures/biokg-ends.png)
 
-*Edges with no near-copy have no votes here and are ranked at random, which is why this version
-does badly overall on FB15k-237.*
+*Edges with no near-copy get no votes here and are ranked at random, which is why this version does
+badly overall on FB15k-237.*
 
-On ogbl-biokg's edges with a near-copy it scores 0.44 and RotatE 0.43. On every other graph it
-is ahead of RotatE too. So ogbl-biokg is not an exception in which a model gets more from
-near-copies than can be copied from them. It is a graph on which our version of copying wastes them.
+On edges with a near-copy this version is ahead of RotatE on all five graphs, by between 0.02 on
+PrimeKG and 0.19 on Hetionet. So ogbl-biokg is not an exception in which a model gets more out of
+near-copies than can be copied from them. The comparison favours copying a little, because these
+edges were picked for having a near-copy with the right edge.
 
-This comparison favours copying a little, because these edges were picked for having a
-near-copy with the right edge. Over all edges RotatE is still ahead on ogbl-biokg, 0.30 against
-0.26.
+## 5. Why the side effects are so hard
 
-**What is left is not two-step paths.** On `function-function` RotatE stays ahead, 0.54 against
-0.46. An obvious candidate is the hierarchy itself: if A is under B and B is under C, then A is
-under C. To test it we took 2,000 hidden edges and cut every two-step path between their ends,
-then trained RotatE again on the hierarchy alone, from two random starts. We cut the steps at
-the better connected end, so that the other end kept all its edges. For comparison we cut as many edges
-of the same nodes that were on no such path.
+Copying scores 0.13 on them, RotatE 0.02 and DistMult 0.01. Guessing scores 0.02. We tested three
+possible causes.
 
-RotatE scored 0.66 on those edges with nothing cut, 0.64 with other edges cut and 0.67 with the
-paths cut (right panel of the figure in section 2; each is good to about 0.01). So it does not need
-those paths. We did not test longer ones, and did not find what the rest of its lead comes from.
-
-## 4. Why the side effects are so hard
-
-These relations join two drugs that, taken together, cause a kind of side effect, such as
-"cardiovascular system disease". There are 62,674 pairs of about 640 drugs, and a typical pair
-has 8 of the 37 relations. Copying scores 0.05 on them, RotatE 0.010 and DistMult 0.005. Guessing
-scores about 0.015. There were three possible causes.
-
-**Relations that say nearly the same thing: yes, for the trained models.** Our split hides all
-the relations of a pair together. So in training the right answer is never linked to the kept
-drug, while 52% of the wrong answers are, by some other side effect.
+**Relations that repeat each other: yes, for the trained models.** Our split hides all the relations
+of a pair together. So in training the right answer is never linked to the kept drug, while 47% of the
+wrong answers are, by some other side effect.
 
 ![Wrong answers ranked above the right one](figures/biokg-linked.png)
 
-RotatE ranks 76% of those linked wrong answers above the right one, and only 22% of the others.
-It puts drugs that interact with the kept drug in any way near the top, and on these questions that
+RotatE ranks 69% of those linked wrong answers above the right one, and only 18% of the others. It
+puts drugs that interact with the kept drug in any way near the top, and on these questions that
 counts against it.
 
-To see how much this matters we took the side-effect edges alone, changed one thing at a time
-and trained again.
+To see how much this matters we took the side-effect edges alone, changed one thing at a time and
+trained again.
 
 ![The side-effect relations with one thing changed at a time](figures/biokg-side-effects.png)
 
-*MRR on each graph's own hidden edges. Merging leaves fewer wrong answers, so guessing does better there
-too. The models score higher on the first graph than in the full one, where they were kept at the epoch that
-was best for all relations.*
+*MRR on each graph's own hidden edges. Merging leaves fewer wrong answers, so guessing does better
+there too. The models score higher on the first graph than in the full one, where they were kept at the
+epoch that was best for all relations.*
 
-Hiding each relation of a pair by itself raises RotatE from 0.03 to 0.06 and DistMult from 0.02 to
-0.06. That puts them above counting edges for the first time, but still very low.
+Hiding each relation of a pair by itself raises RotatE from 0.07 to 0.13 and DistMult from 0.04 to
+0.11. They then do about as well as copying, and no better.
 
-**No near-copies: not in itself.** Merging the 37 relations into one gives 98% of hidden edges a
-near-copy, where before none had one. Copying rises to 0.31. But ranking drugs by nothing but
-their number of edges scores 0.29. And when we exchanged the drugs' partners at random, so that
-only each drug's number of partners was kept, 96% of edges still had a near-copy. Drugs with
-many partners share many by chance. These near-copies say little beyond that.
+**Too few near-copies: not in itself.** Only 13% of these edges have a near-copy. Merging the 37
+relations into one gives 98% of them one, and copying rises to 0.31. But ranking drugs by nothing but
+their number of edges scores 0.29. And when we exchanged the drugs' partners at random, so that only
+each drug's number of partners was kept, 95% of edges still had a near-copy. Drugs with many partners
+share many by chance, so these near-copies say little beyond that.
 
 **Very well connected drugs: yes.** In all four versions copying does no better, or barely better,
-than counting edges. So how many partners a drug has is nearly all that copying finds here. The
-trained models fall short even of that, except when each relation is hidden by itself.
+than counting edges. How many partners a drug has is nearly all that copying finds here.
 
-## 5. How much each group of relations explains
+## 6. How much each block explains
 
 We left out one group of hidden edges at a time and averaged again. Nothing was retrained.
 
 ![Scores with each group of relations left out](figures/biokg-blocks.png)
 
-- **`function-function` is RotatE's lead.** With it, RotatE is ahead of copying by 0.15 on edges
-  with a near-copy. Without it, by 0.02.
-- **It is not the whole of copying's low score.** Without it copying scores 0.31 on edges with a
-  near-copy, still less than half of ROBOKOP's 0.66. No single group brings it close, because
-  the protein relations have the same kind of near-copies.
-- **The side effects are most of the connectedness effect.** Their drugs have thousands of edges
-  each. Without them, the rank correlation between RotatE's score and the number of edges of the
-  less connected node goes from −0.57 to −0.20. Scores still fall among nodes with
-  more than about 16 edges.
-- **They also hold the overall score down.** Without them RotatE scores 0.39 and copying 0.25,
-  and 77% of edges have a near-copy.
+- **`function-function` is the whole of RotatE's lead.** Without it copying is ahead, 0.65 against
+  0.57 on edges with a near-copy and 0.41 against 0.35 on all edges.
+- **The side effects are the whole of the fall with connectedness.** Without them, the rank correlation
+  between RotatE's score and the number of edges of the less connected node goes from −0.49 to
+  −0.05.
+- **The side effects also hold the overall score down.** Without them RotatE scores 0.61 and copying
+  0.51.
 
-## 6. What to measure on a new graph
+## 7. What to measure on a new graph
 
 The share of edges with a near-copy says how often copying has something to go on. It does not say
-whether that is any good, and as the merged side effects show, a graph can be full of near-copies that mean
-little. The second number to measure is **how often the near-copies single out
-the right answer**. Like the first, it takes only a set of hidden edges and no model.
+whether that is any good, and as the merged side effects show, a graph can be full of near-copies that
+mean little. The second number to measure is **how often the near-copies single out the right
+answer**. Like the first, it takes only a set of hidden edges and no model.
 
 ![RotatE's score against both measures, by relation](figures/biokg-property.png)
 
-*Each dot is one of the 52 relations, over the five graphs, with at least 100 sampled edges that
-have a near-copy.*
+*Each dot is one of the 54 relations, over the five graphs, with at least 100 sampled edges that have
+a near-copy.*
 
-On edges with a near-copy, RotatE's score follows the second number (rank correlation 0.71) and
-hardly follows the first (0.26). For copying it is 0.79 against 0.28, though there the
-link is partly built in, since copying uses the same votes.
-
-It also orders the graphs:
+On edges with a near-copy, RotatE's score follows the second number (rank correlation 0.73) better
+than the first (0.54). On the four other graphs alone it is 0.76 against 0.32. Within ogbl-biokg
+it is the other way round (0.46 against 0.88), but that is only 13 relations.
 
 | | Edges with a near-copy | Near-copies single out the answer | Copying, those edges | RotatE, those edges |
 |---|---|---|---|---|
 | ROBOKOP | 45% | 78% | 0.66 | 0.62 |
+| ogbl-biokg | 67% | 74% | 0.56 | 0.65 |
 | PrimeKG | 78% | 61% | 0.52 | 0.52 |
 | FB15k-237 | 7% | 59% | 0.59 | 0.51 |
 | Hetionet | 41% | 50% | 0.47 | 0.42 |
-| ogbl-biokg | 59% | 25% | 0.28 | 0.43 |
 
 So to guess how a new graph will go:
 
-1. Few near-copies: expect low scores from everything.
-2. Many near-copies that single out the answer: copying and RotatE will both do well, and about equally.
-3. Many near-copies that do not: both will do worse. RotatE will be ahead where the crowd
-   outvotes the near-copies, or where they sit at the answer's end.
+1. Few near-copies: expect low scores from every method on most edges.
+2. Near-copies that usually single out the answer: expect high scores on the edges that have them.
+3. Then look for a large relation in which most nodes share a few very general neighbours, such as
+   a hierarchy with its indirect links written out. There plain copying will fall behind RotatE.
+4. And look for many relations between the same pairs of nodes. If all the edges of a pair are hidden
+   together, trained models can do worse than guessing on them.
 
-The fit is loose. ogbl-biokg and Hetionet are level for RotatE although their near-copies differ a
-great deal, and among ogbl-biokg's own 11 relations the second number barely orders RotatE's
-scores (0.25). `function-function` is the main reason: RotatE does better there than its near-copies suggest.
+The third and fourth each rest on one block of one graph.
+
+## A trap with this benchmark
+
+The files the benchmark calls "raw" hold only its training edges. The 325,756 edges of its
+validation and test splits are in separate files. Built from the raw files alone, the graph lacks
+about 10% of its true edges, and each of those counts as a wrong answer. Near-copies back exactly
+those edges, so copying is hit hardest: it scores 0.20 that way and 0.42 on the whole graph.
+
+Any graph that is known to be incomplete has the same problem to some degree, ROBOKOP included. Some
+of the "wrong" answers that near-copies back will be true edges nobody has recorded, and we cannot tell how many.
 
 ## What we do not know
 
-- **Why ogbl-biokg's near-copies are poor guides.** We showed that it is not their closeness or
-  how many candidates they back. We did not find what it is.
-- **What the rest of RotatE's lead on `function-function` is.** It is not two-step paths.
-- **How the side effects would score under the benchmark's own split.** We used the same kind of split on
-  every graph, which hides all edges of a pair together.
+- **How the side effects would score under the benchmark's own split.** We used the same kind of split
+  on every graph, which hides all edges of a pair together.
 - **Whether the order of the five graphs would hold for others.** Five is a small number.
+
+- **How the GATs do on the whole graph.** They were still training when this was written.
 
 ## Details
 
-- `cleangat.candidate_support` scores every candidate of the sampled questions in each way. It
-  checks its copying scores against the ranks saved earlier. Jobs: `slurm/hatteras/candidate-support.sh`.
-- `cleangat.biokg_variants` writes the altered graphs, and `slurm/hatteras/biokg-variants.sh`
-  trains on them.
-- `cleangat.biokg` writes the results in `data/biokg/`, and `python -m cleangat.biokg_page`
-  draws the figures.
+- `cleangat.external_graphs` builds the whole graph from the benchmark's raw and split files, and
+  `slurm/hatteras/complete-biokg.sh` trains on it.
+- `cleangat.candidate_support` scores every candidate of the sampled questions in each way. It checks
+  its copying scores against the ranks saved earlier. Jobs: `slurm/hatteras/candidate-support.sh`.
+- `cleangat.biokg_variants` writes the altered graphs, and `slurm/hatteras/biokg-variants.sh` trains
+  on them.
+- `cleangat.biokg` writes the results in `data/biokg/`, and `python -m cleangat.biokg_page` draws the
+  figures.

@@ -37,6 +37,8 @@ def _dots(ax, rows: list[tuple[str, dict]], methods: tuple, limit: float) -> Non
             ax.scatter([scores[key]], [y], s=size, color=colour, marker=marker, edgecolor="white", linewidth=0.9, zorder=3 + z, label=name if y == 0 else None)
     ax.set_yticks(range(len(rows)), [name for name, _ in reversed(rows)], fontsize=9.5, color=INK)
     ax.set_ylim(-0.6, len(rows) - 0.4)
+    if max(scores[m[0]] for _, scores in rows for m in methods) > limit:
+        raise ValueError(f"A score is beyond the end of the axis at {limit}")
     ax.set_xlim(0, limit)
     ax.set_xlabel("MRR", fontsize=9, color=MUTED)
     _style(ax, "x")
@@ -90,12 +92,12 @@ def figure_functions(summary: dict, cuts: dict, out: Path) -> None:
     fig, axes = plt.subplots(1, 2, figsize=(13.5, 3.9), width_ratios=(1.25, 1))
     by_end = summary["ogbl_biokg"]["blocks"]["function-function"]["by_kept_end"]
     ways = (("copying", "Copying", INK), ("near", "Near-copies only", GREY), ("answer", "Copying at the answer's end", LIGHT), ("both_near", "Near-copies only, both ends", BLUE), ("rotate", "RotatE", ORANGE))
-    _bars(axes[0], [("Specific term kept,\ngeneral term asked for", by_end["less connected"]), ("General term kept,\nspecific term asked for", by_end["more connected"])], ways, 0.75)
+    _bars(axes[0], [("Specific term kept,\ngeneral term asked for", by_end["less connected"]), ("General term kept,\nspecific term asked for", by_end["more connected"])], ways, 1.0)
     _title(axes[0], "All sampled function-function edges")
     graphs = (("functions", "Nothing cut", "#d9d9d9"), ("functions_others_cut", "Other edges cut", "#b39ddb"), ("functions_paths_cut", "Two-step paths cut", PURPLE))
     rotate = lambda graph: float(np.mean([v for key, v in cuts["graphs"][graph]["mrr"].items() if key.startswith("rotate_seed")]))
     groups = [("RotatE", {g: rotate(g) for g, *_ in graphs}), ("Near-copies only,\nboth ends", {g: cuts["graphs"][g]["mrr"]["both_near"] for g, *_ in graphs})]
-    _bars(axes[1], groups, graphs, 0.75)
+    _bars(axes[1], groups, graphs, 1.0)
     _title(axes[1], f"{cuts['targets']:,} hidden edges, before and after cutting")
     for ax, columns in zip(axes, (3, 3)):
         ax.legend(frameon=False, fontsize=8.5, loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=columns, columnspacing=1.2, handlelength=1.2)
@@ -105,6 +107,8 @@ def figure_functions(summary: dict, cuts: dict, out: Path) -> None:
 
 def _bars(ax, groups: list[tuple[str, dict]], series: tuple, limit: float) -> None:
     """Grouped bars with their values on top: ``series`` is (key, name, colour)."""
+    if max(scores[key] for _, scores in groups for key, *_ in series) > limit:
+        raise ValueError(f"A score is beyond the end of the axis at {limit}")
     width = 0.82 / len(series)
     for i, (key, name, colour) in enumerate(series):
         x = np.arange(len(groups)) + (i - (len(series) - 1) / 2) * width
@@ -162,7 +166,7 @@ def figure_blocks(summary: dict, out: Path) -> None:
     rows = [("Nothing left out", biokg["all"])] + [(f"Without {BLOCK_NAMES[name]}", block["without"]) for name, block in biokg["blocks"].items()]
     fig, axes = plt.subplots(1, 3, figsize=(15, 3.9), width_ratios=(1, 1, 1.05))
     for ax, key, title in zip(axes, ("mrr", "mrr_near"), ("All hidden edges", "Hidden edges with a near-copy")):
-        _dots(ax, [(name, row[key]) for name, row in rows], (ROTATE, COPYING), 0.6)
+        _dots(ax, [(name, row[key]) for name, row in rows], (ROTATE, COPYING), 0.85)
         _title(ax, title)
     axes[1].set_yticklabels([])
     for pattern, colour, style, name in ((biokg["degree"], ORANGE, "-", "RotatE"), (biokg["blocks"]["side effects"]["degree_without"], ORANGE, (0, (2, 2)), "RotatE, without side effects")):
@@ -170,13 +174,13 @@ def figure_blocks(summary: dict, out: Path) -> None:
         axes[2].plot([np.sqrt(b["low"] * max(b["high"] - 1, b["low"])) for b in kept], [b["mrr"] for b in kept], color=colour, linestyle=style, linewidth=2, marker="o", markersize=4, label=name)
     axes[2].set_xscale("log", base=2)
     axes[2].set_xticks([1, 8, 64, 512, 4096], ["1", "8", "64", "512", "4k"])
-    axes[2].set_ylim(0, 0.7)
+    axes[2].set_ylim(0, 1)
     axes[2].set_xlabel("Edges of the less connected node", fontsize=9, color=MUTED)
     axes[2].set_ylabel("MRR", fontsize=9, color=MUTED)
     axes[2].legend(frameon=False, fontsize=8.5, loc="upper right")
     _title(axes[2], "RotatE by how well connected a node is")
     _style(axes[2])
-    axes[0].legend(frameon=False, fontsize=8.5, loc="lower right")
+    axes[0].legend(frameon=False, fontsize=8.5, loc="upper left")
     _save(fig, out)
 
 

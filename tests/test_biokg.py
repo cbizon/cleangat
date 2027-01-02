@@ -4,11 +4,12 @@ import numpy as np
 import pytest
 
 from cleangat import similarity
-from cleangat.biokg import blocks, leave_out, linked_by_another, main, questions, ranked_among, summarise_graph
+from cleangat.biokg import blocks, composition, leave_out, linked_by_another, main, questions, ranked_among, summarise_graph
 from cleangat.biokg_variants import main as write_variants
 from cleangat.biokg_variants import write_variant
 from cleangat.candidate_support import main as count
 from cleangat.kge import KGEConfig, train_kge
+from cleangat.graph_data import Triples
 from cleangat.similarity import load_edges
 from tests.test_biokg_variants import NAMES, NODES, toy
 
@@ -113,3 +114,13 @@ def test_main_writes_every_file(graph, tmp_path):
     assert cuts["graphs"]["functions_paths_cut"]["mrr"]["shared"] < cuts["graphs"]["functions"]["mrr"]["shared"]
     for row in variants.values():
         assert row["mrr"]["rotate"] == row["mrr"]["copying"] and row["mrr"]["guessing"] > 0
+
+
+def test_composition_counts_a_small_graph():
+    # 0 and 1 are of one type and linked both ways by relation 0 and once by relation 1; 0 to 2 crosses types
+    train = Triples(np.array([0, 1, 0]), np.array([0, 0, 1]), np.array([1, 0, 1]))
+    valid = Triples(np.array([0]), np.array([0]), np.array([2]))
+    out = composition({"train": train, "valid": valid}, np.array([0, 0, 1, 1]), 4, 2)
+    assert (out["nodes"], out["edges"], out["pairs"], out["relations"], out["node_types"]) == (3, 4, 2, 2, 2)
+    assert out["both_ways"] == 0.5 and out["within_type"] == 0.75
+    assert out["pair_has_other_relation"] == pytest.approx(2 / 3)  # of three links, the two between 0 and 1

@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from cleangat import biokg_page
 from cleangat.biokg import METHODS
 from cleangat.findings import GRAPHS
@@ -40,3 +42,13 @@ def test_every_figure_is_written_from_the_command_line(tmp_path, capsys):
     written = sorted(path.name for path in (tmp_path / "figures").iterdir())
     assert written == [f"biokg-{name}.png" for name in ("blocks", "ends", "functions", "linked", "property", "side-effects", "singled-out")]
     assert all((tmp_path / "figures" / name).stat().st_size > 10_000 for name in written) and "wrote 7 figures" in capsys.readouterr().out
+
+
+def test_a_score_beyond_the_axis_is_refused_rather_than_cut_off():
+    import matplotlib.pyplot as plt
+
+    _, ax = plt.subplots()
+    with pytest.raises(ValueError, match="beyond the end"):
+        biokg_page._bars(ax, [("a", {"x": 0.9})], (("x", "X", "#000000"),), 0.75)
+    with pytest.raises(ValueError, match="beyond the end"):
+        biokg_page._dots(ax, [("a", {"x": 0.9})], (("x", "X", "#000000", "o", 50),), 0.75)
