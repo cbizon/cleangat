@@ -191,22 +191,6 @@ erythromycin at the other.
 - Whether TracIn summed over training would agree. Only RotatE's best epoch was saved.
 - Whether the retraining result holds within a single relation.
 
-## Suggested wording for the findings
-
-For section 6, in place of the paragraph that begins "The results fit":
-
-> The results fit. When RotatE gets an edge right and has a nearly identical node to copy from,
-> TracIn almost never returns a path (0.4% of predictions), and taking paths out of training
-> hurts no more than taking out other edges. When there is nothing to copy, it returns one for
-> 36% of predictions, more than chance, and RotatE needs them: without the paths its MRR on
-> those edges falls from 0.82 to 0.61, against 0.78 without as many other top edges. Most of these paths
-> say what the two ends have in common, and do not lead from one to the other
-> ([details](pilot/tracin-paths.md)).
-
-The section's last line could then read: "So for most predictions, a more useful explanation is a
-list of the similar nodes behind it and what they share. A path is worth looking for only when
-there is no similar node."
-
 ## Details
 
 - `cleangat.tracin_paths` chooses the predictions, measures the paths and plans the removals.

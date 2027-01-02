@@ -255,7 +255,7 @@ All of this is for DistMult. We have not yet put a GAT's channels through the sa
 
 TracIn is a way to ask why a model made a prediction. It scores each training edge by how
 much it pushed the prediction up. People hope for a story: a path of edges leading from one
-node to the other. What comes back is a set of edges touching the first node and a set
+node to the other. What usually comes back is a set of edges touching the first node and a set
 touching the second, which do not meet.
 
 That is what to expect from a model that works by similarity. If RotatE predicts that drug S
@@ -269,8 +269,25 @@ nodes that resemble S. We also checked whether the two sets are joined by a sing
 TracIn cannot see. For RotatE on ROBOKOP 35.0% of pairs are, against 34.8% for nodes that are
 just as well connected ([details](pilot/tracin.md)).
 
-So a more useful explanation of such a prediction is a list of the similar nodes behind it,
-and what they share.
+Paths do matter where there is nothing to copy. We took hidden ROBOKOP edges that RotatE
+gets right, asked TracIn for two-step paths, and then trained RotatE again without the best
+of them. For comparison we trained it without as many other top edges.
+
+| Closest node to copy from | TracIn returns a path | Change in MRR without the paths | Without as many other top edges |
+|---|---|---|---|
+| None | 36% | −0.21 | −0.04 |
+| Similarity under 0.1 | 23% | −0.13 | −0.08 |
+| 0.3 to 0.7 | 8% | −0.12 | −0.14 |
+| Over 0.9 | 0.4% | −0.03 | −0.03 |
+
+With a nearly identical node to copy from, TracIn almost never returns a path, and the paths
+matter no more than other edges. With nothing to copy, it returns them more often than
+chance, and RotatE depends on them. Even there, most of the paths only say what the two ends
+have in common, such as both occurring in the cytosol. They do not lead from one to the other
+([details](pilot/tracin-paths.md)).
+
+So for most predictions, a more useful explanation is a list of the similar nodes behind it,
+and what they share. A path is worth looking for only when there is no similar node.
 
 ## 7. How should you judge a link predictor on a graph like this?
 
@@ -320,5 +337,6 @@ and what they share.
 - [How false edges shape a model](pilot/false-edges.md)
 - [Reading DistMult's vectors](pilot/distmult-vectors.md)
 - [What TracIn's top edges point to](pilot/tracin.md)
+- [When TracIn returns paths](pilot/tracin-paths.md)
 
 Figures are drawn by `python -m cleangat.findings`.
