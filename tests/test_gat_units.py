@@ -118,8 +118,10 @@ def test_labels_are_scored_summed_up_and_drawn(layer, earlier, lipid_inputs, tmp
     by_row = {r["channel"]: r for r in scores}
     for row in again["units"]:
         assert row["added"] == pytest.approx([by_row[row["row"]]["added_r2"], 0.01 * row["index"]])
-    gat_units.main(["figure", "--key-dir", str(tmp_path / "pass-key"), "--output", str(tmp_path / "labels.png")])
+    gat_units.main(["figure", "--key-dir", str(tmp_path / "pass-key"), "--output", str(tmp_path / "labels.png"), "--labels-page", str(tmp_path / "labels.md")])
     assert (tmp_path / "labels.png").stat().st_size > 0
+    listed = (tmp_path / "labels.md").read_text()
+    assert "# The 16 blind labels" in listed and listed.count("well connected") == 16 and listed.count("| channel ") == 4 and listed.count("| mixture ") == 4 and listed.count("| direction ") == 8 and "gat-units.md" in listed
     extra = tmp_path / "pass" / "labels" / "batch9"
     extra.mkdir()
     (extra / "L1_C000.json").write_text(json.dumps({"layer": 1, "channel": 0, "positive": None, "negative": None}))

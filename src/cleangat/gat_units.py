@@ -8,7 +8,7 @@ with the layer's channels where DistMult's positions were. One subcommand per st
                  units of the DistMult study to be labelled again
   - ``score``    every label on the nodes its labeller did not see, and what the scores add up to
   - ``rewrite``  the model scored with labelled autoencoder directions replaced by what their labels predict
-  - ``figure``   the scores drawn as the DistMult study's were
+  - ``figure``   the scores drawn as the DistMult study's were, and every label listed in its labeller's words
 
 **What a unit is.** The layer's values are ``z``: after LayerNorm and before the
 ELU, as ``cleangat.extract`` writes them. Channels are scaled and nodes brought
@@ -40,13 +40,14 @@ from torch.nn import functional as F
 
 from cleangat import distmult_vectors as dv
 from cleangat import distmult_vectors_run as dv_run
-from cleangat.distmult_vectors_page import BLUE, GREY, ORANGE, figure_labels, label_scores, load_labels
+from cleangat.distmult_vectors_page import BLUE, GREY, ORANGE, figure_labels, label_scores, labels_page, load_labels
 from cleangat.sae import encode, layer_vectors, load_sae, unit_length
 from cleangat.units import Unit, materialise, write_key
 
 AUTOENCODER, GAT, RECHECK = "gat_autoencoder", "gat", "distmult_recheck"  # the key's model names
 LABELLED = ((AUTOENCODER, "channel", "Autoencoder\ndirections", ORANGE), (AUTOENCODER, "random_init", "Untrained\nautoencoder", GREY),
             (GAT, "channel", "GAT\nchannels", BLUE), (GAT, "rotated", "Rotated\nGAT", GREY))
+LABEL_PAGE = ((GAT, "channel", "GAT channels"), (GAT, "rotated", "Rotated GAT"), (AUTOENCODER, "channel", "Autoencoder directions"), (AUTOENCODER, "random_init", "Directions of the untrained autoencoder"))
 PAIRS = (((AUTOENCODER, "channel"), (AUTOENCODER, "random_init")), ((GAT, "channel"), (GAT, "rotated")))  # each kind and its control
 DISTMULT_KINDS = (("autoencoder", "channel"), ("autoencoder", "random_init"), ("distmult", "channel"), ("distmult", "rotated"))
 WELL = 0.15  # a label explaining this much beyond node type is counted as describing its unit well
@@ -334,6 +335,9 @@ def figure(args: argparse.Namespace) -> None:
         tops = (1.05 * max(r["added_r2"] for r in both), 1.05 * max(best_precision(r) for r in both))
     figure_labels(records, args.output, LABELLED, tops)
     print(f"wrote {args.output}", flush=True)
+    if args.labels_page is not None:
+        args.labels_page.write_text(labels_page([args.key_dir], LABEL_PAGE, (GAT, "channel"), "`python -m cleangat.gat_units figure`. Supplement to [reading a GAT's last layer](gat-units.md)"))
+        print(f"wrote {args.labels_page}", flush=True)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -379,6 +383,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.set_defaults(run=figure)
     sub.add_argument("--key-dir", type=Path, required=True)
     sub.add_argument("--same-scale-as", type=Path, nargs="*", default=[], help="the DistMult study's key folders")
+    sub.add_argument("--labels-page", type=Path, default=None, help="also list every label in its labeller's words here; the labels are read from beside the key folder")
     sub.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     torch.set_flush_denormal(True)
