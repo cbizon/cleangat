@@ -9,10 +9,11 @@ the graph causes that, and what it says about predicting how a new graph will go
 
 **In short**
 
-- Two unusual blocks of relations explain both. Nearly a third of its edges are a hierarchy with
-  every indirect link written out. About a quarter are 37 drug-to-drug relations that largely repeat each
-  other.
-- RotatE's lead comes from the hierarchy alone. Copying can match it there without a model, if only
+- Two unusual blocks of relations explain both. Nearly a third of its edges are the
+  Gene Ontology, in which each term is linked to its parent terms and also to the parents' parents, and so
+  on to the top. Most of these edges are redundant: about four in five follow from the others. About a
+  quarter of the graph's edges are 37 drug-to-drug relations that largely repeat each other.
+- RotatE's lead comes from the Gene Ontology edges alone. Copying can match it there without a model, if only
   near-copies vote and both ends of the edge are used.
 - The fall with connectedness comes from the side-effect relations. Nothing we tried does
   much better on them than counting how many edges each drug has.
@@ -42,13 +43,18 @@ both, and copying scores 0.76 on them and RotatE 0.72.
 
 Two blocks stand out.
 
-**`function-function`, 30% of hidden edges.** Its nodes are Gene Ontology terms, such as "lipid
-metabolic process", and its edges join a term to every broader term above it, however far up. We
-looked up 50 randomly drawn edges in today's ontology, after setting aside some whose identifiers we
-knew to be retired. In 43 both terms still exist, and 28 of those are linked there as broader and
-narrower terms, or as part of or regulating one another. For the same terms paired at random it was
-4 of 44. Every edge is listed in both directions under one name, so nothing says which term is the
-broader.
+**`function-function`, 30% of hidden edges.** This is the Gene Ontology, a hierarchy of biological
+terms. "Lipid metabolic process" sits under "metabolic process", which sits under "biological process".
+The graph links each term to its parents and also to every term above those. So it has an edge from
+"lipid metabolic process" straight to "biological process", although the other two edges already imply it.
+
+**Most of these edges are redundant, but not all.** We compared them with the copy of the ontology
+in ROBOKOP. Of the links whose two terms are both in it, 88% join a term to one above it, against 10%
+when the same terms are paired at random. Of those, 82% follow from other links in the graph, and
+the rest do not. Only 41% of the links could be checked this way, because the others involve a term that
+is missing from ROBOKOP's copy.
+
+Every edge is listed in both directions under one name, so nothing says which term is the broader.
 
 **Side effects, 24% of hidden edges.** 37 relations join two drugs that, taken together, cause a
 kind of side effect, such as "cardiovascular system disease". There are 62,899 pairs among about 640
@@ -90,7 +96,7 @@ general one is (0.79 against 0.66).
 
 **RotatE does not need the paths through the hierarchy.** If A is under B and B is under C, then A is
 under C, so a model could be following such steps. We took 2,000 hidden edges, cut every two-step
-path between their ends, and trained RotatE again on the hierarchy alone, from two random starts. We
+path between their ends, and trained RotatE again on the Gene Ontology edges alone, from two random starts. We
 cut the steps at the better connected end, so that the other end kept all its edges. For
 comparison we cut as many edges of the same nodes that were on no such path. RotatE scored 0.79 on
 those edges with nothing cut, 0.77 with other edges cut and 0.78 with the paths cut, each good to
@@ -187,7 +193,7 @@ So to guess how a new graph will go:
 1. Few near-copies: expect low scores from every method on most edges.
 2. Near-copies that usually single out the answer: expect high scores on the edges that have them.
 3. Then look for a large relation in which most nodes share a few very general neighbours, such as
-   a hierarchy with its indirect links written out. There plain copying will fall behind RotatE.
+   a hierarchy that links each term to everything above it. There plain copying will fall behind RotatE.
 4. And look for many relations between the same pairs of nodes. If all the edges of a pair are hidden
    together, trained models can do worse than guessing on them.
 
@@ -218,5 +224,6 @@ of the "wrong" answers that near-copies back will be true edges nobody has recor
   its copying scores against the ranks saved earlier. Jobs: `slurm/hatteras/candidate-support.sh`.
 - `cleangat.biokg_variants` writes the altered graphs, and `slurm/hatteras/biokg-variants.sh` trains
   on them.
-- `cleangat.biokg` writes the results in `data/biokg/`, and `python -m cleangat.biokg_page` draws the
-  figures.
+- `cleangat.biokg` writes the results in `data/biokg/`. Its `hierarchy` command counts the redundant Gene
+  Ontology links.
+- `python -m cleangat.biokg_page` draws the figures.

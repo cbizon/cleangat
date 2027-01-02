@@ -7,11 +7,14 @@
   - ``variants`` side effects: the scores of the altered graphs.
 
   - ``composition``  how each graph is made up: edges listed both ways, edges that share their pair with another relation, and so on.
+  - ``hierarchy``    function to function: how many of its links join a Gene Ontology term to one above it, and how many of those
+                     follow from other links. The ontology is read from a ROBOKOP dump.
 
 Each writes one small JSON file.
 """
 
 import argparse
+import gzip
 import json
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
@@ -244,6 +247,52 @@ def composition(triples: dict[str, Triples], node_type: np.ndarray, num_nodes: i
             "largest_two_relations": float(counts[:2].sum() / counts.sum()), "median_degree": float(np.median(degree[degree > 0]))}
 
 
+def read_parents(edges_file: Path) -> dict[str, set[str]]:
+    """Gene Ontology term -> terms it is a subclass of, from a gzipped KGX edge file."""
+    parents: dict[str, set[str]] = {}
+    with gzip.open(edges_file, "rt") as handle:
+        for line in handle:
+            if "subclass_of" in line and '"GO:' in line:
+                edge = json.loads(line)
+                if edge["predicate"] == "biolink:subclass_of" and edge["subject"].startswith("GO:") and edge["object"].startswith("GO:"):
+                    parents.setdefault(edge["subject"], set()).add(edge["object"])
+                    parents.setdefault(edge["object"], set())
+    return parents
+
+
+def ancestors(parents: dict[str, set[str]]) -> dict[str, set[str]]:
+    """Every term above each term, however far up. A term is never above itself."""
+    out = {}
+    for term in parents:
+        seen, waiting = set(), [term]
+        while waiting:
+            new = parents.get(waiting.pop(), set()) - seen
+            seen |= new
+            waiting.extend(new)
+        out[term] = seen - {term}
+    return out
+
+
+def hierarchy(pairs: set[tuple[str, str]], parents: dict[str, set[str]], seed: int = 0) -> dict:
+    """How much of a set of undirected links between terms is a hierarchy, and how much of that the other links imply.
+
+    A link from a term to one above it is implied when some term between the two is linked to both. Only links whose terms are both in
+    ``parents`` can be judged. ``one_above_other_shuffled`` is the same share after the second terms are dealt out again at random.
+    """
+    above = ancestors(parents)
+    known = sorted(pair for pair in pairs if pair[0] in above and pair[1] in above)
+    upward = lambda a, b: (a, b) if b in above[a] else (b, a) if a in above[b] else None
+    links = [link for link in (upward(a, b) for a, b in known) if link]
+    linked_up: dict[str, set[str]] = {}
+    for low, high in links:
+        linked_up.setdefault(low, set()).add(high)
+    implied = sum(any(high in linked_up.get(middle, ()) for middle in linked_up[low]) for low, high in links)
+    dealt = np.random.default_rng(seed).permutation(len(known))
+    return {"links": len(pairs), "both_terms_known": len(known), "one_above_other": len(links) / len(known),
+            "one_above_other_shuffled": sum(upward(known[i][0], known[j][1]) is not None for i, j in enumerate(dealt)) / len(known),
+            "implied_by_other_links": implied / len(links)}
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="What makes ogbl-biokg different")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -254,6 +303,9 @@ def main(argv: list[str] | None = None) -> None:
     linked.add_argument("--runs", nargs="+", required=True, metavar="NAME=DIR", help="run directories of cleangat.kge")
     made_of = commands.add_parser("composition")
     made_of.add_argument("--graph", nargs="+", required=True, metavar="NAME=INPUTS_DIR", help="inputs directories that have a nodes.tsv")
+    tree = commands.add_parser("hierarchy")
+    tree.add_argument("--inputs-dir", type=Path, required=True)
+    tree.add_argument("--ontology-edges", type=Path, required=True, help="edges.jsonl.gz of a ROBOKOP dump, before any filtering")
     for name in ("cuts", "variants"):
         sub = commands.add_parser(name)
         sub.add_argument("--variants-dir", type=Path, required=True)
@@ -282,6 +334,11 @@ def main(argv: list[str] | None = None) -> None:
         for name, _, inputs_dir in (item.partition("=") for item in args.graph):
             triples, num_nodes, num_relations = load_edges(Path(inputs_dir))
             out[name] = composition(triples, load_node_table(Path(inputs_dir)).primary_type, num_nodes, num_relations)
+    elif args.command == "hierarchy":
+        triples, _, _ = load_edges(args.inputs_dir)
+        name, relation = load_node_table(args.inputs_dir).names, load_relation_names(args.inputs_dir).index(FUNCTION)
+        pairs = {tuple(sorted((name[s], name[d]))) for part in triples.values() for s, d in zip(part.src[part.rel == relation], part.dst[part.rel == relation]) if s != d}
+        out = hierarchy(pairs, read_parents(args.ontology_edges))
     elif args.command == "cuts":
         out = cut_effect(args.variants_dir, args.runs_dir, tuple(args.seeds), args.workers)
     else:

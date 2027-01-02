@@ -1,10 +1,11 @@
+import gzip
 import json
 
 import numpy as np
 import pytest
 
 from cleangat import similarity
-from cleangat.biokg import blocks, composition, leave_out, linked_by_another, main, questions, ranked_among, summarise_graph
+from cleangat.biokg import ancestors, blocks, composition, hierarchy, leave_out, linked_by_another, main, questions, ranked_among, read_parents, summarise_graph
 from cleangat.biokg_variants import main as write_variants
 from cleangat.biokg_variants import write_variant
 from cleangat.candidate_support import main as count
@@ -124,3 +125,22 @@ def test_composition_counts_a_small_graph():
     assert (out["nodes"], out["edges"], out["pairs"], out["relations"], out["node_types"]) == (3, 4, 2, 2, 2)
     assert out["both_ways"] == 0.5 and out["within_type"] == 0.75
     assert out["pair_has_other_relation"] == pytest.approx(2 / 3)  # of three links, the two between 0 and 1
+
+
+def test_parents_are_read_from_ontology_edges_only(tmp_path):
+    edge = lambda s, p, o: json.dumps({"subject": s, "predicate": f"biolink:{p}", "object": o})
+    with gzip.open(tmp_path / "edges.jsonl.gz", "wt") as handle:
+        handle.write("\n".join([edge("GO:1", "subclass_of", "GO:2"), edge("GO:1", "related_to", "GO:3"), edge("GO:1", "subclass_of", "CHEBI:4"), edge("CL:5", "subclass_of", "GO:2")]))
+    assert read_parents(tmp_path / "edges.jsonl.gz") == {"GO:1": {"GO:2"}, "GO:2": set()}
+
+
+def test_a_link_is_implied_only_when_a_term_between_is_linked_to_both():
+    parents = {"a": {"b"}, "b": {"c"}, "c": set(), "d": {"c"}}
+    assert ancestors(parents)["a"] == {"b", "c"}
+    assert ancestors({"x": {"y"}, "y": {"x"}}) == {"x": {"y"}, "y": {"x"}}  # a cycle ends, and no term is above itself
+    # a to c follows from a to b and b to c; b and d are side by side; z is not in the ontology
+    out = hierarchy({("a", "b"), ("b", "c"), ("a", "c"), ("b", "d"), ("a", "z")}, parents)
+    assert (out["links"], out["both_terms_known"], out["one_above_other"]) == (5, 4, 0.75)
+    assert out["implied_by_other_links"] == pytest.approx(1 / 3)
+    # without b to c, the long link no longer follows from the others
+    assert hierarchy({("a", "b"), ("a", "c")}, parents)["implied_by_other_links"] == 0

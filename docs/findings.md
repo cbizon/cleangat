@@ -182,8 +182,10 @@ against 0.14 on ROBOKOP. On ogbl-biokg copying is slightly ahead (0.12 against 0
 RotatE usually learns something beyond copying. The gain is real, and the scores are still low.
 
 **The exception says more about copying than about the model.** RotatE's lead on
-ogbl-biokg comes from one relation, a hierarchy of biological terms with every indirect link
-written out. Thousands of slightly similar terms outvote the near-copies there, and copying
+ogbl-biokg comes from one relation, the Gene Ontology. The graph links each of its terms to its
+parents and also to every term above those, so most of these edges are redundant: about four in
+five follow from the others
+([how we checked](pilot/ogbl-biokg.md#1-what-the-graph-is-made-of)). Thousands of slightly similar terms outvote the near-copies there, and copying
 works from only one end of the edge at a time. If only near-copies vote, and they may sit at
 either end, copying is ahead of RotatE on edges with a near-copy on all five graphs:
 
