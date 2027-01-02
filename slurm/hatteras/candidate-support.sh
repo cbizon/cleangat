@@ -18,11 +18,13 @@ for graph in "${graphs[@]}"; do
     robokop) inputs=$HOME_RUNS/other-models/inputs copying=$HOME_RUNS/similarity/results/robokop-valid/ranks.npz lr=0.01 shards=128 ;;
     # PrimeKG's undirected edges are stored one way; candidates that are true the other way round are left out, as in the findings
     primekg) inputs=$HOME_RUNS/primekg/inputs/primekg copying=$HOME_RUNS/primekg/ranks/reversed_primekg_lookup.npz suffix=_reversed extra=--filter-reversed shards=96 ;;
-    ogbl_biokg) shards=64 ;;
+    # the complete graph, which complete-biokg.sh ranks and trains on under $ROOT
+    ogbl_biokg) inputs=$ROOT/inputs/$graph copying=$ROOT/copying/ranks.npz shards=64 ;;
     hetionet | fb15k237) ;;
     *) echo "unknown graph $graph" >&2; exit 1 ;;
   esac
-  rotate=$HOME_RUNS/clean-models/runs/$graph/rotate_lr$lr/valid_ranks_best$suffix.npz
+  runs=$HOME_RUNS/clean-models/runs; [[ $graph == ogbl_biokg ]] && runs=$ROOT/runs
+  rotate=$runs/$graph/rotate_lr$lr/valid_ranks_best$suffix.npz
   common="--inputs-dir $inputs --shards-dir $ROOT/shards/$graph --num-shards $shards"
   array=$(sbatch --parsable --array=0-$((shards - 1)) --job-name="support-$graph" --partition=batch --cpus-per-task=1 --mem=24G --time=02:00:00 \
     --output="$ROOT/logs/%x-%A_%a.out" --wrap="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 .venv/bin/python -u -m cleangat.candidate_support run $common $extra --shard \$SLURM_ARRAY_TASK_ID")

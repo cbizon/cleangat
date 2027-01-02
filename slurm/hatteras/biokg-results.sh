@@ -7,9 +7,9 @@
 set -euo pipefail
 ROOT=${ROOT:-/home/bizon/cleangat/biokg}
 G=/home/bizon/cleangat
-inputs() { case $1 in robokop) echo $G/other-models/inputs ;; primekg) echo $G/primekg/inputs/primekg ;; *) echo $G/other-graphs/inputs/$1 ;; esac; }
+inputs() { case $1 in robokop) echo $G/other-models/inputs ;; primekg) echo $G/primekg/inputs/primekg ;; ogbl_biokg) echo $ROOT/inputs/ogbl_biokg ;; *) echo $G/other-graphs/inputs/$1 ;; esac; }
 where="--variants-dir $ROOT/variants --runs-dir $ROOT/variant-runs"
-kge=$G/clean-models/runs/ogbl_biokg
+kge=$ROOT/runs/ogbl_biokg
 parts=("$@"); [ ${#parts[@]} -gt 0 ] || parts=(summary linked cuts variants)
 for part in "${parts[@]}"; do
   cpus=8

@@ -37,6 +37,7 @@ import csv
 import gzip
 import hashlib
 import json
+import pickle
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -70,10 +71,10 @@ SOURCES = {
     },
     "ogbl_biokg": {
         "title": "ogbl-biokg",
-        "version": "Open Graph Benchmark, ogbl-biokg release v1 (biokg.zip, raw files)",
+        "version": "Open Graph Benchmark, ogbl-biokg release v1 (biokg.zip, raw files with the edges of its own validation and test splits added back)",
         "licence": "CC0 1.0 (OGB dataset licence table)",
         "citation": "Hu et al., Open Graph Benchmark, NeurIPS 2020, arXiv:2005.00687",
-        "files": {"biokg.zip": "http://snap.stanford.edu/ogb/data/linkproppred/biokg.zip, unpacked: biokg/raw and biokg/mapping are read"},
+        "files": {"biokg.zip": "http://snap.stanford.edu/ogb/data/linkproppred/biokg.zip, unpacked: biokg/raw, biokg/mapping and biokg/split/random/{valid,test}.pt are read"},
     },
     "optimuskg": {
         "title": "OptimusKG",
@@ -159,8 +160,34 @@ def read_primekg(source_dir: Path) -> RawGraph:
                     notes={"edge_rows": len(src), "orientation": "from the node whose (type, index) sorts first"})
 
 
+class _ArraysOnly(pickle.Unpickler):
+    """Reads pickled NumPy arrays and plain Python values, and refuses anything else, since a pickle can otherwise run code."""
+
+    def find_class(self, module: str, name: str):
+        allowed = name in ("_reconstruct", "ndarray", "dtype", "scalar", "_frombuffer") and module.split(".")[0] == "numpy"
+        if allowed or (module, name) in (("_codecs", "encode"), ("__builtin__", "bytes")):
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError(f"Refusing to load {module}.{name}")
+
+
+def read_ogb_split(path: Path) -> dict:
+    """One split file of a knowledge graph of the Open Graph Benchmark: a dict of arrays, in PyTorch's old file format.
+
+    That format is four pickles in a row, the last of them the contents.
+    """
+    with open(path, "rb") as handle:
+        for _ in range(3):
+            _ArraysOnly(handle).load()
+        return _ArraysOnly(handle).load()
+
+
 def read_ogbl_biokg(source_dir: Path) -> RawGraph:
-    """ogbl-biokg from its unpacked raw files: one edge list per (head type, relation, tail type).
+    """ogbl-biokg, whole: its unpacked raw files, one edge list per (head type, relation, tail type), and the edges its own split hides.
+
+    The raw files hold the benchmark's training edges only. The edges of its
+    validation and test splits are in no raw file, so they are read from the
+    split files. A relation that lists every training edge in both directions
+    has its hidden edges in one direction only; the other is added here.
 
     Nodes are numbered within their type in the source; here the types are
     laid end to end in the order of ``num-node-dict``. A node's id and name
@@ -194,8 +221,28 @@ def read_ogbl_biokg(source_dir: Path) -> RawGraph:
         src.append(edges[:, 0] + offset[head])
         dst.append(edges[:, 1] + offset[tail])
         rel.append(np.full(len(edges), index, dtype=np.int64))
+    n = len(ids)
+    undirected = np.array([head == tail and len(s) > 0 and bool(np.isin(d * n + s, s * n + d).all()) for (head, _, tail), s, d in zip(triplets, src, dst)])
+    with gzip.open(mapping / "relidx2relname.csv.gz", "rt", newline="") as handle:
+        place = np.array([relation_names.index(row["rel name"]) for row in csv.DictReader(handle)])
+    notes = {"raw_rows": sum(len(s) for s in src), "edges_as_listed": "no direction is folded"}
+    listed = np.concatenate([(s * len(triplets) + r) * n + d for s, r, d in zip(src, rel, dst)])
+    for name in ("valid", "test"):
+        hidden = read_ogb_split(source_dir / "biokg" / "split" / "random" / f"{name}.pt")
+        r = place[np.asarray(hidden["relation"], dtype=np.int64)]
+        for end, position in (("head", 0), ("tail", 2)):
+            if list(hidden[f"{end}_type"]) != [triplets[i][position] for i in r]:
+                raise ValueError(f"The {name} split gives a relation another {end} type than the raw files do")
+        s, d = (np.asarray(hidden[end], dtype=np.int64) + np.array([offset[t] for t in hidden[f"{end}_type"]], dtype=np.int64) for end in ("head", "tail"))
+        if np.isin((s * len(triplets) + r) * n + d, listed).any():
+            raise ValueError(f"The raw files already hold an edge of the {name} split")
+        turned = undirected[r]
+        src += [s, d[turned]]
+        rel += [r, r[turned]]
+        dst += [d, s[turned]]
+        notes[f"{name}_split_rows"] = len(s)
     src, rel, dst = np.concatenate(src), np.concatenate(rel), np.concatenate(dst)
-    return RawGraph(ids, names, types, src, rel, dst, relation_names, notes={"edge_rows": len(src), "edges_as_listed": "no direction is folded"})
+    return RawGraph(ids, names, types, src, rel, dst, relation_names, notes={"edge_rows": len(src), **notes})
 
 
 def read_optimuskg(source_dir: Path) -> RawGraph:
