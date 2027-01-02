@@ -14,11 +14,12 @@ training, comes close to the best model we trained on
 ROBOKOP, and beats it on one of the four other graphs we tried.
 
 The best model is RotatE. It is usually no better than copying where there is a
-close match to copy from, and better where there is not. Those harder edges are
+close match to copy from, and usually better where there is not. Those harder edges are
 also where a useful prediction would come from, and every method is weak on them.
 
 A model's individual numbers do not mean anything a person can name. About a quarter
-of the directions that a second, simple model finds in them do.
+of the directions that a second, simple model finds in them do. That holds for DistMult
+and for a graph attention network.
 
 ## How we tested
 
@@ -78,24 +79,32 @@ thousands of near-copies ([why the lipids stand out](pilot/lipids.md)).
 *MRR by the similarity of the closest node to copy from. Groups of fewer than 50
 edges are left out.*
 
-The closer that node is, the better every model does. On ROBOKOP, RotatE scores
+Edges with a close node to copy from are much easier for every model. On ROBOKOP, RotatE scores
 about 0.16 on edges with almost nothing to copy from and 0.95 on those with a
 nearly identical node. The same holds for whole relations. How well RotatE
 predicts a ROBOKOP relation follows the share of its edges that have a near-copy
 (rank correlation 0.83) much more than the amount of training data it has (0.42).
+
+**A near-copy helps only if it points to one answer.** So we also let the near-copies vote
+alone and asked how often no wrong answer got as many votes as the right one. Across 54 relations
+on the five graphs, RotatE's score on edges with a near-copy follows that number (rank
+correlation 0.73) more closely than it follows the share of edges with a near-copy (0.54)
+([details](pilot/ogbl-biokg.md#7-what-to-measure-on-a-new-graph)).
 
 **An overall score mixes two things**: how well a method does at each level of similarity
 (the curves above), and how many of the graph's edges sit at each level (the bars).
 Multiplying the two and adding up gives the overall score exactly. Here it is for every
 method:
 
-| MRR, all hidden edges | Edges with a near-copy | Copying | RotatE | DistMult | GAT |
-|---|---|---|---|---|---|
-| ROBOKOP | 45% | 0.37 | 0.40 | 0.24 | 0.27 |
-| Hetionet | 41% | 0.28 | 0.27 | 0.19 | 0.20 |
-| ogbl-biokg | 59% | 0.20 | 0.30 | 0.26 | 0.26 |
-| PrimeKG | 78% | 0.43 | 0.44 | 0.23 | 0.29 |
-| FB15k-237 | 7% | 0.26 | 0.33 | 0.26 | 0.28 |
+| | Edges with a near-copy | Near-copies single out the answer* | Copying, MRR | RotatE, MRR | DistMult, MRR | GAT, MRR |
+|---|---|---|---|---|---|---|
+| ROBOKOP | 45% | 78% | 0.37 | 0.40 | 0.24 | 0.27 |
+| Hetionet | 41% | 50% | 0.28 | 0.27 | 0.19 | 0.20 |
+| ogbl-biokg | 67% | 74% | 0.42 | 0.47 | 0.41 | 0.38 |
+| PrimeKG | 78% | 61% | 0.43 | 0.44 | 0.23 | 0.29 |
+| FB15k-237 | 7% | 59% | 0.26 | 0.33 | 0.26 | 0.28 |
+
+*\*Of the questions where a near-copy has the right edge. The MRRs are over all hidden edges.*
 
 (The models are described in the next section.) So a difference between two graphs may say
 nothing about the model. If RotatE kept its ROBOKOP curve but met FB15k-237's mix of edges,
@@ -110,12 +119,21 @@ might be easier or harder to predict for their own reasons.
 fewer than 50 edges are left out.*
 
 Connectedness matters too, but not in one consistent way. Scores fall as nodes get more
-connected on ROBOKOP and ogbl-biokg, rise on PrimeKG, and show no clear trend on Hetionet
-and FB15k-237. Similarity points the same way on every graph. Ranking edges by similarity
-tracks RotatE's score better than ranking them by this count on ROBOKOP (rank correlation
-0.60 against −0.41), Hetionet (0.52 against −0.15) and PrimeKG (0.55 against 0.39). On
-ogbl-biokg the two are equally strong (0.56 against −0.57), and on FB15k-237 both are
-weak (0.25 against −0.04).
+connected on ROBOKOP, rise on PrimeKG, and show no clear trend on Hetionet and FB15k-237.
+On ogbl-biokg they collapse above about 2,000 edges. That comes from one group of relations,
+side effects of pairs of drugs, which every method predicts badly
+([why](pilot/ogbl-biokg.md#5-why-the-side-effects-are-so-hard)).
+
+Similarity points the same way on every graph, and ranking edges by it tracks RotatE's score
+better than ranking them by this count:
+
+| Rank correlation with RotatE's score | Similarity | Edges of the less connected node |
+|---|---|---|
+| ROBOKOP | 0.60 | −0.41 |
+| Hetionet | 0.52 | −0.15 |
+| ogbl-biokg | 0.64 | −0.49 |
+| PrimeKG | 0.55 | 0.39 |
+| FB15k-237 | 0.25 | −0.04 |
 
 ## 2. Do trained models do more than copy?
 
@@ -135,10 +153,11 @@ graph's edges.
 ![Copying and three models on five graphs](figures/findings-models.png)
 
 *MRR on all hidden edges, on those with a near-copy, and on those without. The
-black square is copying. A model level with it shows as a ring around it.*
+black square is copying. A model level with it shows as a ring around it.
+On ogbl-biokg, without a near-copy, RotatE is hidden behind the GAT.*
 
 RotatE is the best trained model on all five graphs. It beats copying clearly on
-ogbl-biokg and FB15k-237, slightly on ROBOKOP (0.40 against 0.37) and PrimeKG
+FB15k-237 (0.33 against 0.26) and ogbl-biokg (0.47 against 0.42), slightly on ROBOKOP (0.40 against 0.37) and PrimeKG
 (0.44 against 0.43), and loses to it on Hetionet (0.27 against 0.28). None of this
 involves tuning copying. If it is made to ignore nodes below a similarity of 0.1, a value
 chosen on ROBOKOP, it reaches 0.39 there
@@ -146,25 +165,45 @@ chosen on ROBOKOP, it reaches 0.39 there
 
 Where there is a near-copy, RotatE does no better than copying on any graph except
 ogbl-biokg. The model has seen everything that copying uses, and makes no
-better use of it. Where there is no near-copy, RotatE is ahead on every graph: 0.21
-against 0.14 on ROBOKOP. So it does learn something beyond copying. The gain is
-real, and the scores are still low.
+better use of it. Where there is no near-copy, RotatE is ahead on four of the five graphs: 0.21
+against 0.14 on ROBOKOP. On ogbl-biokg copying is slightly ahead (0.12 against 0.10). So
+RotatE usually learns something beyond copying. The gain is real, and the scores are still low.
 
-DistMult falls well below copying on ROBOKOP, Hetionet and PrimeKG. This does not
+**The exception says more about copying than about the model.** RotatE's lead on
+ogbl-biokg comes from one relation, a hierarchy of biological terms with every indirect link
+written out. Thousands of slightly similar terms outvote the near-copies there, and copying
+works from only one end of the edge at a time. If only near-copies vote, and they may sit at
+either end, copying is ahead of RotatE on edges with a near-copy on all five graphs:
+
+| MRR, edges with a near-copy | Copying | Copying from near-copies at both ends | RotatE |
+|---|---|---|---|
+| ROBOKOP | 0.66 | 0.75 | 0.62 |
+| Hetionet | 0.47 | 0.61 | 0.42 |
+| ogbl-biokg | 0.56 | 0.72 | 0.65 |
+| PrimeKG | 0.52 | 0.53 | 0.52 |
+| FB15k-237 | 0.59 | 0.65 | 0.51 |
+
+This favours copying a little, because these edges were picked for having a near-copy with
+the right edge. Nor is it a better predictor overall on every graph, since it has nothing to say about
+the other edges: on ROBOKOP it scores 0.34 over all edges, against 0.37 for plain copying
+([details](pilot/ogbl-biokg.md)).
+
+DistMult falls well below copying on ROBOKOP, Hetionet and PrimeKG, and is level with it on
+the other two. This does not
 look like a matter of settings. On FB15k-237, the best of 18 combinations raised
 it only from 0.263 to 0.267 ([details](pilot/false-edges.md)).
 
 ## 3. What helps a model?
 
-**Message passing helps a little.** We trained the same learned vectors with and
+**Message passing helps a little, and not always.** We trained the same learned vectors with and
 without the GAT's three layers.
 
 ![The same model with and without message passing](figures/findings-layers.png)
 
 *MRR on all hidden edges.*
 
-The layers add between 0.002 and 0.016 on four graphs and 0.050 on PrimeKG. That is
-not enough to catch RotatE on any of them.
+The layers add between 0.011 and 0.016 on three graphs and 0.050 on PrimeKG. On ogbl-biokg
+they cost 0.028. With or without them, the model does not catch RotatE on any graph.
 
 **Choosing false edges with care helps on a repetitive graph.** Models learn from
 false edges as well as true ones, and false edges are made by swapping one end of
@@ -217,7 +256,7 @@ next step.
 
 ## 5. Can a person read the models?
 
-**Single numbers, no. Directions found by a second model, sometimes.** We tested this on
+**Single numbers, no. Directions found by a second model, sometimes.** We tested this first on
 DistMult, where it had the best chance: each position in its vectors is multiplied
 only by the same position in the others, so position 17 could mean something by
 itself.
@@ -249,7 +288,26 @@ every direction that matches a known group gathers nodes that share an edge. The
 the model has organised what it was given, not anything new about biology
 ([all the details](pilot/distmult-vectors.md)).
 
-All of this is for DistMult. We have not yet put a GAT's channels through the same test.
+**A GAT is no more readable.** We took 400 units from its last layer and had them described by
+the same labelling model, with the same guide and scoring.
+
+![Scores of 400 blind descriptions of a GAT's units](pilot/figures/gat-units-labels.png)
+
+*As in the figure above, on the same scale.*
+
+| Explained beyond node type, typical unit | DistMult | GAT |
+|---|---|---|
+| Autoencoder's directions | 7% | 9% |
+| The same autoencoder before training | 2% | 6% |
+| The model's own positions or channels | 3% | 7% |
+| Random mixtures of them | 4% | 6% |
+
+The GAT's own channels are described no better than random mixtures of them. The autoencoder
+again finds some directions that can be described precisely: descriptions of 13 in 100 explain more
+than 45%, against 1 in 100 before training. They include compounds that bind somatostatin
+receptors, and the olfactory receptor genes. But the typical direction is not clearly
+better than one from the untrained autoencoder, as it was for DistMult
+([all the details](pilot/gat-units.md)).
 
 ## 6. Why don't explanations form paths?
 
@@ -309,7 +367,7 @@ and what they share. A path is worth looking for only when there is no similar n
 
 ## What we do not know
 
-- **Whether a GAT's channels can be read.** Only DistMult has been through the labelling test.
+- **Why random directions are easier to describe in a GAT** than in DistMult.
 - **Whether edges without a near-copy can be predicted well at all**, or whether the
   graph does not hold the information.
 - **How any of this works for new nodes.** Every node we tested was seen in training.
@@ -323,6 +381,9 @@ and what they share. A path is worth looking for only when there is no similar n
   so a difference of about 0.01 means little.
 - We rank against up to 999 candidates, not every node in the graph, so these scores
   cannot be compared with published ones.
+- ogbl-biokg's raw files hold only the benchmark's training edges. We added back those of its own
+  tuning and final sets, then split the whole graph as we did the others. Without them, about 10%
+  of the true edges count as wrong answers, and copying scores 0.20 and not 0.42.
 - PrimeKG's edges have no direction but are stored in one. Its scores here leave out
   candidates that are true answers stored the other way round. Without that,
   RotatE scores 0.40 and copying 0.43.
@@ -336,6 +397,8 @@ and what they share. A path is worth looking for only when there is no similar n
 - [Rules, and reading them off DistMult](pilot/distmult-rules.md)
 - [How false edges shape a model](pilot/false-edges.md)
 - [Reading DistMult's vectors](pilot/distmult-vectors.md)
+- [Reading a GAT's last layer](pilot/gat-units.md)
+- [What is different about ogbl-biokg](pilot/ogbl-biokg.md)
 - [What TracIn's top edges point to](pilot/tracin.md)
 - [When TracIn returns paths](pilot/tracin-paths.md)
 

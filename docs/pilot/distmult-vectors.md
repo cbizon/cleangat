@@ -235,7 +235,6 @@ whether another training run finds the same ones.
 ## What we do not know
 
 - What the autoencoder directions that match no group are.
-- Whether an autoencoder on a GAT's layer would find as much as it does here.
 - Whether any of this holds for RotatE, for vectors of other sizes, or for the
   DistMult that also reads each node's text.
 
