@@ -1,5 +1,8 @@
 # Why ogbl-biokg looks different
 
+> **Do not rely on this page yet.** Our copy of the graph lacks about 10% of its true edges, and
+> they were scored as wrong answers. Everything here is being rerun on the complete graph.
+
 *MRR, similarity, near-copy, copying and hidden edge are defined in
 [the findings](../findings.md).*
 
