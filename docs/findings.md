@@ -85,10 +85,21 @@ nearly identical node. The same holds for whole relations. How well RotatE
 predicts a ROBOKOP relation follows the share of its edges that have a near-copy
 (rank correlation 0.83) much more than the amount of training data it has (0.42).
 
-**A near-copy helps only if it points to one answer.** So we also let the near-copies vote
-alone and asked how often no wrong answer got as many votes as the right one. Across 54 relations
-on the five graphs, RotatE's score on edges with a near-copy follows that number (rank
-correlation 0.73) more closely than it follows the share of edges with a near-copy (0.54)
+**Having a near-copy is not enough. It also has to point to the right answer.** Suppose the
+question is which tissue gene G is expressed in, and the hidden answer is the spleen. If G's
+near-copies are all expressed in the spleen, and share no other tissue that is new for G, they
+give the answer away. If they are all expressed in the spleen and in ten other tissues not
+recorded for G, they only narrow it down to eleven.
+
+To see how often near-copies give the answer away, we ran copying again using near-copies only,
+and counted how often the right answer came first, with no ties. We did this for every question
+where a near-copy has the right edge. It came first 78% of the time on ROBOKOP, but only 50% on
+Hetionet.
+
+This matters for the trained models too. The relations where near-copies usually put the right
+answer first are the ones where RotatE does best on edges with a near-copy (rank correlation
+0.73, over 54 relations from all five graphs). How many of a relation's edges have a near-copy
+says less about that (0.54)
 ([details](pilot/ogbl-biokg.md#7-what-to-measure-on-a-new-graph)).
 
 **An overall score mixes two things**: how well a method does at each level of similarity
@@ -96,7 +107,7 @@ correlation 0.73) more closely than it follows the share of edges with a near-co
 Multiplying the two and adding up gives the overall score exactly. Here it is for every
 method:
 
-| | Edges with a near-copy | Near-copies single out the answer* | Copying, MRR | RotatE, MRR | DistMult, MRR | GAT, MRR |
+| | Edges with a near-copy | Near-copies put the right answer first* | Copying, MRR | RotatE, MRR | DistMult, MRR | GAT, MRR |
 |---|---|---|---|---|---|---|
 | ROBOKOP | 45% | 78% | 0.37 | 0.40 | 0.24 | 0.27 |
 | Hetionet | 41% | 50% | 0.28 | 0.27 | 0.19 | 0.20 |
@@ -104,7 +115,8 @@ method:
 | PrimeKG | 78% | 61% | 0.43 | 0.44 | 0.23 | 0.29 |
 | FB15k-237 | 7% | 59% | 0.26 | 0.33 | 0.26 | 0.28 |
 
-*\*Of the questions where a near-copy has the right edge. The MRRs are over all hidden edges.*
+*\*How often copying from near-copies alone ranks the right answer first, when a near-copy has
+the right edge. The MRRs are over all hidden edges.*
 
 (The models are described in the next section.) So a difference between two graphs may say
 nothing about the model. If RotatE kept its ROBOKOP curve but met FB15k-237's mix of edges,
