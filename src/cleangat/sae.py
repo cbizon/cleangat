@@ -1,4 +1,4 @@
-"""A sparse autoencoder over DistMult's node vectors.
+"""A sparse autoencoder over DistMult's node vectors, or over one layer of a GAT.
 
 If single positions turn out to be mixtures, the vectors may still be sums of
 a few readable directions out of a larger set. A TopK autoencoder looks for
@@ -13,6 +13,10 @@ every node's vector to length 1, and the length is put back after rebuilding.
 A hub's vector is up to 100 times longer than a leaf's, and without this the
 squared error would be mostly about hubs. The length of a vector scales all of
 its scores by one number, so it says nothing about what the node is like.
+
+**A GAT layer** (``--layer``) is read the same way: each channel takes the place
+of a position and is scaled to the same size over nodes, then every node's
+values to length 1.
 
 **Near-duplicates.** Every node counts once in the loss, so a family of 10,000
 copies counts 10,000 times. ``--train-nodes`` restricts training to some nodes,
@@ -90,6 +94,21 @@ def unit_length(nodes: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return nodes / length, length
 
 
+def layer_vectors(layer: Path) -> torch.Tensor:
+    """A GAT layer's values from ``cleangat.extract``, (nodes, channels), every channel's root mean square over nodes equal to 1, as ``normalise`` leaves DistMult's positions."""
+    values = torch.from_numpy(np.load(layer)).float()
+    if values.ndim != 2:
+        raise ValueError(f"{layer} is not a layer's values: its shape is {tuple(values.shape)}")
+    return normalise(values.T, torch.ones(1, len(values)))[0]
+
+
+def scaled_vectors(checkpoint: Path | None, layer: Path | None) -> torch.Tensor:
+    """What an autoencoder is trained on, before every node is brought to length 1: a DistMult checkpoint's vectors or a GAT layer's values."""
+    if (checkpoint is None) == (layer is None):
+        raise ValueError("an autoencoder reads a DistMult checkpoint or a GAT layer, one of the two")
+    return layer_vectors(layer) if checkpoint is None else normalise(*load_vectors(checkpoint))[0]
+
+
 def train_sae(x: torch.Tensor, config: SAEConfig) -> tuple[SparseAutoencoder, list[dict]]:
     """Fit an autoencoder to the rows of ``x``."""
     generator = torch.Generator().manual_seed(config.seed)
@@ -165,8 +184,10 @@ def load_sae(path: Path) -> tuple[SparseAutoencoder, dict]:
 
 def main(argv: list[str] | None = None) -> None:
     defaults = SAEConfig()
-    parser = argparse.ArgumentParser(description="Train a TopK sparse autoencoder on a DistMult checkpoint's node vectors")
-    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser = argparse.ArgumentParser(description="Train a TopK sparse autoencoder on a DistMult checkpoint's node vectors, or on a GAT layer's values")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--checkpoint", type=Path, help="a DistMult checkpoint or run folder")
+    source.add_argument("--layer", type=Path, help="a GAT layer's values as cleangat.extract writes them, (channels, nodes)")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--train-nodes", type=Path, default=None, help="a .npy of node indices to train on; every node by default")
     for name, value in asdict(defaults).items():
@@ -176,12 +197,12 @@ def main(argv: list[str] | None = None) -> None:
         raise FileExistsError(f"{args.output} exists")
     config = SAEConfig(**{name: getattr(args, name) for name in asdict(defaults)})
     torch.set_flush_denormal(True)
-    x, _ = unit_length(normalise(*load_vectors(args.checkpoint))[0])
+    x, _ = unit_length(scaled_vectors(args.checkpoint, args.layer))
     if args.train_nodes is not None:
         x = x[torch.as_tensor(np.load(args.train_nodes))]
     sae, log = train_sae(x, config)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    save_sae(sae, config, log, {"checkpoint": str(args.checkpoint), "train_nodes": None if args.train_nodes is None else str(args.train_nodes), "rows": len(x)}, args.output)
+    save_sae(sae, config, log, {"checkpoint": None if args.checkpoint is None else str(args.checkpoint), "layer": None if args.layer is None else str(args.layer), "train_nodes": None if args.train_nodes is None else str(args.train_nodes), "rows": len(x)}, args.output)
 
 
 if __name__ == "__main__":

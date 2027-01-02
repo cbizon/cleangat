@@ -393,13 +393,13 @@ LABELLED = (("autoencoder", "channel", "Autoencoder\ndirections", ORANGE), ("aut
             ("distmult", "channel", "DistMult\npositions", GREEN), ("distmult", "rotated", "Rotated\nDistMult", GREY))  # the key's names (``cleangat.units``) for each kind of unit
 
 
-def label_scores(records: list[dict]) -> dict[tuple[str, str], dict[str, np.ndarray]]:
+def label_scores(records: list[dict], kinds: tuple = LABELLED) -> dict[tuple[str, str], dict[str, np.ndarray]]:
     """Per kind of labelled unit: what each label explains beyond node type, its precision at the end it describes best, and whether it is a lipid unit.
 
     A label with no rule has precision 0. ``records`` are ``cleangat.score``'s, each with the ``lipid`` share ``distmult_vectors_run label-lipids`` adds.
     """
     out = {}
-    for model, kind, _, _ in LABELLED:
+    for model, kind, _, _ in kinds:
         mine = [r for r in records if (r["model"], r["kind"]) == (model, kind)]
         if not mine:
             raise ValueError(f"No labelled unit of kind {model} {kind}")
@@ -408,14 +408,14 @@ def label_scores(records: list[dict]) -> dict[tuple[str, str], dict[str, np.ndar
     return out
 
 
-def figure_labels(records: list[dict], out: Path) -> None:
-    """Every labelled unit's score on the nodes its labeller did not see, by kind."""
+def figure_labels(records: list[dict], out: Path, kinds: tuple = LABELLED, tops: tuple[float | None, float | None] = (None, None)) -> None:
+    """Every labelled unit's score on the nodes its labeller did not see, by kind. ``kinds`` are another study's in the form of ``LABELLED``; ``tops`` fixes the top of each panel, so two studies can be drawn to one scale."""
     import matplotlib.pyplot as plt
 
-    found = label_scores(records)
+    found = label_scores(records, kinds)
     fig, axes = plt.subplots(1, 2, figsize=(15, 5.4))
-    for ax, measure, title in ((axes[0], "added", "Share of the unit's variation the label explains beyond node type"), (axes[1], "precision", "Share of the label's top picks that are in the unit's strongest 1%")):
-        for x, (model, kind, _, colour) in enumerate(LABELLED):
+    for ax, top, measure, title in ((axes[0], tops[0], "added", "Share of the unit's variation the label explains beyond node type"), (axes[1], tops[1], "precision", "Share of the label's top picks that are in the unit's strongest 1%")):
+        for x, (model, kind, _, colour) in enumerate(kinds):
             order = np.argsort(found[model, kind][measure])
             values, pink = found[model, kind][measure][order], found[model, kind]["lipid"][order]
             across = x + np.linspace(-0.4, 0.4, len(values))
@@ -424,9 +424,9 @@ def figure_labels(records: list[dict], out: Path) -> None:
             middle = float(np.median(values))
             ax.plot([x - 0.36, x + 0.36], [middle, middle], color=INK, linewidth=2, zorder=4)
             ax.annotate(f"{middle:.2f}", (x + 0.36, middle), xytext=(3, -3), textcoords="offset points", fontsize=9, color=INK)
-        ax.set_xticks(range(len(LABELLED)), [f"{label}\n({len(found[model, kind]['added'])})" for model, kind, label, _ in LABELLED], fontsize=9)
-        ax.set_xlim(-0.5, len(LABELLED) - 0.3)
-        ax.set_ylim(-0.02 if measure == "precision" else None, None)
+        ax.set_xticks(range(len(kinds)), [f"{label}\n({len(found[model, kind]['added'])})" for model, kind, label, _ in kinds], fontsize=9)
+        ax.set_xlim(-0.5, len(kinds) - 0.3)
+        ax.set_ylim(-0.02 if measure == "precision" else None, top)
         _style(ax)
         _title(ax, title)
     axes[0].set_xlabel(" \n", fontsize=8)  # room for the key
@@ -447,29 +447,32 @@ LABEL_PAGE = (("distmult", "channel", "DistMult positions"), ("distmult", "rotat
               ("autoencoder", "random_init", "Directions of the untrained autoencoder"))
 
 
-def labels_page(folders: list[Path]) -> str:
-    """Every label in the labeller's words with its scores, best explained first within each kind. ``folders`` are the passes' key folders; labels are beside them."""
+def labels_page(folders: list[Path], kinds: tuple = LABEL_PAGE, plain: tuple[str, str] = ("distmult", "position"), source: str = "`python -m cleangat.distmult_vectors_page`. Supplement to [reading DistMult's vectors](distmult-vectors.md)") -> str:
+    """Every label in the labeller's words with its scores, best explained first within each kind. ``folders`` are the passes' key folders; labels are beside them.
+
+    ``kinds`` are another study's in the form of ``LABEL_PAGE``, ``plain`` the key's name for its model's own units and what one is called, and ``source`` what wrote the page and the page it supplements.
+    """
     rows = []
     for folder in folders:
         written = {int(path.stem[-3:]): json.loads(path.read_text()) for path in folder.with_name(folder.name.removesuffix("-key")).rglob("labels/batch*/L1_C*.json")}
         features = json.loads((folder / "key.json").read_text())["features"]
-        rows += [(r, written[r["channel"]], features) for r in load_labels([folder])]
+        rows += [(r, written[r["channel"]], features) for r in load_labels([folder]) if (r["model"], r["kind"]) in {kind[:2] for kind in kinds}]
     lines = [f"# The {len(rows)} blind labels", "",
-             "*Generated by `python -m cleangat.distmult_vectors_page`. Supplement to [reading DistMult's vectors](distmult-vectors.md), which says how the units were drawn, labelled and",
+             f"*Generated by {source}, which says how the units were drawn, labelled and",
              "scored. The text is the labellers' own.*", "",
              "A unit has a high end and a low end, and a label can describe either or both. Autoencoder directions are zero at most nodes, so they have a high end only.", "",
              "- **Explained**: the share of the unit's variation the label's rule explains beyond node type, on nodes the labeller did not see.",
              "- The percentage after a description is the share of the rule's top picks that are really in the unit's strongest 1% at that end. Guessing gives 1%.",
              "- **Lipid**: yes when more than half of the 200 strongest nodes at an end are lipid pathways or lipid chemicals.", ""]
-    for model, kind, title in LABEL_PAGE:
+    for model, kind, title in kinds:
         mine = sorted((row for row in rows if (row[0]["model"], row[0]["kind"]) == (model, kind)), key=lambda row: -row[0]["added_r2"])
         lines += [f"## {title}", "", "| Unit | Explained | Lipid | High end | Low end |", "|---|---|---|---|---|"]
         for record, label, features in mine:
-            source = record["source_channel"]
-            name = "mixture" if kind == "rotated" else f"position {source}" if model == "distmult" else f"direction {features['trained' if kind == 'channel' else 'untrained'][source]}"
+            number = record["source_channel"]
+            name = "mixture" if kind == "rotated" else f"{plain[1]} {number}" if model == plain[0] else f"direction {features['trained' if kind == 'channel' else 'untrained'][number]}"
 
             def end(which: str) -> str:
-                if model == "autoencoder" and which == "negative":
+                if model != plain[0] and which == "negative":
                     return "none (zero there)"
                 if not label.get(which):
                     return "no explanation found"
