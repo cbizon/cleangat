@@ -1,5 +1,6 @@
 import gzip
 import json
+import pickle
 
 import numpy as np
 import pytest
@@ -14,6 +15,7 @@ from cleangat.external_graphs import (
     random_vectors,
     read_fb15k237,
     read_hetionet,
+    read_ogb_split,
     read_ogbl_biokg,
     read_optimuskg,
     read_primekg,
@@ -115,7 +117,22 @@ def biokg_dir(tmp_path):
     write_gz(mapping / "protein_entidx2name.csv.gz", "ent idx,ent name\n0,10\n1,20\n2,30\n")
     write_gz(raw / "relations" / "drug___drug-protein___protein" / "edge.csv.gz", "0,2\n1,0\n")
     write_gz(raw / "relations" / "protein___protein-protein_reaction___protein" / "edge.csv.gz", "0,1\n")
+    write_gz(mapping / "relidx2relname.csv.gz", "rel idx,rel name\n0,drug-protein\n1,protein-protein_reaction\n")
+    for name in ("valid", "test"):
+        write_ogb_split(directory, name, [])
     return directory
+
+
+def write_ogb_split(directory, name, rows):
+    """Hidden edges (head type, head, relation, tail type, tail), in the four pickles of PyTorch's old file format."""
+    path = directory / "biokg" / "split" / "random" / f"{name}.pt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    column = lambda i: [row[i] for row in rows]
+    contents = {"head_type": column(0), "head": np.array(column(1), dtype=np.int64), "relation": np.array(column(2), dtype=np.int64),
+                "tail_type": column(3), "tail": np.array(column(4), dtype=np.int64)}
+    with open(path, "wb") as handle:
+        for part in (119547037146038801333356, 1001, {"little_endian": True}, contents):
+            pickle.dump(part, handle, protocol=2)
 
 
 def test_read_ogbl_biokg_lays_node_types_end_to_end(biokg_dir):
@@ -135,6 +152,35 @@ def test_read_ogbl_biokg_rejects_bad_numbering_and_endpoints(biokg_dir):
     write_gz(biokg_dir / "biokg" / "mapping" / "drug_entidx2name.csv.gz", "ent idx,ent name\n0,CID1\n2,CID2\n")
     with pytest.raises(ValueError, match="does not number"):
         read_ogbl_biokg(biokg_dir)
+
+
+def test_read_ogbl_biokg_adds_the_edges_its_own_split_hides(biokg_dir):
+    write_gz(biokg_dir / "biokg" / "raw" / "relations" / "protein___protein-protein_reaction___protein" / "edge.csv.gz", "0,1\n1,0\n")
+    write_ogb_split(biokg_dir, "valid", [("drug", 0, 0, "protein", 1), ("protein", 2, 1, "protein", 0)])
+    write_ogb_split(biokg_dir, "test", [("protein", 1, 1, "protein", 2)])
+    graph = read_ogbl_biokg(biokg_dir)
+    edges = set(zip(graph.src.tolist(), graph.rel.tolist(), graph.dst.tolist()))
+    # the drug edge comes back as it is; an edge of the relation listed both ways comes back both ways
+    assert edges == {(0, 0, 4), (1, 0, 2), (2, 1, 3), (3, 1, 2), (0, 0, 3), (4, 1, 2), (2, 1, 4), (3, 1, 4), (4, 1, 3)}
+    assert graph.split is None and graph.notes["edge_rows"] == 9 and graph.notes["raw_rows"] == 4
+    assert graph.notes["valid_split_rows"] == 2 and graph.notes["test_split_rows"] == 1
+
+
+def test_read_ogbl_biokg_rejects_a_split_that_does_not_fit_the_raw_files(biokg_dir):
+    write_ogb_split(biokg_dir, "valid", [("drug", 0, 0, "protein", 2)])
+    with pytest.raises(ValueError, match="already hold"):
+        read_ogbl_biokg(biokg_dir)
+    write_ogb_split(biokg_dir, "valid", [("protein", 0, 0, "protein", 1)])
+    with pytest.raises(ValueError, match="another head type"):
+        read_ogbl_biokg(biokg_dir)
+
+
+def test_read_ogb_split_refuses_anything_but_arrays(tmp_path):
+    with open(tmp_path / "bad.pt", "wb") as handle:
+        for part in (1, 2, {}, print):
+            pickle.dump(part, handle, protocol=2)
+    with pytest.raises(pickle.UnpicklingError, match="Refusing"):
+        read_ogb_split(tmp_path / "bad.pt")
 
 
 @pytest.fixture

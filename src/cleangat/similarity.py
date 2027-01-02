@@ -184,18 +184,19 @@ def replay_candidates(triples: Triples, pools: RelationPools, rng: np.random.Gen
 
 
 def shard_queries(triples: Triples, pools: RelationPools, known: KnownTriples, rng: np.random.Generator, num_candidates: int,
-                  shard: int, num_shards: int) -> dict:
+                  shard: int, num_shards: int, only: np.ndarray | None = None) -> dict:
     """The queries whose fixed node falls in ``shard``, with the candidates the GAT evaluation ranks for them.
 
     A query is one side of one held-out triple. ``side`` 0 ranks the object
     (the fixed node is the subject) and 1 ranks the subject. Column 0 of
-    ``nodes`` is the true node.
+    ``nodes`` is the true node. ``only`` marks the triples to return; the
+    random stream still runs over all of them.
     """
     parts = {key: [] for key in ("edge", "side", "node", "rel", "nodes", "filtered", "tie")}
     for start, stop, corrupt_object, candidates, tie in replay_candidates(triples, pools, rng, num_candidates):
         src, rel, dst = triples.src[start:stop], triples.rel[start:stop], triples.dst[start:stop]
         fixed, true = (src, dst) if corrupt_object else (dst, src)
-        mine = np.flatnonzero(fixed % num_shards == shard)
+        mine = np.flatnonzero((fixed % num_shards == shard) & (True if only is None else only[start:stop]))
         if not len(mine):
             continue
         nodes = np.concatenate([true[mine, None], candidates[mine]], axis=1)
