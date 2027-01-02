@@ -209,7 +209,6 @@ of the "wrong" answers that near-copies back will be true edges nobody has recor
   on every graph, which hides all edges of a pair together.
 - **Whether the order of the five graphs would hold for others.** Five is a small number.
 
-- **How the GATs do on the whole graph.** They were still training when this was written.
 
 ## Details
 
